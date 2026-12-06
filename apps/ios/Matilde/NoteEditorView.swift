@@ -115,6 +115,11 @@ struct NoteEditorView: View {
                           preview: SharePreview(model.title.isEmpty ? "Untitled" : model.title)) {
                     Label("Export Markdown File", systemImage: "doc.text")
                 }
+                ShareLink(item: PDFExport(title: model.title, goal: model.goal, text: model.text,
+                                          root: library.workspace?.root, folder: model.draft.folder),
+                          preview: SharePreview(model.title.isEmpty ? "Untitled" : model.title)) {
+                    Label("Export PDF", systemImage: "doc.richtext")
+                }
                 Divider()
                 Button("Delete Note", systemImage: "trash", role: .destructive) {
                     library.trash(model.draft)
@@ -223,5 +228,39 @@ nonisolated struct MarkdownExport: Transferable {
         let safe = (trimmed.isEmpty ? "Untitled" : trimmed)
             .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         return safe + ".md"
+    }
+}
+
+/// DATA-04: the note as a PDF for the share sheet, set like the Mac's PDF export (the shared
+/// `PDFRenderer`) and made only when a destination asks for it.
+nonisolated struct PDFExport: Transferable {
+    let title: String
+    let goal: String
+    let text: String
+    /// The workspace and the note's folder in it, for the images the note shows.
+    let root: URL?
+    let folder: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .pdf) { export in
+            SentTransferredFile(try export.write())
+        }
+    }
+
+    /// `<title>.pdf` in a fresh temporary folder.
+    func write() throws -> URL {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let document = ExportDocument(title: name, goal: goal, markdown: text, options: ExportOptions.stored())
+        let fonts = PDFFonts(regular: Bundle.main.url(forResource: "Newsreader", withExtension: "ttf"),
+                             italic: Bundle.main.url(forResource: "Newsreader-Italic", withExtension: "ttf"))
+        let root = root, folder = folder
+        let data = PDFRenderer.data(document, fonts: fonts) { reference in
+            root.flatMap { NoteExport.imageData(reference, root: $0, folder: folder) }
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Export-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(NoteExport.fileName(name, format: .pdf))
+        try data.write(to: file, options: .atomic)
+        return file
     }
 }

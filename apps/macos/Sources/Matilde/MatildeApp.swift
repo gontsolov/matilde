@@ -43,6 +43,16 @@ struct MatildeApp: App {
                 item("save")
                 item("rename")
             }
+            CommandGroup(replacing: .importExport) {
+                Menu("Export") {
+                    item("export-pdf")
+                    item("export-word")
+                    item("export-markdown")
+                    Divider()
+                    item("export-folder")
+                }
+                item("import")
+            }
             CommandMenu("Writing") {
                 item("command-palette")
                 Divider()
@@ -297,6 +307,8 @@ struct ContentView: View {
             }
             .scrollIndicators(.hidden)
             .contextMenu { emptySidebarMenu }
+            // DATA-04: Markdown files and folders dropped from Finder are imported.
+            .onDrop(of: [.fileURL], isTargeted: nil) { model.importDropped($0) }
             .background(SidebarKeyboardInput(view: sidebarKeyboard) {
                 if let draft = model.active { model.trashDraft(draft) }
             })
@@ -398,6 +410,7 @@ struct ContentView: View {
         Divider()
         Button("Rename…") { model.presentFolderSheet(.renameFolder, folder: folder) }
         Button("Show in Finder") { model.revealFolder(folder) }
+        Button("Export Folder…") { model.exportFolder(folder) }
         Divider()
         Button("Expand All Folders") { model.collapsedFolders = [] }
             .disabled(model.collapsedFolders.isEmpty)

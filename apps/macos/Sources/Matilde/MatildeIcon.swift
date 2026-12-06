@@ -80,6 +80,9 @@ enum MatildeIcon: String, CaseIterable {
     case moon = "moon"
     case sunMoon = "sun-moon"
     case spellCheck = "abc"
+    // Export and import (DATA-04)
+    case fileExport = "file-export"
+    case fileImport = "file-import"
 
     /// The Mac icon for a symbol named in shared MatildeKit copy (`SyncOnboardingCopy.points`),
     /// which names SF Symbols for the iPhone.
