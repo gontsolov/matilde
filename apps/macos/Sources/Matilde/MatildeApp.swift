@@ -58,6 +58,8 @@ struct MatildeApp: App {
                 item("reveal-all-stashes")
                 item("review-now")
                 item("goal")
+                item("writing-session")
+                item("your-week")
                 Divider()
                 item("next-note")
                 item("previous-note")
@@ -165,6 +167,8 @@ struct ContentView: View {
         .background(WindowChromeAttachment(chrome: chrome))
         .onChange(of: model.boardVisible) { _, _ in chrome.reveal() }
         .onChange(of: model.sidebar) { _, _ in chrome.reveal() }
+        .onChange(of: model.session.setupVisible) { _, _ in chrome.reveal() }
+        .background { Color.clear.sheet(isPresented: Binding(get: { model.session.weekVisible }, set: { model.session.weekVisible = $0 })) { YourWeekView(controller: model.session).scrollIndicators(.hidden) } }
         .sheet(item: $model.sheet) { kind in DocumentSheet(model: model, kind: kind).scrollIndicators(.hidden) }
         .alert("Matilde", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
@@ -212,6 +216,7 @@ struct ContentView: View {
                     .buttonStyle(FloatingIconButtonStyle())
                     .help(model.boardVisible ? "Return to draft · ⌘0" : "Show draft board · ⌘0")
                     .accessibilityLabel(model.boardVisible ? "Return to draft" : "Show draft board")
+                SessionControl(controller: model.session, enabled: !model.boardVisible && !model.isBranching && model.boardFlight == nil)
                 AskMatildeControl(model: model, review: model.review)
                 StashButton(stash: model.stash).disabled(model.boardFlight != nil || model.isBranching)
                 Menu {
@@ -305,6 +310,8 @@ struct ContentView: View {
                 SettingsLink { MatildeIcon.settings.image(size: 18) }
                     .buttonStyle(.plain).foregroundStyle(Color(Paper.muted))
                     .help("Settings · ⌘,").accessibilityLabel("Settings")
+                Spacer()
+                WeekSparkButton(controller: model.session)
                 Spacer()
                 SidebarFeedbackButton()
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 14)
@@ -507,8 +514,13 @@ struct ContentView: View {
                     .accessibilityHidden(model.boardVisible)
             }
             .overlay {
-                WritingReviewPane(model: model, review: model.review, comments: model.comments)
+                if !marginHidden { WritingReviewPane(model: model, review: model.review, comments: model.comments) }
             }
+            .overlay(alignment: .bottom) {
+                SessionProgressBadge(controller: model.session).padding(.bottom, 14)
+                    .opacity(model.boardVisible ? 0 : 1)
+            }
+            .overlay { SessionSummaryCard(controller: model.session) }
             .overlay(alignment: .bottomTrailing) {
                 StashPocket(stash: model.stash, size: CGSize(width: geometry.size.width,
                                                              height: geometry.size.height - WindowChrome.headerHeight))
@@ -579,8 +591,10 @@ struct ContentView: View {
             pinchTarget = WritingPinch.progress(total)
         }
     }
+    /// A writing session (UI-32) sets the comments margin aside until the writer asks for it.
+    private var marginHidden: Bool { model.session.isActive && !model.session.marginRevealed }
     private func writing(_ draft: Draft, width: CGFloat) -> some View {
-        CommentMarginColumn(review: model.review, comments: model.comments, draftID: draft.id, width: width) { writingEditor(draft) }
+        CommentMarginColumn(review: model.review, comments: model.comments, draftID: draft.id, width: width, hidden: marginHidden) { writingEditor(draft) }
         .background(PageCapture { model.capturePage = $0 })
         .overlay {
             if let moment = model.branchMoment { TearAwayPage(moment: moment).id(moment.id) }
@@ -596,7 +610,9 @@ struct ContentView: View {
                            onAskSelection: { range in
                                if let range { model.review.beginSelection(range, input: model.reviewInput) } else { model.reviewNow() }
                            },
-                           commentStore: model.comments, placeholder: EditorLanding.bodyPlaceholder)
+                           commentStore: model.comments, placeholder: EditorLanding.bodyPlaceholder,
+                           focusParagraph: model.session.isActive && model.session.dimsParagraphs,
+                           onEndSession: { guard model.session.isActive else { return false }; model.session.end(); return true })
     }
     private func writingHeader(_ draft: Draft) -> some View {
         VStack(spacing: 0) {
@@ -806,6 +822,7 @@ private struct CommentMarginColumn<Content: View>: View {
     @ObservedObject var comments: UserCommentStore
     let draftID: String
     let width: CGFloat
+    var hidden = false
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The draft the current margin layout belongs to. Switching notes re-centers the column
@@ -818,7 +835,7 @@ private struct CommentMarginColumn<Content: View>: View {
     }
     private var fits: Bool { CommentMargin.fits(width: width) }
     var body: some View {
-        let reserve = hasComments && fits
+        let reserve = hasComments && fits && !hidden
         let layout = CommentMargin.layout(width: width, reserve: reserve)
         content()
             .frame(width: layout.column)

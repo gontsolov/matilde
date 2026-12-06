@@ -8,6 +8,7 @@ import MatildeKit
 struct MatildeApp: App {
     @State private var library: NoteLibrary
     @State private var sync: SyncController
+    @State private var sessions = WritingSessionController()
 
     init() {
         let library = NoteLibrary()
@@ -25,6 +26,7 @@ struct MatildeApp: App {
             RootView()
                 .environment(library)
                 .environment(sync)
+                .environment(sessions)
                 .tint(Paper.accent)
         }
     }

@@ -8,6 +8,10 @@ final class AppModel: ObservableObject {
     let stash = StashModel()
     let review = WritingReviewModel()
     let comments = UserCommentStore()
+    let session = WritingSessionController()
+    /// The sidebar as it was before a writing session hid it; restored when the session ends.
+    private var sidebarBeforeSession: Bool?
+    private var sessionObservations: [AnyCancellable] = []
     @Published var comparison: DraftComparison? { didSet { observeComparison() } }
     @Published private(set) var comparisonDifferences: [NSRange] = []
     @Published var showsComparisonChanges = true { didSet { updateComparisonDifferences() } }
@@ -80,7 +84,9 @@ final class AppModel: ObservableObject {
         review.automaticAllowed = { [weak self] in
             guard let self else { return false }
             return NSApp.isActive && !self.boardVisible && !self.isBranching && self.boardFlight == nil && self.sheet == nil
+                && !self.session.isActive
         }
+        prepareSession()
         SyncCenter.shared.prepare = { [weak self] in self?.attempt { try self?.save() } }
         SyncCenter.shared.remoteChanges = { [weak self] in self?.syncApplied() }
         restore()
@@ -122,11 +128,13 @@ final class AppModel: ObservableObject {
         let selected = contents.drafts.first { $0.id == last } ?? contents.drafts.first
         let content = try selected.map { try newWorkspace.read($0) } ?? ""
         try stash.load(workspace: newWorkspace, family: selected?.family)
+        session.attach(newWorkspace)
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = url.startAccessingSecurityScopedResource() ? url : nil
         comparison = nil
         workspace = newWorkspace; drafts = contents.drafts; folders = contents.folders
         sidebar = try newWorkspace.state("sidebar") != "false"
+        sidebarBeforeSession = nil
         collapsedFolders = []
         sidebarOrders = try newWorkspace.sidebarOrder(folders: contents.folders)
         previews = [:]; previewStamps = [:]
@@ -186,6 +194,7 @@ final class AppModel: ObservableObject {
     }
     func select(_ draft: Draft, keepingPosition: Bool = false) {
         guard draft.id != active?.id else { return }
+        session.capture()
         pendingBranchID = nil
         attempt {
             try flush()
@@ -304,12 +313,44 @@ final class AppModel: ObservableObject {
             try workspace.position(active, cursor: cursor, scroll: scroll)
             try workspace.setState("active", active.id)
             try workspace.rememberFamilyDraft(active)
-            try workspace.setState("sidebar", String(sidebar))
+            try workspace.setState("sidebar", String(sidebarBeforeSession ?? sidebar))
         }
     }
     func toggleSidebar() {
         sidebar.toggle()
+        // During a writing session the sidebar is only peeking; the saved choice stays.
+        if sidebarBeforeSession != nil { return }
         attempt { try workspace?.setState("sidebar", String(sidebar)) }
+    }
+    /// Writing sessions (UI-32): the sidebar and the comments margin step aside, automatic
+    /// reviews wait, and the session follows whichever note is open.
+    private func prepareSession() {
+        session.source = { [weak self] in
+            guard let self, let workspace = self.workspace, let active = self.active else { return nil }
+            let title = self.headerTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .init(workspace: workspace, draftID: active.id, title: title.isEmpty ? active.title : title, text: self.text)
+        }
+        session.reportError = { [weak self] in self?.error = $0 }
+        session.onStart = { [weak self] in
+            guard let self else { return }
+            self.sidebarBeforeSession = self.sidebar
+            self.sidebar = false
+        }
+        session.onEnd = { [weak self] in
+            guard let self, let previous = self.sidebarBeforeSession else { return }
+            self.sidebarBeforeSession = nil
+            self.sidebar = previous
+        }
+        // Menus and the palette read the session state through the model.
+        sessionObservations.append(session.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() })
+        // Asking Matilde or writing a comment brings the margin back for the rest of the session.
+        let reveal = { [weak self] in
+            guard let self, self.session.isActive, !self.session.marginRevealed else { return }
+            self.session.marginRevealed = true
+        }
+        sessionObservations.append(review.$isRunning.dropFirst().filter { $0 }.sink { _ in reveal() })
+        sessionObservations.append(review.$focusRequest.dropFirst().sink { _ in reveal() })
+        sessionObservations.append(comments.$marginRequest.dropFirst().compactMap { $0 }.sink { _ in reveal() })
     }
     func save() throws {
         saveTask?.cancel()
