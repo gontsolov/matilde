@@ -132,6 +132,8 @@ struct AppCommand {
     /// Hidden from the palette (for example the palette's own menu item).
     var inPalette = true
     var destructive = false
+    /// A shorter title where a submenu already names the action (File ▸ Export ▸ PDF…).
+    var menuTitle: String?
     let title: @MainActor (CommandContext) -> String
     let isEnabled: @MainActor (CommandContext) -> Bool
     let perform: @MainActor (CommandActions) -> Void
@@ -152,6 +154,14 @@ struct AppCommand {
     }
 }
 
+extension AppCommand {
+    func inMenu(_ title: String) -> AppCommand {
+        var command = self
+        command.menuTitle = title
+        return command
+    }
+}
+
 /// The command registry. Menus look commands up by ID (`AppCommands["new-document"]`);
 /// the palette lists every enabled command plus `dynamic(for:)`.
 @MainActor
@@ -168,6 +178,17 @@ enum AppCommands {
                    title: "Save", enabled: { $0.hasActive }) { actions in actions.model.attempt { try actions.model.flush() } },
         AppCommand("rename", .file, icon: .activeDraft, keywords: "title name file", title: "Rename Document…",
                    enabled: { $0.hasActive }) { $0.model.sheet = .rename },
+        // Export and import (DATA-04)
+        AppCommand("export-pdf", .file, icon: .fileExport, keywords: "export save print share pdf", title: "Export as PDF…",
+                   enabled: { $0.hasActive }) { $0.model.exportActive(.pdf) }.inMenu("PDF…"),
+        AppCommand("export-word", .file, icon: .fileExport, keywords: "export save share word docx document", title: "Export as Word Document…",
+                   enabled: { $0.hasActive }) { $0.model.exportActive(.word) }.inMenu("Word Document…"),
+        AppCommand("export-markdown", .file, icon: .fileExport, keywords: "export save share markdown md text", title: "Export as Markdown…",
+                   enabled: { $0.hasActive }) { $0.model.exportActive(.markdown) }.inMenu("Markdown…"),
+        AppCommand("export-folder", .file, icon: .fileExport, keywords: "export save share zip archive backup folder all notes", title: "Export Folder…",
+                   enabled: { $0.hasWorkspace }) { $0.model.exportActiveFolder() }.inMenu("Folder as Zip…"),
+        AppCommand("import", .file, icon: .fileImport, keywords: "import markdown text obsidian vault files folder", title: "Import…",
+                   enabled: { $0.hasWorkspace }) { $0.model.importItems() },
 
         // Writing
         AppCommand("command-palette", .writing, icon: .search, keywords: "", shortcut: .command("k"), inPalette: false,
@@ -294,7 +315,7 @@ struct CommandMenuItem: View {
     }
 
     var body: some View {
-        let button = Button(command.title(context), role: command.destructive ? .destructive : nil) {
+        let button = Button(command.menuTitle ?? command.title(context), role: command.destructive ? .destructive : nil) {
             var actions = actions
             let openWindow = openWindow, openSettings = openSettings
             actions.openWindow = { openWindow(id: $0) }

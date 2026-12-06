@@ -4,7 +4,8 @@ import PackageDescription
 // Shared, platform-neutral Swift code for the Matilde apps (apps/macos, apps/ios):
 // the workspace store (Markdown files plus SQLite), review data, the sync record model,
 // end-to-end encryption, the sync client core and the Ask Matilde client.
-// Foundation and CryptoKit only: no AppKit, UIKit or SwiftUI.
+// Foundation and CryptoKit only: no AppKit, UIKit or SwiftUI. (The PDF export also uses CoreText
+// and ImageIO on Apple platforms, behind `#if canImport(CoreText)`.)
 //
 // On Apple platforms CryptoKit is used. On Linux (agent sandboxes, the Linux CI job) the same
 // API comes from swift-crypto; the dependency is only declared there, so the apps never fetch it.

@@ -2,7 +2,7 @@
 
 Our living backlog for features, ideas, fixes, and open questions. Save new ideas here; update entries as we build. Product direction: a quiet native writing experience, tactile drafts on a canvas, and AI as a supporting feature.
 
-Last updated: 2026-11-23.
+Last updated: 2026-12-06.
 
 ## How we use this
 
@@ -57,6 +57,7 @@ These are known limitations or verification gaps, not claims that every case is 
 | DATA-01 | Idea | **Restore draft metadata from Trash.** Reconnect a restored file to its archived goal, family, and writing position. Today restoring Markdown imports it as a new draft. Decide how identity is matched safely before implementing. |
 | DATA-02 | Idea | **External moves and renames.** Preserve document identity and branch metadata when files move outside Matilde. Today external moves do not automatically preserve identity. |
 | DATA-03 | Idea | **Recovery and overlapping external edits.** Review file/database failure recovery and define behavior when external changes overlap unsaved writing. Preserve the agreed simple reload experience; advanced conflict UI is deferred. |
+| DATA-04 | In progress | **Export and import.** File ▸ Export ▸ PDF…, Word Document…, Markdown… for the open note, and Folder as Zip… (also on a folder's right-click menu) for a folder and its subfolders. PDF: Newsreader on calm margins (1.25 in sides, 1 in top and bottom), Letter or A4 by region, the editor's heading scale and block spacing, quote bars, tinted code, real checkboxes, images scaled to the text width, clickable web links, page numbers. Word: real styles (Title, Subtitle, Heading 1–6, Quote, List Paragraph with Word bullets and numbering, Code Block, Hyperlink), embedded images. Markdown: the note's file with its images in `assets/`; a folder becomes a zip. The export panel offers Include title and Include writing goal (goal as front matter in Markdown). Review comments never go into exports (no opt-in yet). File ▸ Import… (and Finder drops on the sidebar) bring in `.md`/`.txt` files and whole folders such as an Obsidian vault: the folder becomes a new folder (`Vault 2` if the name is taken) with its subfolders, hidden folders like `.obsidian` are ignored, nothing existing is overwritten (`Title 2.md`), and file dates are kept. Title from front matter, else a leading `# ` heading, else the file name; goal from `goal`/`description`/`summary`. Obsidian: wikilinks become their text, embedded notes are left out with a marker line, images are copied into `.assets`, comments `%%…%%`, highlights and block IDs are dropped, callouts become quotes. A summary follows (“Imported 42 notes into 5 folders, 2 skipped”). Imported notes are ordinary notes and sync. All commands are in the ⌘K palette. iPhone: More ▸ Export PDF beside the existing Markdown export. Code: `packages/MatildeKit/Sources/MatildeKit/Exchange/`, `Sources/Matilde/NoteExchange.swift`; tests `ExportDocumentTests`, `DocxWriterTests`, `NoteImportTests`, `PDFRendererTests` (macOS). Deferred: `.docx` import, comments in exports, exporting a multi-note selection, Markdown export of a folder on iPhone. A Mac and iPhone check is pending. |
 
 ## Canvas and draft interaction
 
