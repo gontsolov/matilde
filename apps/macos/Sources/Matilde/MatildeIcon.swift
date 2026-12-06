@@ -33,6 +33,9 @@ enum MatildeIcon: String, CaseIterable {
     case check = "check"
     case branch = "git-branch"
     case goal = "flag"
+    // Writing sessions (UI-32)
+    case session = "hourglass"
+    case week = "chart-bar"
     case compare = "layout-columns"
     case fit = "arrows-diagonal-2"
     case activeDraft = "pencil"
