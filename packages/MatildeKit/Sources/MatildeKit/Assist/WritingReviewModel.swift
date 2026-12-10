@@ -35,8 +35,45 @@ public final class WritingReviewModel: ObservableObject {
     public let client: LangdockServing
     public init(client: LangdockServing = LangdockClient()) { self.client = client }
 
+    /// How long passage tracking waits before saving tracked reviews (PERF-01). Zero saves on
+    /// every change; the apps wait for a pause in typing, as autosave does. Pending saves are
+    /// written by `flushTracking()`, which binding another draft and reloading also do.
+    public var trackingSaveDelay: Duration = .zero
+    private var trackedRuns: Set<UUID> = []
+    private var trackingSaveTask: Task<Void, Never>?
+    /// The last revision worked out, so a keystroke hashes the note once (PERF-01).
+    private var revisionMemo: (input: ReviewInput, revision: String)?
+
+    private func revision(_ input: ReviewInput) -> String {
+        if let revisionMemo, revisionMemo.input == input { return revisionMemo.revision }
+        let value = WritingReview.revision(input)
+        revisionMemo = (input, value)
+        return value
+    }
+
+    /// Saves the reviews whose passages moved since they were last saved.
+    public func flushTracking() {
+        trackingSaveTask?.cancel(); trackingSaveTask = nil
+        guard !trackedRuns.isEmpty else { return }
+        let pending = trackedRuns
+        trackedRuns = []
+        for run in history where pending.contains(run.id) { persist(run) }
+    }
+
+    private func persistTracked(_ run: WritingReview) {
+        guard trackingSaveDelay > .zero else { persist(run); return }
+        trackedRuns.insert(run.id)
+        trackingSaveTask?.cancel()
+        let delay = trackingSaveDelay
+        trackingSaveTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            self?.flushTracking()
+        }
+    }
+
     public func bind(workspace: Workspace?, draftID: String?, input: ReviewInput) {
         if self.workspace !== workspace || self.draftID != draftID {
+            flushTracking()
             cancel(); idleTask?.cancel(); automaticBaseline = input; attemptedRevision = nil
             self.workspace = workspace; self.draftID = draftID
             error = nil
@@ -61,7 +98,7 @@ public final class WritingReviewModel: ObservableObject {
               NSMaxRange(range) <= body.length else { return }
         cancel(); error = nil
         invalidate(input)
-        if history.first?.stale != false || history.first?.revision != WritingReview.revision(input) {
+        if history.first?.stale != false || history.first?.revision != revision(input) {
             guard let run = try? WritingReview.make(draftID: draftID, input: input, model: LangdockConfiguration.current.model, suggestions: []) else { return }
             history.insert(run, at: 0)
         }
@@ -79,6 +116,7 @@ public final class WritingReviewModel: ObservableObject {
     }
     /// Sync changed the database: re-read this draft's reviews and threads while nothing is running.
     public func reload() {
+        flushTracking()
         guard !isRunning, replyingTo == nil, let workspace, let draftID,
               let loaded = try? workspace.reviewHistory(draftID: draftID) else { return }
         history = loaded
@@ -89,15 +127,15 @@ public final class WritingReviewModel: ObservableObject {
         scheduleAutomatic(input)
     }
     public func invalidate(_ input: ReviewInput) {
-        let revision = WritingReview.revision(input)
-        if isRunning && requestRevision != revision { cancel() }
+        let current = revision(input)
+        if isRunning && requestRevision != current { cancel() }
         for index in history.indices where !history[index].stale {
-            if history[index].revision == revision {
+            if history[index].revision == current {
                 if history[index].source == nil { history[index].source = input }
                 continue
             }
-            history[index].track(input)
-            persist(history[index])
+            history[index].track(input, revision: current)
+            persistTracked(history[index])
         }
         currentInput = input
     }
@@ -109,7 +147,7 @@ public final class WritingReviewModel: ObservableObject {
     /// Errors from automatic reviews only mark the toolbar control; others are also reported.
     public func start(input: ReviewInput, configuration: LangdockConfiguration = .current, key: String? = nil, automatic: Bool = false) {
         cancel(); error = nil
-        automaticBaseline = input; attemptedRevision = WritingReview.revision(input)
+        automaticBaseline = input; attemptedRevision = revision(input)
         guard let draftID, workspace != nil else { return }
         guard !input.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { fail("Write a little first, then review your draft.", quietly: automatic); return }
         let credential: String
@@ -120,7 +158,7 @@ public final class WritingReviewModel: ObservableObject {
         } catch { fail(error.localizedDescription, quietly: automatic); return }
         let token = generation
         isRunning = true
-        requestRevision = WritingReview.revision(input)
+        requestRevision = revision(input)
         // Everything already said about this draft goes with the request, so the review doesn't
         // repeat it (AI-19): Ask Matilde comments in every state and the writer's own comments.
         let commentContext = existingComments(body: input.body)
@@ -169,12 +207,13 @@ public final class WritingReviewModel: ObservableObject {
     private func scheduleAutomatic(_ input: ReviewInput) {
         idleTask?.cancel()
         guard !automaticPaused, let baseline = automaticBaseline,
-              Self.meaningfulChange(from: baseline, to: input),
-              attemptedRevision != WritingReview.revision(input) else { return }
+              attemptedRevision != revision(input) else { return }
         idleTask = Task { [weak self] in
             guard let self else { return }
             do { try await Task.sleep(for: self.automaticDelay) } catch { return }
-            guard !self.automaticPaused, self.currentInput == input, self.automaticAllowed(), !self.isRunning else { return }
+            // Compared once typing pauses, not on every keystroke: it reads the whole note (PERF-01).
+            guard !self.automaticPaused, self.currentInput == input, Self.meaningfulChange(from: baseline, to: input),
+                  self.automaticAllowed(), !self.isRunning else { return }
             let configuration = self.automaticConfiguration()
             guard !configuration.model.isEmpty else { return }
             // Background work must never open a Keychain password dialog.
@@ -188,7 +227,7 @@ public final class WritingReviewModel: ObservableObject {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isRunning, !question.isEmpty,
               let r = history.firstIndex(where: { $0.id == runID }), !history[r].stale,
-              history[r].revision == WritingReview.revision(input),
+              history[r].revision == revision(input),
               let c = history[r].comments.firstIndex(where: { $0.id == commentID }),
               history[r].comments[c].status == "open", history[r].comments[c].matches(input.body) else { return }
         guard question.utf8.count <= 8000 else {
@@ -215,7 +254,7 @@ public final class WritingReviewModel: ObservableObject {
             credential = loaded
         } catch { failReply(commentID, message: error.localizedDescription); return }
         isRunning = true; replyingTo = commentID
-        requestRevision = WritingReview.revision(input)
+        requestRevision = revision(input)
         let token = generation
         task = Task { [weak self, client] in
             do {

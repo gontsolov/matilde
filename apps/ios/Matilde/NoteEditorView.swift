@@ -105,24 +105,36 @@ struct NoteEditorView: View {
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button("Ask Matilde to Review", systemImage: "sparkles") { model.reviewNote() }
-                    .disabled(review.isRunning || model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                ShareLink(item: model.markdownForSharing, subject: Text(model.title), preview: SharePreview(model.title.isEmpty ? "Untitled" : model.title)) {
-                    Label("Share Text", systemImage: "square.and.arrow.up")
-                }
-                ShareLink(item: MarkdownExport(name: model.title, text: model.markdownForSharing),
-                          preview: SharePreview(model.title.isEmpty ? "Untitled" : model.title)) {
-                    Label("Export Markdown File", systemImage: "doc.text")
-                }
-                Divider()
-                Button("Delete Note", systemImage: "trash", role: .destructive) {
-                    library.trash(model.draft)
-                    dismiss()
-                }
-            } label: {
-                Label("More", systemImage: "ellipsis")
+            NoteMoreMenu(model: model, review: review) {
+                library.trash(model.draft)
+                dismiss()
             }
+        }
+    }
+}
+
+/// The note's "More" menu. Its own view (PERF-01): it reads the whole text (sharing, whether
+/// there is anything to review), so typing re-renders only this menu, not the editor screen.
+private struct NoteMoreMenu: View {
+    @Bindable var model: NoteEditorModel
+    @ObservedObject var review: WritingReviewModel
+    let delete: () -> Void
+
+    var body: some View {
+        Menu {
+            Button("Ask Matilde to Review", systemImage: "sparkles") { model.reviewNote() }
+                .disabled(review.isRunning || model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            ShareLink(item: model.markdownForSharing, subject: Text(model.title), preview: SharePreview(model.title.isEmpty ? "Untitled" : model.title)) {
+                Label("Share Text", systemImage: "square.and.arrow.up")
+            }
+            ShareLink(item: MarkdownExport(name: model.title, text: model.markdownForSharing),
+                      preview: SharePreview(model.title.isEmpty ? "Untitled" : model.title)) {
+                Label("Export Markdown File", systemImage: "doc.text")
+            }
+            Divider()
+            Button("Delete Note", systemImage: "trash", role: .destructive, action: delete)
+        } label: {
+            Label("More", systemImage: "ellipsis")
         }
     }
 }

@@ -19,11 +19,18 @@ final class UserCommentStore: ObservableObject {
     private var workspace: Workspace?
     private(set) var draftID: String?
     var reportError: (String) -> Void = { _ in }
+    /// How long anchors moved by typing wait before they are written (PERF-01): every
+    /// keystroke above a comment moves it, and the database needn't follow each one. Zero
+    /// writes at once; `flushTracking` writes what is waiting.
+    var trackingSaveDelay: Duration = .zero
+    private var trackedIDs: Set<UUID> = []
+    private var trackingTask: Task<Void, Never>?
 
     func bind(workspace: Workspace?, draftID: String?, body: String) {
         guard self.workspace !== workspace || self.draftID != draftID else {
             changed(workspace: workspace, draftID: draftID, body: body); return
         }
+        flushTracking()
         self.workspace = workspace; self.draftID = draftID; self.body = body; activeID = nil
         var loaded: [UserComment] = []
         do { loaded = try draftID.map { try workspace?.userComments(draftID: $0) ?? [] } ?? [] }
@@ -45,6 +52,7 @@ final class UserCommentStore: ObservableObject {
     /// Sync changed the database: re-read this draft's comments unless one is being edited.
     func reload() {
         guard activeID == nil, let workspace, let draftID else { return }
+        flushTracking()
         self.workspace = nil
         bind(workspace: workspace, draftID: draftID, body: body)
     }
@@ -56,7 +64,7 @@ final class UserCommentStore: ObservableObject {
         guard !comments.isEmpty else { return }
         let edit = WritingEdit.between(previous, body)
         let updated = comments.map { CommentAnchor.track($0, edit: edit, in: body) }
-        persist(zip(comments, updated).filter { $0.0 != $0.1 }.map { $0.1 })
+        persistTracked(zip(comments, updated).filter { $0.0 != $0.1 }.map { $0.1 })
         // Always republish so the editor redraws highlights against the new text.
         comments = updated
     }
@@ -112,6 +120,29 @@ final class UserCommentStore: ObservableObject {
 
     func comment(containing index: Int) -> UserComment? {
         comments.last { $0.attached && index >= $0.location && index < NSMaxRange($0.range) }
+    }
+
+    private func persistTracked(_ changed: [UserComment]) {
+        guard trackingSaveDelay > .zero else { persist(changed); return }
+        trackedIDs.formUnion(changed.map(\.id))
+        guard trackingTask == nil, !trackedIDs.isEmpty else { return }
+        let delay = trackingSaveDelay
+        trackingTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.trackingTask = nil
+            self?.flushTracking()
+        }
+    }
+
+    /// Writes the anchors typing moved, as they are now; comments removed meanwhile are skipped.
+    func flushTracking() {
+        trackingTask?.cancel()
+        trackingTask = nil
+        guard !trackedIDs.isEmpty else { return }
+        let ids = trackedIDs
+        trackedIDs = []
+        persist(comments.filter { ids.contains($0.id) })
     }
 
     private func persist(_ changed: [UserComment]) {
@@ -220,7 +251,8 @@ extension WritingTextView {
         guard let layout = layoutManager as? WritingLayoutManager else { return }
         let length = (string as NSString).length
         // Ranges are only valid against the text they were tracked with.
-        let current = commentStore?.body == string
+        // Skips comparing the whole note when there is nothing to draw (PERF-01).
+        let current = !comments.isEmpty && commentStore?.body == string
         let visible = current ? comments.filter { $0.attached && NSMaxRange($0.range) <= length } : []
         let ranges = visible.map(\.range)
         let active = visible.first { $0.id == activeID }?.range

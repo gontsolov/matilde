@@ -50,17 +50,38 @@ extension Workspace {
 struct EditorImage {
     /// A standalone local image reference on its own line.
     static let linePattern = "(?m)^!\\[([^\\]\\n]*)\\]\\(([^\\s)]+)\\)[ \\t]*$"
-    let range: NSRange
+    var range: NSRange
     let image: NSImage
     let size: NSSize
 }
 
 extension WritingTextView {
     func styleImages() {
-        guard let storage = textStorage else { return }
         renderedImages = []
+        styleImages(in: NSRange(location: 0, length: (string as NSString).length))
+    }
+
+    /// After a window restyle (PERF-01): images outside the edit move with the text, images in
+    /// the restyled `window` are laid out again, and the rest of the note is not scanned.
+    /// `edited` is the changed range in the new text, which grew by `changeInLength`.
+    func styleImages(in window: NSRange, edited: NSRange, changeInLength: Int) {
+        let oldEnd = NSMaxRange(edited) - changeInLength
+        renderedImages = renderedImages.compactMap { item in
+            var item = item
+            if item.range.location >= oldEnd { item.range.location += changeInLength }
+            else if NSMaxRange(item.range) > edited.location { return nil }
+            return NSLocationInRange(item.range.location, window) ? nil : item
+        }
+        let source = string as NSString
+        guard source.range(of: "![", options: .literal, range: window).location != NSNotFound else { return }
+        styleImages(in: window)
+        renderedImages.sort { $0.range.location < $1.range.location }
+    }
+
+    private func styleImages(in window: NSRange) {
+        guard let storage = textStorage else { return }
         let available = max(1, bounds.width - textContainerInset.width * 2 - 10)
-        for match in MarkdownStyler.matches(EditorImage.linePattern, in: string) {
+        for match in MarkdownStyler.matches(EditorImage.linePattern, in: string, range: window) {
             guard storage.attribute(.codeBlock, at: match.range.location, effectiveRange: nil) == nil else { continue }
             let reference = (string as NSString).substring(with: match.range(at: 2))
             guard let image = imageCache[reference] ?? resolveImage?(reference), image.size.width > 0, image.size.height > 0 else { continue }
