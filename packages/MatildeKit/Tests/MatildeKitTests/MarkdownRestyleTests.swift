@@ -216,6 +216,38 @@ final class MarkdownRestyleTests: XCTestCase {
         }
     }
 
+    func testChangedRangeFindsTheEdit() {
+        func reference(_ old: NSString, _ new: NSString) -> (NSRange, Int)? {
+            guard !old.isEqual(to: new as String) else { return nil }
+            var prefix = 0
+            while prefix < min(old.length, new.length), old.character(at: prefix) == new.character(at: prefix) { prefix += 1 }
+            var suffix = 0
+            while suffix < min(old.length, new.length) - prefix,
+                  old.character(at: old.length - 1 - suffix) == new.character(at: new.length - 1 - suffix) { suffix += 1 }
+            return (NSRange(location: prefix, length: new.length - suffix - prefix), new.length - old.length)
+        }
+        var generator = EditorPerformanceTests.SeededGenerator(seed: 23)
+        // Long enough to cross the scan's chunks.
+        for lines in [3, 400] {
+            for _ in 0..<300 {
+                let old = Self.randomDocument(&generator, lines: lines) as NSString
+                let edit = Self.randomEdit(old as String, &generator)
+                let new = old.replacingCharacters(in: edit.range, with: edit.replacement) as NSString
+                let fast = MarkdownRestyle.changedRange(from: old, to: new), expected = reference(old, new)
+                XCTAssertEqual(fast?.range, expected?.0)
+                XCTAssertEqual(fast?.changeInLength, expected?.1)
+                if let fast {
+                    // Replacing the changed range of the old text with it gives the new text.
+                    let oldRange = NSRange(location: fast.range.location, length: fast.range.length - fast.changeInLength)
+                    XCTAssertEqual(old.replacingCharacters(in: oldRange, with: new.substring(with: fast.range)), new as String)
+                }
+            }
+        }
+        XCTAssertNil(MarkdownRestyle.changedRange(from: "", to: ""))
+        XCTAssertEqual(MarkdownRestyle.changedRange(from: "", to: "a")?.range, NSRange(location: 0, length: 1))
+        XCTAssertEqual(MarkdownRestyle.changedRange(from: "aaa", to: "aa")?.range, NSRange(location: 2, length: 0))
+    }
+
     func testTypingRulesSkipOrdinaryKeys() {
         let text = "- [ ] task\n[ ]"
         for key in ["a", "Z", "1", "-", "#", ">", "é", "👍"] {

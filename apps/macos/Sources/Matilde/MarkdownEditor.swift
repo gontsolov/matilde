@@ -2,6 +2,18 @@ import SwiftUI
 import AppKit
 import CoreText
 import MatildeKit
+import os
+
+/// PERF-01: signposts around the per-keystroke work, for Instruments' os_signpost and
+/// Points of Interest instruments (subsystem app.matilde.local, category Editor).
+enum EditorSignpost {
+    static let signposter = OSSignposter(subsystem: "app.matilde.local", category: "Editor")
+    static func measure<T>(_ name: StaticString, _ work: () throws -> T) rethrows -> T {
+        let state = signposter.beginInterval(name, id: signposter.makeSignpostID())
+        defer { signposter.endInterval(name, state) }
+        return try work()
+    }
+}
 
 extension NSAttributedString.Key {
     static let inlineCode = NSAttributedString.Key("MatildeInlineCode")
@@ -70,10 +82,22 @@ enum Paper {
 /// The text storage remains lossless Markdown; only glyphs and attributes change.
 /// Hidden delimiters consume no space, so no render/serialize cycle can rewrite a file.
 enum MarkdownStyler {
-    static func style(_ storage: NSMutableAttributedString, textSize: CGFloat = 19, lineSpacing: CGFloat = 9) {
+    /// Styles `storage`. Without a `window` the whole text is restyled. With one (whole lines,
+    /// from `MarkdownRestyle.window`), only those lines get new attributes (PERF-01): the rest
+    /// keep theirs, and `fences` (the text's fenced blocks) says whether the window starts
+    /// inside one. Both paths apply the same rules, so a window restyle leaves exactly what a
+    /// full restyle would.
+    static func style(_ storage: NSMutableAttributedString, textSize: CGFloat = 19, lineSpacing: CGFloat = 9,
+                      window: NSRange? = nil, fences: MarkdownFenceIndex? = nil) {
         let textSize = min(26, max(16, textSize))
         let lineSpacing = min(12, max(2, lineSpacing))
-        let full = NSRange(location: 0, length: storage.length)
+        let text = storage.string
+        let source = text as NSString
+        let length = storage.length
+        let window = window.map { NSIntersectionRange($0, NSRange(location: 0, length: length)) } ?? NSRange(location: 0, length: length)
+        let isFull = window.location == 0 && window.length == length
+        // The window's lines with their line breaks.
+        let styled = NSRange(location: window.location, length: min(NSMaxRange(window) + 1, length) - window.location)
         // Every line gets its own paragraph style below; vertical space comes only from
         // these styles (Typography), never from characters added to the Markdown.
         func blockStyle(_ block: Typography.Block) -> NSMutableParagraphStyle {
@@ -81,16 +105,16 @@ enum MarkdownStyler {
             style.lineSpacing = Typography.lineSpacing(for: block, bodyLineSpacing: lineSpacing, textSize: textSize)
             return style
         }
-        storage.setAttributes([.font: Paper.body(textSize), .foregroundColor: Paper.ink, .paragraphStyle: blockStyle(.paragraph)], range: full)
-        let source = storage.string as NSString
+        storage.setAttributes([.font: Paper.body(textSize), .foregroundColor: Paper.ink, .paragraphStyle: blockStyle(.paragraph)], range: styled)
         let blankHeight = Typography.blankLineHeight(textSize: textSize)
         var lines: [(range: NSRange, block: Typography.Block?, style: NSMutableParagraphStyle)] = []
-        var offset = 0
-        var fence: String?
+        var offset = window.location
+        var fence: String? = isFull ? nil : (fences ?? MarkdownFenceIndex(source)).openFence(atLineStart: window.location)
         var codeRanges: [NSRange] = []
         // Nested list items are indented by their depth, not by however many spaces they use.
-        let listDepths = MarkdownEditing.listDepths(in: storage.string)
-        for line in storage.string.components(separatedBy: "\n") {
+        let listDepths = isFull ? MarkdownEditing.listDepths(in: text)
+            : MarkdownRestyle.listDepths(in: source, range: window, fences: fences ?? MarkdownFenceIndex(source))
+        for line in source.substring(with: window).components(separatedBy: "\n") {
             let length = (line as NSString).length
             let range = NSRange(location: offset, length: length)
             defer { offset += length + 1 }
@@ -184,13 +208,26 @@ enum MarkdownStyler {
             }
             lines.append((paragraphRange, block, style))
         }
-        let spacings = Typography.paragraphSpacings(for: lines.map { $0.block }, textSize: textSize, blankLineHeight: blankHeight)
+        // The last lines' spacing depends on the blank lines after the window and the block
+        // that follows them, which keep their own attributes.
+        var blocks = lines.map { $0.block }
+        var next = NSMaxRange(window) + 1
+        while !isFull, next <= length, NSMaxRange(window) < length {
+            let breakAt = source.range(of: "\n", options: .literal, range: NSRange(location: next, length: length - next))
+            let end = breakAt.location == NSNotFound ? length : breakAt.location
+            let line = source.substring(with: NSRange(location: next, length: end - next))
+            let block = Self.block(of: line, fence: &fence)
+            blocks.append(block)
+            if block != nil || end >= length { break }
+            next = end + 1
+        }
+        let spacings = Typography.paragraphSpacings(for: blocks, textSize: textSize, blankLineHeight: blankHeight)
         for (line, spacing) in zip(lines, spacings) where line.range.length > 0 {
             line.style.paragraphSpacing = spacing
             storage.addAttribute(.paragraphStyle, value: line.style, range: line.range)
         }
         // Code spans are protected from subsequent inline styling.
-        matches("`([^`\\n]+)`", in: storage.string).forEach { match in
+        matches("`([^`\\n]+)`", in: text, range: window).forEach { match in
             guard !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { return }
             let content = match.range(at: 1)
             let codeFont = NSFont.monospacedSystemFont(ofSize: textSize * 15 / 19, weight: .regular)
@@ -206,7 +243,7 @@ enum MarkdownStyler {
             ("(?<![\\\\*])\\*([^*\\n]+)\\*(?!\\*)", .italicFontMask, 1),
             ("(?<![\\w\\\\_])_([^_\\n]+)_(?!\\w)", .italicFontMask, 1)
         ] {
-            for match in matches(pattern, in: storage.string) {
+            for match in matches(pattern, in: text, range: window) {
                 guard !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }), storage.attribute(.concealed, at: match.range.location, effectiveRange: nil) == nil else { continue }
                 let content = match.range(at: 1)
                 storage.enumerateAttribute(.font, in: content) { value, range, _ in
@@ -216,9 +253,10 @@ enum MarkdownStyler {
                 conceal(NSRange(location: NSMaxRange(content), length: marker), in: storage)
             }
         }
-        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
-            let explicitLinks = matches(EditorLinks.pattern, in: storage.string).map(\.range)
-            for match in detector.matches(in: storage.string, range: full) {
+        let explicit = matches(EditorLinks.pattern, in: text, range: window)
+        if let detector = linkDetector {
+            let explicitLinks = explicit.map(\.range)
+            for match in detector.matches(in: text, range: window) {
                 guard let url = match.url, EditorLinks.destination(url.absoluteString) != nil,
                       !explicitLinks.contains(where: { NSIntersectionRange($0, match.range).length > 0 }),
                       !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { continue }
@@ -226,7 +264,7 @@ enum MarkdownStyler {
                                        .underlineStyle: NSUnderlineStyle.single.rawValue], range: match.range)
             }
         }
-        for match in matches(EditorLinks.pattern, in: storage.string) {
+        for match in explicit {
             guard !codeRanges.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { continue }
             let label = match.range(at: 1), destination = source.substring(with: match.range(at: 2))
             if let url = URL(string: destination), ["https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") {
@@ -239,13 +277,62 @@ enum MarkdownStyler {
             }
         }
     }
+
+    /// The `\n`-delimited line containing `location`, without its line break: a window of one line.
+    static func line(at location: Int, in source: NSString) -> NSRange {
+        let location = min(max(0, location), source.length)
+        let before = source.range(of: "\n", options: [.literal, .backwards], range: NSRange(location: 0, length: location))
+        let start = before.location == NSNotFound ? 0 : NSMaxRange(before)
+        let after = source.range(of: "\n", options: .literal, range: NSRange(location: location, length: source.length - location))
+        let end = after.location == NSNotFound ? source.length : after.location
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// The block a line after a window starts, for that window's spacing; nil for a blank line.
+    /// Same classification as `style`, without styling anything.
+    private static func block(of line: String, fence: inout String?) -> Typography.Block? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard fence != nil || !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+            let marker = String(trimmed.prefix(3))
+            if fence == nil { fence = marker } else if fence == marker { fence = nil }
+            return .code
+        }
+        if fence != nil { return .code }
+        if trimmed == "---" { return .divider }
+        if let match = first("^(#{1,6}) ", in: line) { return .heading(match.range(at: 1).length) }
+        if first("^(\\s*)([-*+] |[0-9]+[.)] )", in: line) != nil { return .list }
+        if first(EditorImage.linePattern, in: line) != nil { return .image }
+        if first("^> ?", in: line) != nil { return .quote }
+        return .paragraph
+    }
+
     static func conceal(_ range: NSRange, in storage: NSMutableAttributedString) {
         storage.addAttribute(.concealed, value: true, range: range)
     }
-    static func first(_ pattern: String, in string: String) -> NSTextCheckingResult? { matches(pattern, in: string).first }
-    static func matches(_ pattern: String, in string: String) -> [NSTextCheckingResult] {
-        (try? NSRegularExpression(pattern: pattern))?.matches(in: string, range: NSRange(location: 0, length: (string as NSString).length)) ?? []
+    static func first(_ pattern: String, in string: String) -> NSTextCheckingResult? {
+        regex(pattern)?.firstMatch(in: string, range: NSRange(location: 0, length: (string as NSString).length))
     }
+    static func matches(_ pattern: String, in string: String) -> [NSTextCheckingResult] {
+        matches(pattern, in: string, range: NSRange(location: 0, length: (string as NSString).length))
+    }
+    static func matches(_ pattern: String, in string: String, range: NSRange) -> [NSTextCheckingResult] {
+        regex(pattern)?.matches(in: string, range: range) ?? []
+    }
+
+    /// Compiled once per pattern (PERF-01): the styler used to compile several expressions for
+    /// every line on every keystroke.
+    private static var compiled: [String: NSRegularExpression] = [:]
+    private static let compiledLock = NSLock()
+    static func regex(_ pattern: String) -> NSRegularExpression? {
+        compiledLock.lock()
+        defer { compiledLock.unlock() }
+        if let cached = compiled[pattern] { return cached }
+        guard let expression = try? NSRegularExpression(pattern: pattern) else { return nil }
+        compiled[pattern] = expression
+        return expression
+    }
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 }
 
 /// Constrain the SwiftUI proposal before asking for fitting height. An unconstrained
@@ -523,7 +610,13 @@ final class WritingTextView: NSTextView {
         bodyPlaceholderWasShown = showsBodyPlaceholder
         guard let storage = textStorage, let layoutManager, let textContainer else { return }
         let origin = textContainerOrigin
+        let visibleGlyphs = layoutManager.glyphRange(forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y), in: textContainer)
+        let visibleCharacters = layoutManager.characterRange(forGlyphRange: visibleGlyphs, actualGlyphRange: nil)
         for item in renderedImages {
+            // Images off screen are skipped before asking for their geometry, which would lay
+            // out the note down to them (PERF-01).
+            guard NSIntersectionRange(item.range, visibleCharacters).length > 0
+                    || NSLocationInRange(item.range.location, visibleCharacters) else { continue }
             let glyph = layoutManager.glyphIndexForCharacter(at: item.range.location)
             let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
             let rect = NSRect(x: origin.x + textContainer.lineFragmentPadding,
@@ -535,8 +628,6 @@ final class WritingTextView: NSTextView {
                             respectFlipped: true, hints: nil)
             NSGraphicsContext.restoreGraphicsState()
         }
-        let visibleGlyphs = layoutManager.glyphRange(forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y), in: textContainer)
-        let visibleCharacters = layoutManager.characterRange(forGlyphRange: visibleGlyphs, actualGlyphRange: nil)
         storage.enumerateAttribute(.replacement, in: visibleCharacters) { value, range, _ in
             guard let symbol = value as? String, symbol == "☐" || symbol == "☑" else { return }
             let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
@@ -862,9 +953,8 @@ final class WritingTextView: NSTextView {
             let line = source.lineRange(for: NSRange(location: max(0, caret - 1), length: 0))
             if source.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines) == "---",
                caret == NSMaxRange(line) || (caret == NSMaxRange(line) - 1 && source.character(at: caret) == 10) {
-                let styled = NSMutableAttributedString(string: proposed)
-                MarkdownStyler.style(styled)
-                if styled.attribute(.divider, at: line.location, effectiveRange: nil) != nil {
+                // A divider unless the line is code; no need to style the whole note (PERF-01).
+                if !MarkdownFenceIndex(source).isCode(lineStart: MarkdownStyler.line(at: line.location, in: source).location) {
                     super.insertText(inserted + "\n", replacementRange: replacementRange)
                     return
                 }
@@ -882,10 +972,9 @@ final class WritingTextView: NSTextView {
         let source = string as NSString
         let lineRange = source.lineRange(for: NSRange(location: min(selectedRange().location, source.length), length: 0))
         let line = source.substring(with: lineRange)
-        let styled = NSMutableAttributedString(string: string)
-        MarkdownStyler.style(styled)
-        if lineRange.location < styled.length,
-           styled.attribute(.codeBlock, at: lineRange.location, effectiveRange: nil) != nil { return }
+        // The editor's text is always styled, so its own attributes say whether this is code.
+        if let storage = textStorage, lineRange.location < storage.length,
+           storage.attribute(.codeBlock, at: lineRange.location, effectiveRange: nil) != nil { return }
         if let task = MarkdownStyler.first("^(\\s*)[-*+] \\[([ xX])\\] ", in: line) {
             let range = NSRange(location: lineRange.location + task.range(at: 2).location, length: 1)
             let selection = selectedRange()
@@ -1020,6 +1109,7 @@ struct MarkdownEditor: NSViewRepresentable {
         container.widthTracksTextView = true
         container.lineFragmentPadding = fragmentPadding
         storage.addLayoutManager(layout); layout.addTextContainer(container)
+        storage.delegate = context.coordinator
         let view = WritingTextView(frame: .zero, textContainer: container)
         view.saveImage = saveImage; view.resolveImage = resolveImage; view.mediaError = mediaError
         view.registerForDraggedTypes([.png, .tiff, .fileURL])
@@ -1089,16 +1179,19 @@ struct MarkdownEditor: NSViewRepresentable {
         context.coordinator.view?.resolveImage = resolveImage
         context.coordinator.view?.mediaError = mediaError
         if context.coordinator.loadedID != draftID { context.coordinator.view?.imageCache = [:] }
+        // The echo of the editor's own change (PERF-01): the text is the one it last reported
+        // or loaded, so comparing it with the whole note is not needed.
+        let isEcho = context.coordinator.loadedID == draftID && text == context.coordinator.lastKnownText
         if let header, let view = context.coordinator.view {
             view.scrollingHeader?.update(content: header)
             view.needsLayout = true
         }
         if context.coordinator.loadedID != draftID { context.coordinator.load(self, restore: true) }
-        else if context.coordinator.view?.string != text { context.coordinator.load(self, restore: false) }
+        else if !isEcho, context.coordinator.view?.string != text { context.coordinator.load(self, restore: false) }
         else if styleChanged { context.coordinator.restyle() }
     }
 
-    final class Coordinator: NSObject, NSTextViewDelegate, NSLayoutManagerDelegate {
+    final class Coordinator: NSObject, NSTextViewDelegate, NSLayoutManagerDelegate, NSTextStorageDelegate {
         private let editorUndoManager = UndoManager()
         func undoManager(for view: NSTextView) -> UndoManager? { editorUndoManager }
         var parent: MarkdownEditor
@@ -1109,6 +1202,13 @@ struct MarkdownEditor: NSViewRepresentable {
         var restoringPosition = false
         var loadGeneration = 0
         var observer: NSObjectProtocol?
+        /// The text last reported through onChange or loaded.
+        var lastKnownText = ""
+        /// Characters changed since the last restyle (in the current text), the total change in
+        /// length, and the fenced blocks as of that restyle (PERF-01).
+        private var pendingEdit: NSRange?
+        private var pendingDelta = 0
+        private var fenceIndex = MarkdownFenceIndex.empty
         init(_ parent: MarkdownEditor) { self.parent = parent }
         deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
         func load(_ parent: MarkdownEditor, restore: Bool) {
@@ -1121,6 +1221,7 @@ struct MarkdownEditor: NSViewRepresentable {
             let position = restore ? parent.initialScroll : Double(scroll?.contentView.bounds.origin.y ?? 0)
             loadedID = parent.draftID
             view.string = parent.text
+            lastKnownText = parent.text
             restyle()
             view.setSelectedRange(NSRange(location: min(max(0, selection), (parent.text as NSString).length), length: 0))
             view.undoManager?.removeAllActions()
@@ -1167,8 +1268,19 @@ struct MarkdownEditor: NSViewRepresentable {
             scroll.contentView.scroll(to: NSPoint(x: 0, y: min(CGFloat(position), maxY)))
             scroll.reflectScrolledClipView(scroll.contentView)
         }
+        /// Records where the text changed, so the next restyle covers only the lines it affects.
+        func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range editedRange: NSRange, changeInLength delta: Int) {
+            guard editedMask.contains(.editedCharacters) else { return }
+            pendingEdit = MarkdownRestyle.union(pendingEdit, with: editedRange, changeInLength: delta)
+            pendingDelta += delta
+        }
         func restyle() {
             guard let view, let storage = view.textStorage else { return }
+            let signpost = EditorSignpost.signposter.beginInterval("Full restyle", id: EditorSignpost.signposter.makeSignpostID())
+            defer { EditorSignpost.signposter.endInterval("Full restyle", signpost) }
+            pendingEdit = nil
+            pendingDelta = 0
+            fenceIndex = MarkdownFenceIndex(storage.string as NSString)
             storage.beginEditing()
             MarkdownStyler.style(storage, textSize: CGFloat(parent.textSize), lineSpacing: CGFloat(parent.lineSpacing))
             if view.string == parent.text {
@@ -1184,6 +1296,35 @@ struct MarkdownEditor: NSViewRepresentable {
             view.reportContentHeight()
             view.typingAttributes = [.font: Paper.body(CGFloat(parent.textSize)), .foregroundColor: Paper.ink]
             // The placeholder follows the writing size.
+            if view.showsBodyPlaceholder { view.needsDisplay = true }
+        }
+        /// The typing path (PERF-01): restyles only the lines the pending edit can change and
+        /// leaves layout to AppKit, which lays out what it shows. Everything else stays as the
+        /// last restyle left it, so the result matches a full restyle.
+        func restyleIncrementally() {
+            guard let view, let storage = view.textStorage, let edited = pendingEdit,
+                  NSMaxRange(edited) <= storage.length else { restyle(); return }
+            let signpost = EditorSignpost.signposter.beginInterval("Incremental restyle", id: EditorSignpost.signposter.makeSignpostID())
+            defer { EditorSignpost.signposter.endInterval("Incremental restyle", signpost) }
+            let delta = pendingDelta
+            pendingEdit = nil
+            pendingDelta = 0
+            let source = storage.string as NSString
+            let fences = MarkdownFenceIndex(source)
+            let fencesChanged = !fences.matches(fenceIndex, edited: edited, changeInLength: delta)
+            fenceIndex = fences
+            let window = MarkdownRestyle.window(in: source, edited: edited, fences: fences, fencesChanged: fencesChanged)
+            storage.beginEditing()
+            MarkdownStyler.style(storage, textSize: CGFloat(parent.textSize), lineSpacing: CGFloat(parent.lineSpacing),
+                                 window: window, fences: fences)
+            view.styleImages(in: window, edited: edited, changeInLength: delta)
+            storage.endEditing()
+            view.applyCommentHighlights()
+            let styled = NSRange(location: window.location, length: min(NSMaxRange(window) + 1, storage.length) - window.location)
+            view.layoutManager?.invalidateGlyphs(forCharacterRange: styled, changeInLength: 0, actualCharacterRange: nil)
+            // Only small editors that size themselves to their text measure it (the stash).
+            if view.onContentHeight != nil { view.reportContentHeight() }
+            view.typingAttributes = [.font: Paper.body(CGFloat(parent.textSize)), .foregroundColor: Paper.ink]
             if view.showsBodyPlaceholder { view.needsDisplay = true }
         }
         private var changePending = false
@@ -1206,9 +1347,16 @@ struct MarkdownEditor: NSViewRepresentable {
             loadGeneration += 1
             let wasRestoring = restoringPosition
             restoringPosition = false
-            updating = true; restyle(); updating = false
+            let signpost = EditorSignpost.signposter.beginInterval("Text change", id: EditorSignpost.signposter.makeSignpostID())
+            defer { EditorSignpost.signposter.endInterval("Text change", signpost) }
+            updating = true; restyleIncrementally(); updating = false
             if wasRestoring { parent.onReady(loadedID) }
-            parent.onChange(view.string)
+            // A native copy: the model compares and diffs it on every keystroke, which is much
+            // slower on a string still bridged from the text storage.
+            var text = view.string
+            text.makeContiguousUTF8()
+            lastKnownText = text
+            EditorSignpost.measure("Report change") { parent.onChange(text) }
             reportPosition()
         }
         func textViewDidChangeSelection(_ notification: Notification) { reportPosition(); view?.updateSlashMenu() }

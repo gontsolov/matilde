@@ -104,6 +104,15 @@ final class EditorPerformanceTests: XCTestCase {
         XCTAssertLessThan(time, 1.0)
     }
 
+    /// How the iPhone editor finds what changed since its last restyle.
+    func testChangedRangeOnALargeNote() {
+        let old = large as NSString
+        let new = old.replacingCharacters(in: NSRange(location: old.length / 2, length: 0), with: "e") as NSString
+        let time = measureMedian("changedRange, 50k words") { _ = MarkdownRestyle.changedRange(from: old, to: new) }
+        XCTAssertEqual(MarkdownRestyle.changedRange(from: old, to: new)?.range, NSRange(location: old.length / 2, length: 1))
+        XCTAssertLessThan(time, 1.0)
+    }
+
     /// What the editors do per keystroke to restyle: find the fenced blocks, check they are
     /// unchanged, pick the lines to restyle and their list depths. The window stays a few
     /// lines long however long the note is.

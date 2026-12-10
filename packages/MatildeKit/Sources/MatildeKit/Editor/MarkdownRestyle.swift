@@ -248,6 +248,43 @@ public enum MarkdownRestyle {
         return depths
     }
 
+    /// Where `new` differs from `old`: the changed range in `new` and how much the text grew,
+    /// from the common UTF-16 prefix and suffix. For editors that learn of a change only after
+    /// it happened (the iPhone's text view). Nil when the texts are equal.
+    public static func changedRange(from old: NSString, to new: NSString) -> (range: NSRange, changeInLength: Int)? {
+        let oldLength = old.length, newLength = new.length
+        let shorter = min(oldLength, newLength)
+        let chunk = 4096
+        let left = UnsafeMutablePointer<unichar>.allocate(capacity: chunk)
+        let right = UnsafeMutablePointer<unichar>.allocate(capacity: chunk)
+        defer { left.deallocate(); right.deallocate() }
+        var prefix = 0
+        while prefix < shorter {
+            let count = min(chunk, shorter - prefix)
+            old.getCharacters(left, range: NSRange(location: prefix, length: count))
+            new.getCharacters(right, range: NSRange(location: prefix, length: count))
+            if memcmp(left, right, count * MemoryLayout<unichar>.size) == 0 { prefix += count; continue }
+            var index = 0
+            while left[index] == right[index] { index += 1 }
+            prefix += index
+            break
+        }
+        if prefix == shorter && oldLength == newLength { return nil }
+        var suffix = 0
+        let limit = shorter - prefix
+        while suffix < limit {
+            let count = min(chunk, limit - suffix)
+            old.getCharacters(left, range: NSRange(location: oldLength - suffix - count, length: count))
+            new.getCharacters(right, range: NSRange(location: newLength - suffix - count, length: count))
+            if memcmp(left, right, count * MemoryLayout<unichar>.size) == 0 { suffix += count; continue }
+            var index = count - 1
+            while left[index] == right[index] { index -= 1 }
+            suffix += count - 1 - index
+            break
+        }
+        return (NSRange(location: prefix, length: newLength - suffix - prefix), newLength - oldLength)
+    }
+
     /// Grows `pending` (an edited range in the text before this edit) by one more edit:
     /// `edited` in the new text, which grew by `changeInLength`. The result covers every
     /// character changed by both, in the new text.
