@@ -125,27 +125,36 @@ struct MarkdownLines {
     let code: [Bool]
 
     init(_ text: String) {
-        source = text as NSString
-        var ranges: [NSRange] = []
-        var start = 0
-        for index in 0..<source.length where source.character(at: index) == 10 {
-            ranges.append(NSRange(location: start, length: index - start))
-            start = index + 1
+        let source = text as NSString
+        self.source = source
+        let length = source.length
+        var units = [unichar](repeating: 0, count: length)
+        if length > 0 {
+            units.withUnsafeMutableBufferPointer { source.getCharacters($0.baseAddress!, range: NSRange(location: 0, length: length)) }
         }
-        ranges.append(NSRange(location: start, length: source.length - start))
-        self.ranges = ranges
+        var ranges: [NSRange] = []
         var code: [Bool] = []
         var fence: String?
-        for range in ranges {
-            let trimmed = source.substring(with: range).trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                let marker = String(trimmed.prefix(3))
+        var start = 0
+        // The first character after leading spaces: only lines starting with ` or ~ can be fences.
+        var head: unichar?
+        for index in 0...length {
+            guard index == length || units[index] == 10 else {
+                if head == nil, !MarkdownText.isSpace(units[index]) { head = units[index] }
+                continue
+            }
+            let range = NSRange(location: start, length: index - start)
+            ranges.append(range)
+            if head == 0x60 || head == 0x7E, let marker = MarkdownText.fenceMarker(source.substring(with: range)) {
                 if fence == nil { fence = marker } else if fence == marker { fence = nil }
                 code.append(true)
             } else {
                 code.append(fence != nil)
             }
+            start = index + 1
+            head = nil
         }
+        self.ranges = ranges
         self.code = code
     }
 
