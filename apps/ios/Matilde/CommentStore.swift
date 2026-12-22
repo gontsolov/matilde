@@ -14,11 +14,17 @@ final class CommentStore {
     @ObservationIgnored private var workspace: Workspace?
     private(set) var draftID: String? = nil
     var error: String? = nil
+    /// How long anchors moved by typing wait before they are written (PERF-01). Zero writes at
+    /// once; `flushTracking` writes what is waiting.
+    @ObservationIgnored var trackingSaveDelay: Duration = .zero
+    @ObservationIgnored private var trackedIDs: Set<UUID> = []
+    @ObservationIgnored private var trackingTask: Task<Void, Never>?
 
     func bind(workspace: Workspace?, draftID: String?, body: String) {
         guard self.workspace !== workspace || self.draftID != draftID else {
             changed(workspace: workspace, draftID: draftID, body: body); return
         }
+        flushTracking()
         self.workspace = workspace; self.draftID = draftID; self.body = body
         var loaded: [UserComment] = []
         do { loaded = try draftID.map { try workspace?.userComments(draftID: $0) ?? [] } ?? [] }
@@ -40,6 +46,7 @@ final class CommentStore {
     /// Sync changed the database: re-read this note's comments.
     func reload(body: String) {
         guard let workspace, let draftID else { return }
+        flushTracking()
         self.workspace = nil
         bind(workspace: workspace, draftID: draftID, body: body)
     }
@@ -51,7 +58,7 @@ final class CommentStore {
         guard !comments.isEmpty else { return }
         let edit = WritingEdit.between(previous, body)
         let updated = comments.map { CommentAnchor.track($0, edit: edit, in: body) }
-        persist(zip(comments, updated).filter { $0.0 != $0.1 }.map { $0.1 })
+        persistTracked(zip(comments, updated).filter { $0.0 != $0.1 }.map { $0.1 })
         comments = updated
     }
 
@@ -97,6 +104,29 @@ final class CommentStore {
 
     func comment(containing index: Int) -> UserComment? {
         comments.last { $0.attached && index >= $0.location && index < NSMaxRange($0.range) }
+    }
+
+    private func persistTracked(_ changed: [UserComment]) {
+        guard trackingSaveDelay > .zero else { persist(changed); return }
+        trackedIDs.formUnion(changed.map(\.id))
+        guard trackingTask == nil, !trackedIDs.isEmpty else { return }
+        let delay = trackingSaveDelay
+        trackingTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.trackingTask = nil
+            self?.flushTracking()
+        }
+    }
+
+    /// Writes the anchors typing moved, as they are now; comments removed meanwhile are skipped.
+    func flushTracking() {
+        trackingTask?.cancel()
+        trackingTask = nil
+        guard !trackedIDs.isEmpty else { return }
+        let ids = trackedIDs
+        trackedIDs = []
+        persist(comments.filter { ids.contains($0.id) })
     }
 
     private func persist(_ changed: [UserComment]) {

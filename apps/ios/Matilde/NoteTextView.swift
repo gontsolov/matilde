@@ -75,7 +75,7 @@ struct NoteTextView: UIViewRepresentable {
             view.selectedRange = NSRange(location: min(selection.location, length), length: 0)
             coordinator.restyle(view, highlights: highlights)
         } else if coordinator.highlights != highlights {
-            coordinator.restyle(view, highlights: highlights)
+            coordinator.updateHighlights(view, highlights: highlights)
         }
     }
 
@@ -87,31 +87,114 @@ struct NoteTextView: UIViewRepresentable {
 
         init(model: NoteEditorModel) { self.model = model }
 
+        /// The text as of the last restyle and its fence lines (both editors' rules), so a change
+        /// restyles only the lines it can affect (PERF-01).
+        private var styledText: NSString = ""
+        private var styledFences: [Int] = []
+        private var styledFenceIndex = MarkdownFenceIndex.empty
+
         func restyle(_ view: UITextView, highlights: [TextHighlight]) {
             self.highlights = highlights
             let storage = view.textStorage
             MarkdownStyle.apply(to: storage)
+            applyHighlights(to: storage, in: NSRange(location: 0, length: storage.length))
+            remember(storage)
+            view.typingAttributes = MarkdownStyle.baseAttributes()
+        }
+
+        private func remember(_ storage: NSTextStorage) {
+            styledText = NSString(string: storage.string)
+            styledFences = MarkdownStyle.fenceLines(in: styledText)
+            styledFenceIndex = MarkdownFenceIndex(styledText)
+        }
+
+        /// Whether lines here are `\n`-separated only, as the line windows assume; anything else
+        /// is restyled whole.
+        private static let otherBreaks = CharacterSet(charactersIn: "\r\u{0B}\u{0C}\u{85}\u{2028}\u{2029}")
+
+        /// The typing path: restyles the lines the change since the last restyle can affect.
+        func restyleChange(_ view: UITextView) {
+            let storage = view.textStorage
+            let current = NSString(string: storage.string)
+            guard let change = MarkdownRestyle.changedRange(from: styledText, to: current) else { return }
+            guard current.rangeOfCharacter(from: Self.otherBreaks).location == NSNotFound else {
+                restyle(view, highlights: highlights); return
+            }
+            let fences = MarkdownStyle.fenceLines(in: current)
+            let index = MarkdownFenceIndex(current)
+            let oldEnd = NSMaxRange(change.range) - change.changeInLength
+            var moved: [Int] = []
+            var fencesChanged = false
+            for line in styledFences {
+                if line < change.range.location { moved.append(line) }
+                else if line >= oldEnd { moved.append(line + change.changeInLength) }
+                else { fencesChanged = true; break }
+            }
+            fencesChanged = fencesChanged || moved != fences
+                || !index.matches(styledFenceIndex, edited: change.range, changeInLength: change.changeInLength)
+            let window = MarkdownRestyle.window(in: current, edited: change.range, fences: index, fencesChanged: fencesChanged)
+            let styled = MarkdownStyle.apply(to: storage, window: window)
+            applyHighlights(to: storage, in: styled)
+            styledText = current
+            styledFences = fences
+            styledFenceIndex = index
+            view.typingAttributes = MarkdownStyle.baseAttributes()
+        }
+
+        /// New highlights restyle only the lines the old and new ones cover.
+        func updateHighlights(_ view: UITextView, highlights: [TextHighlight]) {
+            let storage = view.textStorage
+            let source = NSString(string: storage.string)
+            guard source.isEqual(to: styledText as String), source.rangeOfCharacter(from: Self.otherBreaks).location == NSNotFound else {
+                restyle(view, highlights: highlights); return
+            }
+            self.highlights = highlights
+            // Only highlights set a background or an underline colour, so these runs are the old ones.
+            var touched = highlights.map(\.range).filter { NSMaxRange($0) <= storage.length }
+            let full = NSRange(location: 0, length: storage.length)
+            for key in [NSAttributedString.Key.backgroundColor, .underlineColor] {
+                storage.enumerateAttribute(key, in: full) { value, range, _ in if value != nil { touched.append(range) } }
+            }
+            guard touched.count <= 64 else { restyle(view, highlights: highlights); return }
+            var lines: [NSRange] = []
+            for range in touched.sorted(by: { $0.location < $1.location }) {
+                let start = source.range(of: "\n", options: [.literal, .backwards], range: NSRange(location: 0, length: range.location))
+                let end = source.range(of: "\n", options: .literal, range: NSRange(location: NSMaxRange(range), length: source.length - NSMaxRange(range)))
+                let lineStart = start.location == NSNotFound ? 0 : NSMaxRange(start)
+                let line = NSRange(location: lineStart, length: (end.location == NSNotFound ? source.length : end.location) - lineStart)
+                if let last = lines.last, line.location <= NSMaxRange(last) + 1 { lines[lines.count - 1] = NSUnionRange(last, line) }
+                else { lines.append(line) }
+            }
+            for line in lines {
+                let styled = MarkdownStyle.apply(to: storage, window: line)
+                applyHighlights(to: storage, in: styled)
+            }
+        }
+
+        /// Adds the highlights, clipped to `styled`.
+        private func applyHighlights(to storage: NSTextStorage, in styled: NSRange) {
             storage.beginEditing()
             for highlight in highlights where NSMaxRange(highlight.range) <= storage.length {
+                let range = NSIntersectionRange(highlight.range, styled)
+                guard range.length > 0 else { continue }
                 switch highlight.kind {
                 case .comment:
-                    storage.addAttribute(.backgroundColor, value: Paper.commentHighlight, range: highlight.range)
+                    storage.addAttribute(.backgroundColor, value: Paper.commentHighlight, range: range)
                 case .thread, .unreadThread:
                     storage.addAttributes([.underlineStyle: NSUnderlineStyle.thick.rawValue,
                                            .underlineColor: UIColor(Paper.accent).withAlphaComponent(highlight.kind == .unreadThread ? 0.9 : 0.5)],
-                                          range: highlight.range)
+                                          range: range)
                 case .focus:
-                    storage.addAttribute(.backgroundColor, value: Paper.focusHighlight, range: highlight.range)
+                    storage.addAttribute(.backgroundColor, value: Paper.focusHighlight, range: range)
                 }
             }
             storage.endEditing()
-            view.typingAttributes = MarkdownStyle.baseAttributes()
         }
 
         func textViewDidChange(_ view: UITextView) {
             model.textChanged(view.text)
             // Leave text that is still being composed (marked text, e.g. Japanese input) alone.
-            if view.markedTextRange == nil { restyle(view, highlights: highlights) }
+            if view.markedTextRange == nil { restyleChange(view) }
             (view as? NoteUITextView)?.ensureCaretVisibleSoon()
         }
 

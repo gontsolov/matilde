@@ -19,7 +19,12 @@ final class AppModel: ObservableObject {
     @Published var drafts: [Draft] = []
     @Published var folders: [String] = [""]
     @Published var active: Draft?
-    @Published var text = "" { didSet { if text != oldValue { review.changed(workspace: workspace, draftID: active?.id, input: reviewInput); comments.changed(workspace: workspace, draftID: active?.id, body: text); updateComparisonDifferences() } } }
+    /// Not @Published (PERF-01): the editor's own keystrokes (`edited`) don't re-render the
+    /// window, since the editor already shows them. Every other change publishes as before; the
+    /// sidebar preview of the open note catches up when the save publishes its status.
+    var text = "" {
+        willSet { if !isTypingEcho { objectWillChange.send() } }
+        didSet { if text != oldValue { review.changed(workspace: workspace, draftID: active?.id, input: reviewInput); comments.changed(workspace: workspace, draftID: active?.id, body: text); updateComparisonDifferences() } } }
     @Published var sidebar = true
     @Published var status = "Saved"
     @Published var error: String?
@@ -77,6 +82,9 @@ final class AppModel: ObservableObject {
         stash.reportError = { [weak self] in self?.error = $0 }
         comments.reportError = { [weak self] in self?.error = $0 }
         review.reportError = { [weak self] in self?.error = $0 }
+        // Anchors moved by typing are written with the note's own autosave pause (PERF-01).
+        comments.trackingSaveDelay = .milliseconds(650)
+        review.trackingSaveDelay = .milliseconds(650)
         review.automaticAllowed = { [weak self] in
             guard let self else { return false }
             return NSApp.isActive && !self.boardVisible && !self.isBranching && self.boardFlight == nil && self.sheet == nil
@@ -213,7 +221,8 @@ final class AppModel: ObservableObject {
     }
     private func updateComparisonDifferences(right: String? = nil) {
         differenceTask?.cancel()
-        comparisonDifferences = []; comparison?.differences = []
+        if !comparisonDifferences.isEmpty { comparisonDifferences = [] }
+        if comparison?.differences.isEmpty == false { comparison?.differences = [] }
         guard showsComparisonChanges, let comparison else { return }
         let left = text, right = right ?? comparison.text
         differenceTask = Task { [weak self, weak comparison] in
@@ -280,8 +289,12 @@ final class AppModel: ObservableObject {
         review.start(input: reviewInput)
     }
 
+    private var isTypingEcho = false
     func edited(_ value: String) {
-        text = value; status = "Saving…"
+        isTypingEcho = true
+        text = value
+        isTypingEcho = false
+        if status != "Saving…" { status = "Saving…" }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
@@ -333,6 +346,8 @@ final class AppModel: ObservableObject {
         try workspace?.setState("comparisonChanges", String(showsComparisonChanges))
         try stash.flush()
         try save()
+        comments.flushTracking()
+        review.flushTracking()
         if boardVisible, let workspace, let active { try workspace.saveBoardViewport(family: active.family, viewport: boardViewport) }
         else { try persistPosition() }
     }

@@ -55,6 +55,9 @@ final class NoteEditorModel {
         self.text = library.text(of: draft)
         self.review = review ?? WritingReviewModel()
         self.review.automaticAllowed = { false }
+        // Anchors moved by typing are written with the autosave, not on every keystroke (PERF-01).
+        self.review.trackingSaveDelay = Self.saveDelay
+        comments.trackingSaveDelay = Self.saveDelay
         self.review.bind(workspace: library.workspace, draftID: draft.id, input: input)
         comments.bind(workspace: library.workspace, draftID: draft.id, body: text)
     }
@@ -98,6 +101,8 @@ final class NoteEditorModel {
     func flush() {
         saveTask?.cancel(); saveTask = nil
         guard !gone else { return }
+        comments.flushTracking()
+        review.flushTracking()
         if bodyDirty {
             bodyDirty = false
             library.save(draft, text: text)

@@ -54,16 +54,29 @@ public struct WritingEdit {
     public let range: NSRange
     public let insertedLength: Int
     public var delta: Int { insertedLength - range.length }
+    /// The changed range between two texts: the common start and end are skipped, in whole
+    /// characters (composed character sequences), compared as UTF-16 so a keystroke in a long
+    /// note costs one pass over memory rather than splitting both texts into characters (PERF-01).
     public static func between(_ old: String, _ new: String) -> Self {
-        let before = Array(old), after = Array(new)
+        let before = old as NSString, after = new as NSString
+        let oldLength = before.length, newLength = after.length
+        let shorter = min(oldLength, newLength)
+        var a = [unichar](repeating: 0, count: oldLength), b = [unichar](repeating: 0, count: newLength)
+        if oldLength > 0 { a.withUnsafeMutableBufferPointer { before.getCharacters($0.baseAddress!, range: NSRange(location: 0, length: oldLength)) } }
+        if newLength > 0 { b.withUnsafeMutableBufferPointer { after.getCharacters($0.baseAddress!, range: NSRange(location: 0, length: newLength)) } }
         var prefix = 0
-        while prefix < min(before.count, after.count), before[prefix] == after[prefix] { prefix += 1 }
+        while prefix < shorter, a[prefix] == b[prefix] { prefix += 1 }
+        // Back to the start of a character in both texts, so a changed accent or emoji
+        // modifier replaces the whole character.
+        func isCharacterStart(_ text: String, _ offset: Int) -> Bool {
+            String.Index(utf16Offset: offset, in: text).samePosition(in: text) != nil
+        }
+        while prefix > 0, !(isCharacterStart(old, prefix) && isCharacterStart(new, prefix)) { prefix -= 1 }
         var suffix = 0
-        while suffix < min(before.count, after.count) - prefix,
-              before[before.count - suffix - 1] == after[after.count - suffix - 1] { suffix += 1 }
-        return Self(range: NSRange(location: String(before.prefix(prefix)).utf16.count,
-                                   length: String(before[prefix..<(before.count - suffix)]).utf16.count),
-                    insertedLength: String(after[prefix..<(after.count - suffix)]).utf16.count)
+        while suffix < shorter - prefix, a[oldLength - suffix - 1] == b[newLength - suffix - 1] { suffix += 1 }
+        while suffix > 0, !(isCharacterStart(old, oldLength - suffix) && isCharacterStart(new, newLength - suffix)) { suffix -= 1 }
+        return Self(range: NSRange(location: prefix, length: oldLength - suffix - prefix),
+                    insertedLength: newLength - suffix - prefix)
     }
 
     public init(range: NSRange, insertedLength: Int) {
@@ -76,7 +89,8 @@ extension WritingReview {
     /// Keep comments on their passages through any change. A comment leaves the margin only when
     /// all of its passage is deleted (status "removed"; undo restores it) or it is deleted explicitly.
     /// Title and goal changes never hide comments.
-    public mutating func track(_ input: ReviewInput) {
+    /// `revision` is `WritingReview.revision(input)` when the caller already has it.
+    public mutating func track(_ input: ReviewInput, revision known: String? = nil) {
         let edit = source.map { WritingEdit.between($0.body, input.body) }
         for i in comments.indices {
             let before = comments[i]
@@ -97,6 +111,6 @@ extension WritingReview {
             }
         }
         source = input
-        revision = Self.revision(input)
+        revision = known ?? Self.revision(input)
     }
 }

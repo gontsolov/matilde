@@ -44,13 +44,22 @@ enum MarkdownStyle {
         return (textSize * pow(ratio, step) * 2).rounded() / 2
     }
 
-    static func spans(in text: String) -> [Span] {
+    /// The spans of the whole text or, with a `window` of whole lines, of those lines only
+    /// (PERF-01): the same spans the whole text has there.
+    static func spans(in text: String, window: NSRange? = nil) -> [Span] {
         let source = text as NSString
+        let full = NSRange(location: 0, length: source.length)
+        let window = window.map { NSIntersectionRange($0, full) } ?? full
+        let isFull = window == full
         var spans: [Span] = []
         var code: [NSRange] = []
-        var fenced = false
-        let depths = MarkdownEditing.listDepths(in: text)
-        source.enumerateSubstrings(in: NSRange(location: 0, length: source.length), options: [.byLines, .substringNotRequired]) { _, lineRange, _, _ in
+        var fenced = !isFull && isFenced(source, before: window.location)
+        let depths = isFull ? MarkdownEditing.listDepths(in: text)
+            : MarkdownRestyle.listDepths(in: source, range: window, fences: MarkdownFenceIndex(source))
+        // The window's own lines, enumerated in a copy of the window so no line outside it is visited.
+        let lines = isFull ? source : source.substring(with: window) as NSString
+        lines.enumerateSubstrings(in: NSRange(location: 0, length: lines.length), options: [.byLines, .substringNotRequired]) { _, local, _, _ in
+            let lineRange = NSRange(location: local.location + window.location, length: local.length)
             let line = source.substring(with: lineRange)
             let offset = lineRange.location
             if line.hasPrefix("```") {
@@ -80,7 +89,7 @@ enum MarkdownStyle {
                 spans.append(Span(kind: .listItem(depth: depths[offset] ?? 0, marker: source.substring(with: marker)), range: lineRange))
             }
         }
-        for match in matches("`([^`\\n]+)`", in: text) where !intersects(match.range, code) {
+        for match in matches("`([^`\\n]+)`", in: text, range: window) where !intersects(match.range, code) {
             spans.append(Span(kind: .code, range: match.range(at: 1)))
             spans.append(Span(kind: .mark, range: NSRange(location: match.range.location, length: 1)))
             spans.append(Span(kind: .mark, range: NSRange(location: NSMaxRange(match.range) - 1, length: 1)))
@@ -92,7 +101,7 @@ enum MarkdownStyle {
             ("(?<![\\\\*])\\*([^*\\n]+)\\*(?!\\*)", .italic, 1),
             ("(?<![\\w\\\\_])_([^_\\n]+)_(?!\\w)", .italic, 1)
         ] {
-            for match in matches(pattern, in: text) where !intersects(match.range, code) {
+            for match in matches(pattern, in: text, range: window) where !intersects(match.range, code) {
                 // `**bold**` also matches the italic pattern's inner stars; skip those.
                 if kind == .italic, spans.contains(where: { $0.kind == .bold && NSIntersectionRange($0.range, match.range).length > 0 }) { continue }
                 spans.append(Span(kind: kind, range: match.range(at: 1)))
@@ -100,7 +109,7 @@ enum MarkdownStyle {
                 spans.append(Span(kind: .mark, range: NSRange(location: NSMaxRange(match.range) - marker, length: marker)))
             }
         }
-        for match in matches("\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\)", in: text) where !intersects(match.range, code) {
+        for match in matches("\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\)", in: text, range: window) where !intersects(match.range, code) {
             let label = match.range(at: 1)
             spans.append(Span(kind: .link, range: label))
             spans.append(Span(kind: .mark, range: NSRange(location: match.range.location, length: 1)))
@@ -138,14 +147,18 @@ enum MarkdownStyle {
         return [.font: bodyFont(), .foregroundColor: UIColor(Paper.ink), .paragraphStyle: paragraph]
     }
 
-    /// Restyles all of `storage`. Only attributes change, never characters, so undo and the
+    /// Restyles all of `storage`, or only the whole lines in `window` and their line breaks
+    /// (PERF-01; returned). Only attributes change, never characters, so undo and the
     /// selection are untouched.
-    static func apply(to storage: NSTextStorage) {
-        let full = NSRange(location: 0, length: storage.length)
+    @discardableResult
+    static func apply(to storage: NSTextStorage, window: NSRange? = nil) -> NSRange {
+        let length = storage.length
+        let styled = window.map { NSRange(location: $0.location, length: min(NSMaxRange($0) + 1, length) - $0.location) }
+            ?? NSRange(location: 0, length: length)
         storage.beginEditing()
-        storage.setAttributes(baseAttributes(), range: full)
+        storage.setAttributes(baseAttributes(), range: styled)
         let muted = UIColor(Paper.muted)
-        for span in spans(in: storage.string) where NSMaxRange(span.range) <= storage.length {
+        for span in spans(in: storage.string, window: window) where NSMaxRange(span.range) <= storage.length {
             switch span.kind {
             case .heading(let level):
                 storage.addAttribute(.font, value: bodyFont(headingSize(level: level), bold: true), range: span.range)
@@ -182,6 +195,7 @@ enum MarkdownStyle {
             }
         }
         storage.endEditing()
+        return styled
     }
 
     /// How far each nesting level of a list is indented.
@@ -227,8 +241,29 @@ enum MarkdownStyle {
     }
 
     /// Whether `location` falls inside a fenced code block (an odd number of ``` lines before it).
+    /// Finds the fences directly instead of splitting the text into lines (PERF-01).
     private static func isFenced(_ source: NSString, before location: Int) -> Bool {
-        source.substring(to: location).components(separatedBy: .newlines).filter { $0.hasPrefix("```") }.count % 2 == 1
+        fenceLines(in: source, before: location).count % 2 == 1
+    }
+
+    /// Starts of the lines beginning with ``` before `location` (the whole text by default):
+    /// the fence lines of this editor's rule.
+    static func fenceLines(in source: NSString, before location: Int? = nil) -> [Int] {
+        let end = min(location ?? source.length, source.length)
+        var lines: [Int] = []
+        var search = NSRange(location: 0, length: end)
+        while search.length > 0 {
+            let found = source.range(of: "```", options: .literal, range: search)
+            guard found.location != NSNotFound else { break }
+            if found.location == 0 || isLineBreak(source.character(at: found.location - 1)) { lines.append(found.location) }
+            search = NSRange(location: found.location + 3, length: end - found.location - 3)
+        }
+        return lines
+    }
+
+    /// The characters `CharacterSet.newlines` holds.
+    static func isLineBreak(_ unit: unichar) -> Bool {
+        (0x0A...0x0D).contains(unit) || unit == 0x85 || unit == 0x2028 || unit == 0x2029
     }
 
     // MARK: Helpers
@@ -236,8 +271,22 @@ enum MarkdownStyle {
     private static func intersects(_ range: NSRange, _ ranges: [NSRange]) -> Bool {
         ranges.contains { NSIntersectionRange($0, range).length > 0 }
     }
-    private static func first(_ pattern: String, in string: String) -> NSTextCheckingResult? { matches(pattern, in: string).first }
-    private static func matches(_ pattern: String, in string: String) -> [NSTextCheckingResult] {
-        (try? NSRegularExpression(pattern: pattern))?.matches(in: string, range: NSRange(location: 0, length: (string as NSString).length)) ?? []
+    private static func first(_ pattern: String, in string: String) -> NSTextCheckingResult? {
+        regex(pattern)?.firstMatch(in: string, range: NSRange(location: 0, length: (string as NSString).length))
+    }
+    private static func matches(_ pattern: String, in string: String, range: NSRange) -> [NSTextCheckingResult] {
+        regex(pattern)?.matches(in: string, range: range) ?? []
+    }
+
+    /// Compiled once per pattern (PERF-01), not for every line on every keystroke.
+    nonisolated(unsafe) private static var compiled: [String: NSRegularExpression] = [:]
+    private static let compiledLock = NSLock()
+    private static func regex(_ pattern: String) -> NSRegularExpression? {
+        compiledLock.lock()
+        defer { compiledLock.unlock() }
+        if let cached = compiled[pattern] { return cached }
+        guard let expression = try? NSRegularExpression(pattern: pattern) else { return nil }
+        compiled[pattern] = expression
+        return expression
     }
 }

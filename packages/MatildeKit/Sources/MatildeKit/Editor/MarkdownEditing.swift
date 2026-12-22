@@ -355,6 +355,7 @@ public enum MarkdownEditing {
     ///   checkbox, `- [ ] `.
     /// Returns nil for ordinary typing.
     public static func insertText(_ typed: String, in text: String, selection: NSRange, options: MarkdownEditingOptions) -> MarkdownEdit? {
+        guard mayHandleTyping(typed, in: text, selection: selection) else { return nil }
         let document = MarkdownLines(text)
         let source = document.source
         guard selection.location != NSNotFound, NSMaxRange(selection) <= source.length else { return nil }
@@ -396,6 +397,22 @@ public enum MarkdownEditing {
         return nil
     }
 
+    /// Whether `insertText` can return an edit for this keystroke, decided without reading the
+    /// whole text: every other key is ordinary typing (PERF-01).
+    private static func mayHandleTyping(_ typed: String, in text: String, selection: NSRange) -> Bool {
+        switch typed {
+        case "*", "_", "`", "[", "(", ")", "]": return true
+        case " ":
+            // A space only formats right after `]` (`[ ] `), with no selection.
+            guard selection.length == 0, selection.location != NSNotFound, selection.location > 0 else { return false }
+            let source = text as NSString
+            return selection.location <= source.length && source.character(at: selection.location - 1) == 93
+        default: return false
+        }
+    }
+
+    private static let checkboxPattern = try! NSRegularExpression(pattern: "^((?:> ?)*)([ \\t]*)([-*+] )?\\[([ xX]?)\\] $")
+
     /// The input rule run after a space was typed at `caret` (the caret after the space): turns
     /// `[ ] `, `[x] ` or `[] ` at the start of a line, or after a bullet, into `- [ ] `.
     /// `insertText(" ")` uses it, so typing the space and the formatting undo together.
@@ -406,8 +423,7 @@ public enum MarkdownEditing {
         guard !document.code[index] else { return nil }
         let line = document.ranges[index]
         let before = document.source.substring(with: NSRange(location: line.location, length: caret - line.location))
-        let pattern = try! NSRegularExpression(pattern: "^((?:> ?)*)([ \\t]*)([-*+] )?\\[([ xX]?)\\] $")
-        guard let match = pattern.firstMatch(in: before, range: NSRange(location: 0, length: (before as NSString).length)) else { return nil }
+        guard let match = checkboxPattern.firstMatch(in: before, range: NSRange(location: 0, length: (before as NSString).length)) else { return nil }
         let value = before as NSString
         let quote = value.substring(with: match.range(at: 1))
         let indent = value.substring(with: match.range(at: 2))
@@ -462,20 +478,10 @@ public enum MarkdownEditing {
     public static func listDepths(in text: String) -> [Int: Int] {
         let document = MarkdownLines(text)
         var depths: [Int: Int] = [:]
-        var stack: [Int] = []
-        var quote: String?
+        var tracker = MarkdownListDepths()
         for index in 0..<document.count {
-            guard !document.code[index] else { stack = []; continue }
-            let prefix = document.prefix(index)
-            if prefix.isListItem {
-                if prefix.quote != quote { stack = []; quote = prefix.quote }
-                while let top = stack.last, top >= prefix.indentColumns { stack.removeLast() }
-                depths[document.ranges[index].location] = stack.count
-                stack.append(prefix.indentColumns)
-            } else if !document.isBlank(index) {
-                let text = document.text(index)
-                let rest = text.dropFirst(prefix.quote.count)
-                if !(rest.first == " " || rest.first == "\t") { stack = [] }
+            if let depth = tracker.visit(document.text(index), code: document.code[index]) {
+                depths[document.ranges[index].location] = depth
             }
         }
         return depths
