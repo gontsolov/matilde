@@ -294,20 +294,16 @@ struct ContentView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Header row: the traffic lights and the sidebar toggle float here.
-            WindowDragArea().frame(height: WindowChrome.headerHeight)
-            HStack(spacing: 6) {
-                MatildeIcon.search.image(size: 14)
-                TextField("Search", text: $model.search).textFieldStyle(.plain)
-                    .onExitCommand { model.search = "" }
-                if !model.search.isEmpty {
-                    Button { model.search = "" } label: { MatildeIcon.clear.image(size: 15) }
-                        .buttonStyle(.plain).accessibilityLabel("Clear search")
-                }
-            }.font(.system(size: 12)).foregroundStyle(Color(Paper.muted))
-                .padding(.horizontal, 9).frame(height: 28)
-                .background(Color(Paper.ink).opacity(0.045), in: RoundedRectangle(cornerRadius: 5))
-                .padding(.horizontal, WindowChrome.sidebarContentInset).padding(.bottom, 8)
+            // Header row: the traffic lights and the sidebar toggle float here; search sits just left of the toggle.
+            ZStack(alignment: .topTrailing) {
+                WindowDragArea()
+                Button { CommandPaletteController.shared.toggle() } label: { MatildeIcon.search.image(size: MatildeIcon.toolbarSize) }
+                    .buttonStyle(FloatingIconButtonStyle())
+                    .help("Search · ⌘K").accessibilityLabel("Search")
+                    .padding(.top, WindowChrome.controlTop)
+                    .padding(.trailing, WindowChrome.sidebarContentInset + WindowChrome.controlWidth + 2)
+            }
+            .frame(height: WindowChrome.headerHeight)
             homeRow
             HStack(spacing: 6) {
                 Text("Documents").font(.system(size: 11, weight: .medium))
@@ -714,20 +710,20 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 MatildeIcon.home.image(size: 16)
                     .frame(width: 18, height: 18)
-                    .foregroundStyle(Color(selected ? Paper.ink : Paper.muted))
+                    .foregroundStyle(Color(Paper.ink).opacity(selected ? 0.92 : 0.72))
                 Text("Home")
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(Color(selected ? Paper.ink : Paper.muted))
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(Color(Paper.ink).opacity(selected ? 1.0 : 0.84))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
             .frame(height: 30)
-            .background(Color(Paper.ink).opacity(selected ? 0.075 : hoveredHome ? 0.035 : 0), in: RoundedRectangle(cornerRadius: 5))
+            .background(Color(Paper.ink).opacity(selected ? 0.085 : hoveredHome ? 0.04 : 0), in: RoundedRectangle(cornerRadius: 5))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 8)
-        .padding(.bottom, 4)
+        .padding(.bottom, 6)
         .onHover { hoveredHome = $0 }
         .help("Home · ⇧⌘H")
         .accessibilityAddTraits(selected ? .isSelected : [])
