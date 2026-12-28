@@ -23,7 +23,7 @@ enum HomeGreeting {
     }
 }
 
-/// One entry in the Home screen's Recent grid, representing a draft family by its most recently edited draft.
+/// One entry in the Home screen's Recent fan, representing a draft family by its most recently edited draft.
 struct HomeRecentNote: Identifiable, Equatable {
     let id: String
     let draft: Draft
@@ -70,13 +70,8 @@ struct HomeRecentNote: Identifiable, Equatable {
 /// Quiet arrival screen shown when Matilde opens or when returning Home from a note.
 struct HomeView: View {
     @ObservedObject var model: AppModel
-    @ObservedObject private var session: WritingSessionController
     @State private var now = Date()
-
-    init(model: AppModel) {
-        self.model = model
-        self.session = model.session
-    }
+    @State private var hoveredID: String?
 
     private var recent: [HomeRecentNote] {
         HomeRecentNote.select(from: model.drafts, limit: 3)
@@ -85,29 +80,34 @@ struct HomeView: View {
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 660
-            ScrollView {
-                VStack(spacing: 0) {
-                    Spacer(minLength: max(36, (geometry.size.height - 460) * 0.34))
-                    VStack(alignment: .leading, spacing: 32) {
-                        header
-                        if !recent.isEmpty {
-                            recentSection(wide: wide)
-                        } else {
-                            Text("Your desk is clear. Start a note whenever you’re ready.")
-                                .font(Font(Paper.body(17, italic: true)))
-                                .foregroundStyle(Color(Paper.muted))
-                        }
-                        if let week = session.week, !week.isEmpty {
-                            weekLine(week)
-                        }
-                    }
-                    .frame(maxWidth: 740, alignment: .leading)
-                    .padding(.horizontal, 40)
+            let fanHeight = min(250, max(175, geometry.size.height * 0.34))
+            VStack(spacing: 0) {
+                Spacer(minLength: 48)
+                Spacer(minLength: 0)
+                header
+                    .frame(maxWidth: 860, alignment: .leading)
+                    .padding(.horizontal, 48)
+                if recent.isEmpty {
+                    Text("Your desk is clear. Start a note whenever you’re ready.")
+                        .font(Font(Paper.body(17, italic: true)))
+                        .foregroundStyle(Color(Paper.muted))
+                        .frame(maxWidth: 860, alignment: .leading)
+                        .padding(.horizontal, 48)
+                        .padding(.top, 28)
                     Spacer(minLength: 48)
+                    Spacer(minLength: 0)
+                } else if wide {
+                    Spacer(minLength: 36)
+                    recentFan(availableWidth: geometry.size.width, visibleHeight: fanHeight)
+                } else {
+                    Spacer(minLength: 28)
+                    recentStack
+                        .padding(.horizontal, 28)
+                        .padding(.bottom, 24)
                 }
-                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
             }
-            .scrollIndicators(.hidden)
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
         }
         .onAppear { now = Date() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -122,7 +122,7 @@ struct HomeView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color(Paper.muted))
                 Text(HomeGreeting.phrase(for: now))
-                    .font(Font(Paper.body(36, weight: 500)))
+                    .font(Font(Paper.body(38, weight: 500)))
                     .foregroundStyle(Color(Paper.ink))
             }
             HStack(spacing: 10) {
@@ -136,56 +136,92 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder
-    private func recentSection(wide: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Recent")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color(Paper.muted))
-            if wide {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(recent) { item in
-                        HomeNoteCard(
-                            item: item,
-                            excerpt: excerpt(for: item.draft),
-                            tall: true
-                        ) {
-                            model.select(item.draft)
-                        }
-                    }
+    private func recentFan(availableWidth: CGFloat, visibleHeight: CGFloat) -> some View {
+        let count = recent.count
+        let overlap: CGFloat = count == 3 ? 26 : (count == 2 ? 16 : 0)
+        let usable = min(availableWidth - 72, 920)
+        let cardWidth = min(336, max(230, (usable + overlap * CGFloat(max(0, count - 1))) / CGFloat(max(1, count))))
+        // Extra bleed below the bottom edge so tilted sheets stay cleanly cut off with no exposed bottom corners.
+        let bleed: CGFloat = 46
+
+        return HStack(alignment: .bottom, spacing: -overlap) {
+            ForEach(Array(recent.enumerated()), id: \.element.id) { index, item in
+                let pose = fanPose(index: index, count: count)
+                let isHovered = hoveredID == item.id
+                HomeSheetCard(
+                    item: item,
+                    excerpt: excerpt(for: item.draft),
+                    horizontalPadding: pose.extraHorizontalPadding,
+                    hovered: isHovered,
+                    rotation: pose.angle,
+                    baseOffsetY: pose.offsetY,
+                    height: visibleHeight + bleed
+                ) {
+                    model.select(item.draft)
                 }
-            } else {
-                VStack(spacing: 10) {
-                    ForEach(recent) { item in
-                        HomeNoteCard(
-                            item: item,
-                            excerpt: excerpt(for: item.draft),
-                            tall: false
-                        ) {
-                            model.select(item.draft)
-                        }
+                .frame(width: cardWidth)
+                .zIndex(isHovered ? 10 : pose.zIndex)
+                .onHover { inside in
+                    if inside {
+                        hoveredID = item.id
+                    } else if hoveredID == item.id {
+                        hoveredID = nil
                     }
                 }
             }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: visibleHeight, alignment: .top)
+    }
+
+    private struct FanPose {
+        let angle: Double
+        let offsetY: CGFloat
+        let zIndex: Double
+        let extraHorizontalPadding: CGFloat
+    }
+
+    private func fanPose(index: Int, count: Int) -> FanPose {
+        switch count {
+        case 3:
+            switch index {
+            case 0: return FanPose(angle: -2.4, offsetY: 14, zIndex: 2, extraHorizontalPadding: 0)
+            case 1: return FanPose(angle: 0, offsetY: 0, zIndex: 1, extraHorizontalPadding: 10)
+            default: return FanPose(angle: 2.4, offsetY: 14, zIndex: 2, extraHorizontalPadding: 0)
+            }
+        case 2:
+            return index == 0
+                ? FanPose(angle: -1.6, offsetY: 6, zIndex: 2, extraHorizontalPadding: 0)
+                : FanPose(angle: 1.6, offsetY: 6, zIndex: 1, extraHorizontalPadding: 6)
+        default:
+            return FanPose(angle: 0, offsetY: 0, zIndex: 1, extraHorizontalPadding: 0)
         }
     }
 
-    private func weekLine(_ week: WritingWeek) -> some View {
-        Button {
-            session.showWeek()
-        } label: {
-            HStack(spacing: 7) {
-                MatildeIcon.week.image(size: 14)
-                Text(WritingSessionCopy.weekSummary(week))
-                    .font(.system(size: 12))
+    private var recentStack: some View {
+        VStack(spacing: 10) {
+            ForEach(recent) { item in
+                let isHovered = hoveredID == item.id
+                HomeSheetCard(
+                    item: item,
+                    excerpt: excerpt(for: item.draft),
+                    horizontalPadding: 0,
+                    hovered: isHovered,
+                    rotation: 0,
+                    baseOffsetY: 0,
+                    height: 104
+                ) {
+                    model.select(item.draft)
+                }
+                .onHover { inside in
+                    if inside {
+                        hoveredID = item.id
+                    } else if hoveredID == item.id {
+                        hoveredID = nil
+                    }
+                }
             }
-            .foregroundStyle(Color(Paper.muted))
-            .padding(.top, 4)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .background(ConversationPointer())
-        .help("Open Your Week")
     }
 
     private func excerpt(for draft: Draft) -> String {
@@ -269,12 +305,15 @@ private struct HomeSecondaryButton: View {
     }
 }
 
-private struct HomeNoteCard: View {
+private struct HomeSheetCard: View {
     let item: HomeRecentNote
     let excerpt: String
-    let tall: Bool
+    let horizontalPadding: CGFloat
+    let hovered: Bool
+    let rotation: Double
+    let baseOffsetY: CGFloat
+    let height: CGFloat
     let open: () -> Void
-    @State private var hovered = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -282,42 +321,49 @@ private struct HomeNoteCard: View {
         var datedDraft = item.draft
         datedDraft.editedAt = item.latestEdit
         let dark = colorScheme == .dark
-        let radius: CGFloat = 12
+        let radius: CGFloat = 14
+        let lift: CGFloat = hovered && !reduceMotion ? -12 : 0
+
         return Button(action: open) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(item.draft.title)
-                    .font(Font(Paper.body(17, weight: 600)))
-                    .foregroundStyle(Color(Paper.ink))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                if !excerpt.isEmpty {
-                    Text(excerpt)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Color(Paper.muted))
-                        .lineSpacing(3)
-                        .lineLimit(tall ? 3 : 2)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer(minLength: tall ? 12 : 6)
                 HStack(spacing: 6) {
+                    DraftTimestamp(draft: datedDraft, compact: true).fixedSize()
                     if !item.draft.folder.isEmpty {
-                        Text(item.draft.folder)
-                            .lineLimit(1)
+                        Text("·")
+                        Text(item.draft.folder).lineLimit(1)
                     }
+                    Spacer(minLength: 4)
                     if item.branchCount > 0 {
                         HStack(spacing: 2) {
                             MatildeIcon.branch.image(size: 12)
                             Text("\(item.branchCount)")
                         }
                     }
-                    Spacer(minLength: 4)
-                    DraftTimestamp(draft: datedDraft, compact: true).fixedSize()
                 }
                 .font(.system(size: 11))
-                .foregroundStyle(Color(Paper.muted).opacity(0.85))
+                .foregroundStyle(Color(Paper.muted).opacity(0.82))
+
+                Text(item.draft.title)
+                    .font(Font(Paper.body(18, weight: 600)))
+                    .foregroundStyle(Color(Paper.ink))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                if !excerpt.isEmpty {
+                    Text(excerpt)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color(Paper.muted))
+                        .lineSpacing(4)
+                        .lineLimit(4)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, minHeight: tall ? 142 : 96, alignment: .topLeading)
+            .padding(.top, 20)
+            .padding(.bottom, 16)
+            .padding(.horizontal, 22 + horizontalPadding)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .frame(height: height, alignment: .topLeading)
             .background(
                 Color(Paper.elevated),
                 in: RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -325,20 +371,20 @@ private struct HomeNoteCard: View {
             .overlay(PaperEdgeHighlight(cornerRadius: radius))
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color(Paper.ink).opacity(hovered ? (dark ? 0.18 : 0.14) : (dark ? 0.10 : 0.07)), lineWidth: 1)
+                    .strokeBorder(Color(Paper.ink).opacity(hovered ? (dark ? 0.20 : 0.14) : (dark ? 0.11 : 0.08)), lineWidth: 1)
             )
             .shadow(
-                color: Color(Paper.shadow).opacity(hovered ? (dark ? 0.34 : 0.11) : (dark ? 0.20 : 0.05)),
-                radius: hovered ? 12 : 5,
-                y: hovered ? 5 : 2
+                color: Color(Paper.shadow).opacity(hovered ? (dark ? 0.40 : 0.14) : (dark ? 0.24 : 0.075)),
+                radius: hovered ? 18 : 10,
+                y: hovered ? 8 : 3
             )
-            .offset(y: hovered && !reduceMotion ? -1.5 : 0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovered)
             .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
         .background(ConversationPointer())
+        .rotationEffect(.degrees(hovered && !reduceMotion ? rotation * 0.45 : rotation), anchor: .bottom)
+        .offset(y: baseOffsetY + lift)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82), value: hovered)
         .help(item.draft.path + "\n" + DraftDateFormat.details(datedDraft))
     }
 }
