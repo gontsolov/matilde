@@ -18,13 +18,24 @@ final class HomeScreenTests: XCTestCase {
     }
 
     func testGreetingTimeOfDayBuckets() {
-        XCTAssertEqual(HomeGreeting.phrase(for: makeDate(hour: 4), calendar: utcCalendar), "Good morning.")
-        XCTAssertEqual(HomeGreeting.phrase(for: makeDate(hour: 11, minute: 59), calendar: utcCalendar), "Good morning.")
-        XCTAssertEqual(HomeGreeting.phrase(for: makeDate(hour: 12), calendar: utcCalendar), "Good afternoon.")
-        XCTAssertEqual(HomeGreeting.phrase(for: makeDate(hour: 16, minute: 59), calendar: utcCalendar), "Good afternoon.")
-        XCTAssertEqual(HomeGreeting.phrase(for: makeDate(hour: 17), calendar: utcCalendar), "Good evening.")
-        XCTAssertEqual(HomeGreeting.phrase(for: makeDate(hour: 23), calendar: utcCalendar), "Good evening.")
-        XCTAssertEqual(HomeGreeting.phrase(for: makeDate(hour: 2), calendar: utcCalendar), "Good evening.")
+        XCTAssertEqual(HomeGreeting.opening(for: makeDate(hour: 4), calendar: utcCalendar), "Good morning.")
+        XCTAssertEqual(HomeGreeting.opening(for: makeDate(hour: 11, minute: 59), calendar: utcCalendar), "Good morning.")
+        XCTAssertEqual(HomeGreeting.opening(for: makeDate(hour: 12), calendar: utcCalendar), "Good afternoon.")
+        XCTAssertEqual(HomeGreeting.opening(for: makeDate(hour: 16, minute: 59), calendar: utcCalendar), "Good afternoon.")
+        XCTAssertEqual(HomeGreeting.opening(for: makeDate(hour: 17), calendar: utcCalendar), "Good evening.")
+        XCTAssertEqual(HomeGreeting.opening(for: makeDate(hour: 23), calendar: utcCalendar), "Good evening.")
+        XCTAssertEqual(HomeGreeting.opening(for: makeDate(hour: 2), calendar: utcCalendar), "Good evening.")
+    }
+
+    func testGreetingQuestionsRotateCleanly() {
+        let evening = makeDate(hour: 20)
+        let first = HomeGreeting.line(for: evening, calendar: utcCalendar, seed: 0)
+        let second = HomeGreeting.line(for: evening, calendar: utcCalendar, seed: 1)
+        XCTAssertEqual(first.opening, "Good evening.")
+        XCTAssertEqual(first.question, HomeGreeting.eveningQuestions[0])
+        XCTAssertEqual(second.question, HomeGreeting.eveningQuestions[1])
+        XCTAssertTrue(first.full.hasPrefix("Good evening. "))
+        XCTAssertTrue(first.question.hasSuffix("?"))
     }
 
     func testDateLineIncludesWeekdayAndDay() {

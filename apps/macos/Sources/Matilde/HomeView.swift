@@ -4,13 +4,58 @@ import MatildeKit
 
 /// Quiet time-of-day greeting and date line for the Home screen.
 enum HomeGreeting {
-    static func phrase(for date: Date = Date(), calendar: Calendar = .current) -> String {
+    struct Line: Equatable {
+        let opening: String
+        let question: String
+        var full: String { "\(opening) \(question)" }
+    }
+
+    static let morningQuestions = [
+        "Time to write?",
+        "What’s on your mind?",
+        "Ready for a quiet page?",
+        "Fresh page?",
+        "Anything worth keeping today?",
+    ]
+
+    static let afternoonQuestions = [
+        "Time to write?",
+        "What’s on your mind?",
+        "Picking up a thought?",
+        "Ready for a few quiet minutes?",
+        "Anything worth getting on paper?",
+    ]
+
+    static let eveningQuestions = [
+        "Time to write?",
+        "What’s still lingering today?",
+        "Winding down with a page?",
+        "Anything worth putting down?",
+        "A few quiet lines before calling it?",
+    ]
+
+    static func opening(for date: Date = Date(), calendar: Calendar = .current) -> String {
         let hour = calendar.component(.hour, from: date)
         switch hour {
         case 4..<12: return "Good morning."
         case 12..<17: return "Good afternoon."
         default: return "Good evening."
         }
+    }
+
+    static func questions(for date: Date = Date(), calendar: Calendar = .current) -> [String] {
+        let hour = calendar.component(.hour, from: date)
+        switch hour {
+        case 4..<12: return morningQuestions
+        case 12..<17: return afternoonQuestions
+        default: return eveningQuestions
+        }
+    }
+
+    static func line(for date: Date = Date(), calendar: Calendar = .current, seed: Int = 0) -> Line {
+        let pool = questions(for: date, calendar: calendar)
+        let index = abs(seed) % pool.count
+        return Line(opening: opening(for: date, calendar: calendar), question: pool[index])
     }
 
     static func dateLine(for date: Date = Date(), locale: Locale = .current) -> String {
@@ -71,6 +116,7 @@ struct HomeRecentNote: Identifiable, Equatable {
 struct HomeView: View {
     @ObservedObject var model: AppModel
     @State private var now = Date()
+    @State private var promptSeed = Int.random(in: 0..<1000)
     @State private var hoveredID: String?
 
     private var recent: [HomeRecentNote] {
@@ -109,21 +155,26 @@ struct HomeView: View {
             .frame(width: geometry.size.width, height: geometry.size.height)
             .clipped()
         }
-        .onAppear { now = Date() }
+        .onAppear {
+            now = Date()
+            promptSeed = Int.random(in: 0..<1000)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             now = Date()
         }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 6) {
+        let greeting = HomeGreeting.line(for: now, seed: promptSeed)
+        return VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 12) {
                 Text(HomeGreeting.dateLine(for: now))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color(Paper.muted))
-                Text(HomeGreeting.phrase(for: now))
-                    .font(Font(Paper.body(38, weight: 500)))
-                    .foregroundStyle(Color(Paper.ink))
+                (Text(greeting.opening).foregroundStyle(Color(Paper.ink))
+                 + Text(" " + greeting.question).foregroundStyle(Color(Paper.muted)))
+                    .font(Font(Paper.body(36, weight: 500)))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
                 HomePrimaryButton(title: "New note", icon: .newDocument, shortcut: "⌘N") {
