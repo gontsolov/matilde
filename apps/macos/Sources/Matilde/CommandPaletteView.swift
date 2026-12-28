@@ -50,7 +50,7 @@ private enum PaletteStyle {
         }
     }
     // The slash menu's surface, border and selection, so both floating lists look related.
-    static let surface = adaptive("surface", light: .white, dark: NSColor(calibratedRed: 0.195, green: 0.197, blue: 0.2, alpha: 1))
+    static let surface = Paper.elevated
     static let border = adaptive("border", light: NSColor.black.withAlphaComponent(0.13), dark: NSColor.white.withAlphaComponent(0.13))
     static let selection = adaptive("selection", light: NSColor.black.withAlphaComponent(0.06), dark: NSColor.white.withAlphaComponent(0.08))
     static let rule = adaptive("rule", light: NSColor.black.withAlphaComponent(0.07), dark: NSColor.white.withAlphaComponent(0.08))
@@ -74,6 +74,8 @@ final class CommandPaletteController: NSObject, ObservableObject, NSWindowDelega
     @Published var selection: PaletteTarget?
     /// Changes on every opening so the view can focus its field again.
     @Published private(set) var openings = 0
+    /// Drives the card's open/close transition and the host window's subtle dim.
+    @Published private(set) var presented = false
 
     weak var model: AppModel?
     weak var hostWindow: NSWindow?
@@ -93,6 +95,7 @@ final class CommandPaletteController: NSObject, ObservableObject, NSWindowDelega
     private var bodies: [String: (edited: Date, text: String)] = [:]
     private var loadTask: Task<Void, Never>?
     private var closing = false
+    private var closeGeneration = 0
 
     var isOpen: Bool { panel?.isVisible == true && !closing }
     var items: [PaletteItem] { PaletteSearch.flatten(groups) }
@@ -148,6 +151,8 @@ final class CommandPaletteController: NSObject, ObservableObject, NSWindowDelega
     func show() {
         guard let host = hostWindow, host.attachedSheet == nil else { return }
         if isOpen { panel?.makeKey(); return }
+        closeGeneration += 1
+        closing = false
         prepare()
         query = ""
         refresh(keepSelection: false)
@@ -156,23 +161,48 @@ final class CommandPaletteController: NSObject, ObservableObject, NSWindowDelega
         if panel.parent !== host { panel.parent?.removeChildWindow(panel); host.addChildWindow(panel, ordered: .above) }
         panel.appearance = host.effectiveAppearance
         panel.setFrame(PaletteLayout.frame(cardHeight: PaletteLayout.cardHeight(groups), in: host.frame, screen: host.screen?.visibleFrame), display: false)
-        // Appears instantly, with no fade or motion.
+        presented = false
         panel.alphaValue = 1
         panel.makeKeyAndOrderFront(nil)
         openings += 1
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            presented = true
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.closing else { return }
+                withAnimation(.easeOut(duration: 0.14)) { self.presented = true }
+            }
+        }
     }
 
     func close() {
         guard let panel, panel.isVisible, !closing else { return }
         // Guards against re-entry: resigning key while closing calls close() again.
         closing = true
-        defer { closing = false }
+        closeGeneration += 1
+        let generation = closeGeneration
         loadTask?.cancel()
         let host = panel.parent
-        // Disappears instantly, with no fade.
-        host?.removeChildWindow(panel)
-        panel.orderOut(nil)
-        host?.makeKey()
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let finish: @MainActor () -> Void = { [weak self, weak panel, weak host] in
+            guard let self, self.closeGeneration == generation else { return }
+            if let panel {
+                host?.removeChildWindow(panel)
+                panel.orderOut(nil)
+            }
+            host?.makeKey()
+            self.closing = false
+        }
+        if reduceMotion {
+            presented = false
+            finish()
+        } else {
+            withAnimation(.easeOut(duration: 0.10)) { presented = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.105) {
+                MainActor.assumeIsolated { finish() }
+            }
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -345,15 +375,35 @@ private struct CommandPaletteAnchor: NSViewRepresentable {
     }
 }
 
+/// Whisper of warm page dim behind the command palette; observes only the palette so the
+/// main window never redraws while typing in the palette.
+struct CommandPaletteDimOverlay: View {
+    @ObservedObject private var controller = CommandPaletteController.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Color(Paper.shadow)
+            .opacity(controller.presented ? 0.07 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: controller.presented)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 struct CommandPaletteView: View {
     @ObservedObject var controller: CommandPaletteController
     @FocusState private var fieldFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var selectionPill
     @State private var lastPointer: CGPoint?
 
     var body: some View {
         VStack(spacing: 0) {
             card
+                .opacity(controller.presented ? 1 : 0)
+                .scaleEffect(reduceMotion || controller.presented ? 1 : 0.97, anchor: .top)
+                .offset(y: reduceMotion || controller.presented ? 0 : -4)
             Spacer(minLength: 0)
         }
         .padding(PaletteLayout.shadowInset)
@@ -375,10 +425,11 @@ struct CommandPaletteView: View {
         .frame(width: PaletteLayout.width)
         .background(shape.fill(Color(PaletteStyle.surface)))
         .clipShape(shape)
+        .overlay(PaperEdgeHighlight(cornerRadius: PaletteLayout.cornerRadius))
         .overlay(shape.strokeBorder(Color(PaletteStyle.border), lineWidth: 0.75))
-        // A tight contact shadow plus a larger diffuse one, like the slash menu.
-        .shadow(color: .black.opacity(dark ? 0.45 : 0.10), radius: 1.5, y: 1)
-        .shadow(color: .black.opacity(dark ? 0.5 : 0.16), radius: 20, y: 10)
+        // A tight contact shadow plus a larger diffuse warm paper shadow, like the slash menu.
+        .shadow(color: Color(Paper.shadow).opacity(dark ? 0.45 : 0.12), radius: 1.5, y: 1)
+        .shadow(color: Color(Paper.shadow).opacity(dark ? 0.5 : 0.20), radius: 22, y: 11)
     }
 
     private var rule: some View { Rectangle().fill(Color(PaletteStyle.rule)).frame(height: 1) }
@@ -452,11 +503,14 @@ struct CommandPaletteView: View {
         }
         .padding(.horizontal, 10)
         .frame(height: PaletteLayout.rowHeight)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color(PaletteStyle.selection))
-                .opacity(selected ? 1 : 0)
-        )
+        .background {
+            if selected {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color(PaletteStyle.selection))
+                    .matchedGeometryEffect(id: "paletteSelection", in: selectionPill)
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.88), value: controller.selection)
         .contentShape(Rectangle())
         .onTapGesture { controller.selection = item.target; controller.run(item) }
         .onContinuousHover { phase in

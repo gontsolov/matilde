@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import MatildeKit
 
 struct SlashCommand {
@@ -106,8 +107,7 @@ private enum SlashMenuStyle {
             appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
         }
     }
-    static let surface = adaptive("surface", light: .white,
-                                  dark: NSColor(calibratedRed: 0.195, green: 0.197, blue: 0.2, alpha: 1))
+    static let surface = Paper.elevated
     static let border = adaptive("border", light: NSColor.black.withAlphaComponent(0.13),
                                  dark: NSColor.white.withAlphaComponent(0.13))
     static let selection = adaptive("selection", light: NSColor.black.withAlphaComponent(0.06),
@@ -181,6 +181,7 @@ final class SlashMenuController: NSObject {
     weak var editor: WritingTextView?
     private var panel: NSPanel?
     private var rows: [NSButton] = []
+    private var selectionLayer: CALayer?
     private var scroll: NSScrollView?
     private(set) var commands: [SlashCommand] = []
     private var queryRange: NSRange?
@@ -218,11 +219,12 @@ final class SlashMenuController: NSObject {
 
     func dismiss() {
         if let panel { panel.parent?.removeChildWindow(panel); panel.orderOut(nil) }
-        panel = nil; scroll = nil; rows = []; queryRange = nil; positioner.reset()
+        panel = nil; scroll = nil; rows = []; selectionLayer = nil; queryRange = nil; positioner.reset()
     }
 
     private func show() {
         guard let editor, let window = editor.window else { return }
+        let opening = panel == nil
         if panel == nil {
             let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             p.isReleasedWhenClosed = false
@@ -255,7 +257,7 @@ final class SlashMenuController: NSObject {
                 let shadow = CALayer()
                 shadow.frame = card
                 shadow.shadowPath = cardPath
-                shadow.shadowColor = NSColor.black.cgColor
+                shadow.shadowColor = Paper.shadow.cgColor
                 shadow.shadowOpacity = Float(opacity)
                 shadow.shadowRadius = radius
                 shadow.shadowOffset = CGSize(width: 0, height: offset)
@@ -270,10 +272,16 @@ final class SlashMenuController: NSObject {
             container.layer?.borderColor = SlashMenuStyle.border.cgColor
             root.addSubview(container)
             let stack = SlashMenuStack()
+            stack.wantsLayer = true
             stack.orientation = .vertical
             stack.alignment = .leading
             stack.spacing = 0
             stack.frame = NSRect(x: 0, y: 0, width: width - inset * 2, height: contentHeight)
+            let pill = CALayer()
+            pill.cornerRadius = 5
+            pill.backgroundColor = SlashMenuStyle.selection.cgColor
+            stack.layer?.insertSublayer(pill, at: 0)
+            self.selectionLayer = pill
             var previousSection: String?
             rows = commands.enumerated().map { index, command in
                 if command.section != previousSection {
@@ -321,19 +329,49 @@ final class SlashMenuController: NSObject {
             panel.setFrame(frame.insetBy(dx: -shadowInset, dy: -shadowInset), display: true, animate: false)
             container.layoutSubtreeIfNeeded()
             stack.layoutSubtreeIfNeeded()
-            highlight()
-            panel.orderFront(nil)
+            highlight(animated: false)
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            if opening && !reduceMotion {
+                panel.alphaValue = 0
+                panel.orderFront(nil)
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.11
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    panel.animator().alphaValue = 1
+                }
+            } else {
+                panel.alphaValue = 1
+                panel.orderFront(nil)
+            }
         }
     }
 
-    private func highlight() {
+    private func highlight(animated: Bool = true) {
         guard let editor else { return }
         editor.effectiveAppearance.performAsCurrentDrawingAppearance {
-            for (index, row) in rows.enumerated() {
+            for row in rows {
                 row.contentTintColor = Paper.ink
-                row.layer?.backgroundColor = index == selected ? SlashMenuStyle.selection.cgColor : NSColor.clear.cgColor
+                row.layer?.backgroundColor = NSColor.clear.cgColor
             }
-            if rows.indices.contains(selected) { rows[selected].scrollToVisible(rows[selected].bounds) }
+            guard rows.indices.contains(selected) else {
+                selectionLayer?.isHidden = true
+                return
+            }
+            let target = rows[selected]
+            target.scrollToVisible(target.bounds)
+            guard let pill = selectionLayer else { return }
+            pill.isHidden = false
+            pill.backgroundColor = SlashMenuStyle.selection.cgColor
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            CATransaction.begin()
+            if animated && !reduceMotion {
+                CATransaction.setAnimationDuration(0.13)
+                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            } else {
+                CATransaction.setDisableActions(true)
+            }
+            pill.frame = target.frame
+            CATransaction.commit()
         }
     }
 
