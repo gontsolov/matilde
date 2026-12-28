@@ -395,7 +395,6 @@ struct CommandPaletteView: View {
     @FocusState private var fieldFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var selectionPill
     @State private var lastPointer: CGPoint?
 
     var body: some View {
@@ -503,14 +502,11 @@ struct CommandPaletteView: View {
         }
         .padding(.horizontal, 10)
         .frame(height: PaletteLayout.rowHeight)
-        .background {
-            if selected {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color(PaletteStyle.selection))
-                    .matchedGeometryEffect(id: "paletteSelection", in: selectionPill)
-            }
-        }
-        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.88), value: controller.selection)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color(PaletteStyle.selection))
+                .opacity(selected ? 1 : 0)
+        )
         .contentShape(Rectangle())
         .onTapGesture { controller.selection = item.target; controller.run(item) }
         .onContinuousHover { phase in
