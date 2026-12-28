@@ -108,9 +108,9 @@ struct ComposerFade: View {
                                           .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
         ZStack {
             Rectangle().fill(.ultraThinMaterial).mask(mask).opacity(0.7)
-            LinearGradient(stops: [.init(color: Color(Paper.background).opacity(0), location: 0),
-                                   .init(color: Color(Paper.background).opacity(0.85), location: 0.45),
-                                   .init(color: Color(Paper.background), location: 0.7)],
+            LinearGradient(stops: [.init(color: Color(Paper.elevated).opacity(0), location: 0),
+                                   .init(color: Color(Paper.elevated).opacity(0.85), location: 0.45),
+                                   .init(color: Color(Paper.elevated), location: 0.7)],
                            startPoint: .top, endPoint: .bottom)
         }
         .allowsHitTesting(false)

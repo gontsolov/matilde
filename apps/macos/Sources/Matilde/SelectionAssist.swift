@@ -3,8 +3,12 @@ import MatildeKit
 
 private final class SelectionAssistSurface: NSView {
     override func draw(_ dirtyRect: NSRect) {
-        Paper.background.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+        Paper.elevated.setFill()
+        path.fill()
+        Paper.ink.withAlphaComponent(0.11).setStroke()
+        path.lineWidth = 0.75
+        path.stroke()
     }
 }
 
@@ -15,12 +19,41 @@ final class SelectionAssistPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     init(editor: WritingTextView, parent: NSWindow, anchor: NSRect) {
-        let button = NSButton(title: "Ask Matilde", target: editor, action: #selector(WritingTextView.askAboutSelection))
-        button.bezelStyle = .rounded
-        button.font = .systemFont(ofSize: NSFont.systemFontSize)
-        button.toolTip = "Ask Matilde · ⇧⌘A"
-        button.sizeToFit()
-        let size = NSSize(width: button.frame.width + 8, height: button.frame.height + 8)
+        func makeButton(title: String, action: Selector, tip: String) -> NSButton {
+            let button = NSButton(title: title, target: editor, action: action)
+            button.isBordered = false
+            button.font = .systemFont(ofSize: NSFont.systemFontSize)
+            button.toolTip = tip
+            parent.effectiveAppearance.performAsCurrentDrawingAppearance {
+                button.attributedTitle = NSAttributedString(string: title, attributes: [
+                    .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
+                    .foregroundColor: Paper.ink.usingColorSpace(.deviceRGB) ?? .labelColor
+                ])
+            }
+            button.sizeToFit()
+            button.frame.size.width += 14
+            button.frame.size.height = max(button.frame.height + 6, 26)
+            return button
+        }
+
+        var buttons: [NSButton] = []
+        if editor.onAskSelection != nil {
+            buttons.append(makeButton(title: "Ask Matilde", action: #selector(WritingTextView.askAboutSelection), tip: "Ask Matilde · ⇧⌘A"))
+        }
+        if editor.commentStore != nil {
+            buttons.append(makeButton(title: "Comment", action: #selector(WritingTextView.addUserComment(_:)), tip: "Add comment · ⇧⌘K"))
+        }
+
+        let padX: CGFloat = 4
+        let padY: CGFloat = 3
+        let dividerWidth: CGFloat = 1
+        let totalButtonsWidth = buttons.reduce(0) { $0 + $1.frame.width }
+        let dividersCount = max(0, buttons.count - 1)
+        let rowHeight = buttons.map(\.frame.height).max() ?? 26
+        let size = NSSize(
+            width: padX * 2 + totalButtonsWidth + CGFloat(dividersCount) * dividerWidth,
+            height: padY * 2 + rowHeight
+        )
         let screen = parent.screen?.visibleFrame ?? parent.frame
         let origin = NSPoint(x: max(screen.minX + 4, min(anchor.minX, screen.maxX - size.width - 4)),
                              y: min(anchor.maxY + 8, screen.maxY - size.height - 4))
@@ -32,16 +65,23 @@ final class SelectionAssistPanel: NSPanel {
         hasShadow = true
         hidesOnDeactivate = true
         collectionBehavior = [.transient, .fullScreenAuxiliary]
+
         let surface = SelectionAssistSurface(frame: NSRect(origin: .zero, size: size))
-        parent.effectiveAppearance.performAsCurrentDrawingAppearance {
-            button.attributedTitle = NSAttributedString(string: "Ask Matilde", attributes: [
-                .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
-                .foregroundColor: Paper.ink.usingColorSpace(.deviceRGB) ?? .labelColor
-            ])
+        var x = padX
+        for (index, button) in buttons.enumerated() {
+            button.frame.origin = NSPoint(x: x, y: padY + (rowHeight - button.frame.height) / 2)
+            surface.addSubview(button)
+            x += button.frame.width
+            if index < buttons.count - 1 {
+                let divider = NSView(frame: NSRect(x: x, y: padY + 5, width: dividerWidth, height: max(8, rowHeight - 10)))
+                divider.wantsLayer = true
+                parent.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    divider.layer?.backgroundColor = Paper.ink.withAlphaComponent(0.11).cgColor
+                }
+                surface.addSubview(divider)
+                x += dividerWidth
+            }
         }
-        button.isBordered = false
-        button.frame.origin = NSPoint(x: 4, y: 4)
-        surface.addSubview(button)
         contentView = surface
         for name in [NSWindow.didResignKeyNotification, NSWindow.didResizeNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: parent, queue: .main) { [weak editor] _ in editor?.hideSelectionAssist() })
@@ -63,7 +103,7 @@ extension WritingTextView {
     func showSelectionAssist() {
         hideSelectionAssist()
         let selection = selectedRange()
-        guard onAskSelection != nil, selection.length > 0, window?.firstResponder === self,
+        guard (onAskSelection != nil || commentStore != nil), selection.length > 0, window?.firstResponder === self,
               NSMaxRange(selection) <= (string as NSString).length, let window else { return }
         let anchor = firstRect(forCharacterRange: selection, actualRange: nil)
         guard visibleRect.intersects(convert(window.convertFromScreen(anchor), from: nil)) else { return }

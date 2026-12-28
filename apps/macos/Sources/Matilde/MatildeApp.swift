@@ -140,13 +140,12 @@ struct ContentView: View {
                 HStack(spacing: 0) {
                     sidebar
                         .frame(width: WindowChrome.sidebarWidth)
-                        .opacity(sidebarOpen ? 1 : 0)
-                    Rectangle()
-                        .fill(Color(Paper.ink).opacity(0.09))
-                        .frame(width: 1)
+                        .overlay(alignment: .trailing) {
+                            SidebarFoldDivider().opacity(sidebarOpen ? 1 : 0)
+                        }
                         .opacity(sidebarOpen ? 1 : 0)
                 }
-                .frame(width: sidebarOpen ? WindowChrome.sidebarWidth + 1 : 0, alignment: .trailing)
+                .frame(width: sidebarOpen ? WindowChrome.sidebarWidth : 0, alignment: .trailing)
                 .clipped()
                 .allowsHitTesting(sidebarOpen)
                 .accessibilityHidden(!sidebarOpen)
@@ -195,6 +194,8 @@ struct ContentView: View {
         .ignoresSafeArea(.container, edges: .top)
         // In the header row: at the sidebar's trailing edge when open, past the traffic lights when collapsed.
         .overlay(alignment: .topLeading) { sidebarToggle.ignoresSafeArea(.container, edges: .top) }
+        .overlay { PaperTextureOverlay().ignoresSafeArea() }
+        .overlay { CommandPaletteDimOverlay().ignoresSafeArea() }
         .background(WindowChromeAttachment(chrome: chrome))
         .onChange(of: model.boardVisible) { _, _ in chrome.reveal() }
         .onChange(of: model.sidebar) { _, _ in chrome.reveal() }

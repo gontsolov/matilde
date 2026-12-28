@@ -106,8 +106,7 @@ private enum SlashMenuStyle {
             appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
         }
     }
-    static let surface = adaptive("surface", light: .white,
-                                  dark: NSColor(calibratedRed: 0.195, green: 0.197, blue: 0.2, alpha: 1))
+    static let surface = Paper.elevated
     static let border = adaptive("border", light: NSColor.black.withAlphaComponent(0.13),
                                  dark: NSColor.white.withAlphaComponent(0.13))
     static let selection = adaptive("selection", light: NSColor.black.withAlphaComponent(0.06),
@@ -223,6 +222,7 @@ final class SlashMenuController: NSObject {
 
     private func show() {
         guard let editor, let window = editor.window else { return }
+        let opening = panel == nil
         if panel == nil {
             let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             p.isReleasedWhenClosed = false
@@ -255,7 +255,7 @@ final class SlashMenuController: NSObject {
                 let shadow = CALayer()
                 shadow.frame = card
                 shadow.shadowPath = cardPath
-                shadow.shadowColor = NSColor.black.cgColor
+                shadow.shadowColor = Paper.shadow.cgColor
                 shadow.shadowOpacity = Float(opacity)
                 shadow.shadowRadius = radius
                 shadow.shadowOffset = CGSize(width: 0, height: offset)
@@ -322,7 +322,19 @@ final class SlashMenuController: NSObject {
             container.layoutSubtreeIfNeeded()
             stack.layoutSubtreeIfNeeded()
             highlight()
-            panel.orderFront(nil)
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            if opening && !reduceMotion {
+                panel.alphaValue = 0
+                panel.orderFront(nil)
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.11
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    panel.animator().alphaValue = 1
+                }
+            } else {
+                panel.alphaValue = 1
+                panel.orderFront(nil)
+            }
         }
     }
 

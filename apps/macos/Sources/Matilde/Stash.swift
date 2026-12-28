@@ -153,10 +153,11 @@ struct StashPocket: View {
             }
             .frame(width: width, height: height)
             .background(StashEventBoundary(enabled: stash.isOpen))
-            .background(Color(Paper.background))
+            .background(Color(Paper.elevated))
             .clipShape(panelShape)
             .overlay(panelShape.stroke(Color(Paper.ink).opacity(0.12)))
-            .shadow(color: .black.opacity(stash.isOpen ? 0.14 : 0), radius: 18, x: 0, y: 5)
+            .overlay(PaperEdgeHighlight(cornerRadius: 12))
+            .shadow(color: Color(Paper.shadow).opacity(stash.isOpen ? 0.18 : 0), radius: 20, x: 0, y: 6)
             .offset(y: reduceMotion ? 0 : stash.isOpen ? 0 : height + 12)
             .opacity(stash.isOpen ? 1 : 0)
             .allowsHitTesting(stash.isOpen).accessibilityHidden(!stash.isOpen)

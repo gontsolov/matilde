@@ -325,7 +325,9 @@ struct SessionProgressBadge: View {
                     .foregroundStyle(Color(Paper.muted))
             }
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(Color(Paper.background).opacity(0.85), in: Capsule())
+            .background(Color(Paper.elevated).opacity(0.92), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color(Paper.ink).opacity(0.08), lineWidth: 0.75))
+            .shadow(color: Color(Paper.shadow).opacity(0.08), radius: 6, y: 2)
             .contentShape(Capsule())
             .contextMenu {
                 Button(WritingSessionCopy.hideProgress) { controller.showsProgress = false }
@@ -366,7 +368,8 @@ struct SessionSummaryCard: View {
             }
             .padding(.horizontal, 22).padding(.vertical, 18)
             .frame(minWidth: 240)
-            .background(Color(Paper.background), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color(Paper.elevated), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(PaperEdgeHighlight(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(Paper.ink).opacity(0.08)))
             .shadow(color: .black.opacity(0.08), radius: 18, y: 6)
             .opacity(shown ? 1 : 0)

@@ -112,6 +112,9 @@ struct WritingReviewPane: View {
                 }
                 .onChange(of: selected) { previous, current in
                     review.threadOpened(current.flatMap { id in run?.comments.contains { $0.id == id } == true ? id : nil })
+                    if let previous, previous != current, run?.comments.contains(where: { $0.id == previous }) != true {
+                        replyText.removeValue(forKey: previous)
+                    }
                     if let previous, previous != current, comments.comments.contains(where: { $0.id == previous }) { comments.finishEditing(previous) }
                     if let current, comments.comments.contains(where: { $0.id == current }) { comments.activeID = current }
                 }
@@ -206,7 +209,7 @@ struct WritingReviewPane: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 10))
-        .background(Color(Paper.background), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color(Paper.elevated), in: RoundedRectangle(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)
                 .fill(Color(Paper.accent).opacity(hovered && !isSelected ? 0.03 : 0))
@@ -232,7 +235,8 @@ struct WritingReviewPane: View {
                 .transition(.opacity)
             }
         }
-        .shadow(color: .black.opacity(isSelected ? 0.08 : hovered ? 0.05 : 0.025), radius: isSelected ? 10 : 6, y: 2)
+        .overlay(PaperEdgeHighlight(cornerRadius: 10))
+        .shadow(color: Color(Paper.shadow).opacity(isSelected ? 0.13 : hovered ? 0.08 : 0.045), radius: isSelected ? 12 : 7, y: isSelected ? 4 : 2)
         .onHover { inside in hoveredComment = inside ? id : (hoveredComment == id ? nil : hoveredComment) }
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.88), value: isSelected)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
@@ -379,7 +383,7 @@ struct WritingReviewPane: View {
                     if includeFooter { replyFooter(run, comment) }
                 }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                     .background {
-                        if includeFooter { RoundedRectangle(cornerRadius: 10).fill(Color(Paper.background)) }
+                        if includeFooter { RoundedRectangle(cornerRadius: 10).fill(Color(Paper.elevated)) }
                     }
                     .overlay {
                         if includeFooter {
@@ -484,7 +488,7 @@ struct WritingReviewPane: View {
                 }
         }
         .frame(height: viewport)
-        .background(Color(Paper.background))
+        .background(Color(Paper.elevated))
         .background(ConversationFocusBoundary {
             if selected == id { selected = nil; focusedReply = nil }
         })
@@ -521,7 +525,7 @@ struct WritingReviewPane: View {
                 .padding(.horizontal, 9).padding(.vertical, 3)
                 .background(Color(Paper.background), in: Capsule())
                 .overlay(Capsule().strokeBorder(Color(Paper.ink).opacity(0.12)))
-                .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
+                .shadow(color: Color(Paper.shadow).opacity(0.08), radius: 2, y: 1)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain).foregroundStyle(Color(Paper.accent).opacity(enabled ? 1 : 0.4))
