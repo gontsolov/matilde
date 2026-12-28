@@ -32,8 +32,9 @@ struct SlashCommand {
         let before = source.substring(with: NSRange(location: line.location, length: selection.location - line.location))
         guard let match = MarkdownStyler.first("(?:^|\\s)(/[^\\s/]*)$", in: before) else { return nil }
         let range = NSRange(location: line.location + match.range(at: 1).location, length: match.range(at: 1).length)
+        // Only the query's line needs styling to tell whether it is code (PERF-01).
         let styled = NSMutableAttributedString(string: text)
-        MarkdownStyler.style(styled)
+        MarkdownStyler.style(styled, window: MarkdownStyler.line(at: range.location, in: source), fences: MarkdownFenceIndex(source))
         guard styled.attribute(.codeBlock, at: range.location, effectiveRange: nil) == nil,
               styled.attribute(.inlineCode, at: range.location, effectiveRange: nil) == nil else { return nil }
         return (range, String(source.substring(with: range).dropFirst()).lowercased())
