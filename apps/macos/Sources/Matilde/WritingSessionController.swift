@@ -137,6 +137,7 @@ final class WritingSessionController: ObservableObject {
 
     func showWeek() {
         reloadWeek()
+        setupVisible = false
         summary = nil
         weekVisible = true
     }
@@ -221,7 +222,14 @@ struct SessionSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(WritingSessionCopy.setupTitle).font(.system(size: 14, weight: .semibold))
+                HStack(alignment: .firstTextBaseline) {
+                    Text(WritingSessionCopy.setupTitle).font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    Button(WritingSessionCopy.weekTitle) { controller.showWeek() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(Paper.accent))
+                }
                 Text(WritingSessionCopy.setupPromise).font(.system(size: 12)).foregroundStyle(Color(Paper.muted))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -233,7 +241,7 @@ struct SessionSetup: View {
             if kind == "minutes" {
                 presets(SessionGoal.minutePresets, selection: $minutes, custom: $customMinutes, unit: "min")
             } else if kind == "words" {
-                presets(SessionGoal.wordPresets, selection: $words, custom: $customWords, unit: "words", prefix: "+")
+                presets(SessionGoal.wordPresets, selection: $words, custom: $customWords, unit: "words", labelUnit: "", prefix: "+")
             }
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(WritingSessionCopy.dimParagraphs, isOn: $controller.dimsParagraphs)
@@ -243,7 +251,7 @@ struct SessionSetup: View {
                 Text(WritingSessionCopy.escHint).font(.system(size: 11)).foregroundStyle(Color(Paper.muted))
                 Spacer()
                 Button(WritingSessionCopy.start) { controller.start(goal: chosenGoal) }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent).tint(Color(Paper.accent)).keyboardShortcut(.defaultAction)
             }
         }
         .padding(16).frame(width: 320)
@@ -266,11 +274,13 @@ struct SessionSetup: View {
         }
     }
 
-    private func presets(_ values: [Int], selection: Binding<Int>, custom: Binding<String>, unit: String, prefix: String = "") -> some View {
-        HStack(spacing: 6) {
+    private func presets(_ values: [Int], selection: Binding<Int>, custom: Binding<String>, unit: String, labelUnit: String? = nil, prefix: String = "") -> some View {
+        let suffix = labelUnit ?? unit
+        return HStack(spacing: 6) {
             ForEach(values, id: \.self) { value in
-                Button("\(prefix)\(value) \(unit)") { selection.wrappedValue = value }
+                Button(suffix.isEmpty ? "\(prefix)\(value)" : "\(prefix)\(value) \(suffix)") { selection.wrappedValue = value }
                     .buttonStyle(SessionChipStyle(selected: selection.wrappedValue == value))
+                    .accessibilityLabel("\(value) \(unit)")
             }
             TextField(WritingSessionCopy.custom, text: custom)
                 .textFieldStyle(.roundedBorder).frame(width: 70).font(.system(size: 12))
@@ -289,7 +299,9 @@ private struct SessionChipStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12, weight: selected ? .semibold : .regular))
-            .padding(.horizontal, 9).padding(.vertical, 4)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 10).padding(.vertical, 4)
             .background(Color(selected ? Paper.accent : Paper.ink).opacity(selected ? 0.16 : configuration.isPressed ? 0.1 : 0.05),
                         in: Capsule())
             .foregroundStyle(Color(selected ? Paper.accent : Paper.ink))
@@ -348,7 +360,8 @@ struct SessionSummaryCard: View {
                 HStack(spacing: 10) {
                     Button(WritingSessionCopy.seeWeek) { controller.showWeek() }.buttonStyle(.plain)
                         .font(.system(size: 12)).foregroundStyle(Color(Paper.accent))
-                    Button(WritingSessionCopy.done) { dismiss() }.keyboardShortcut(.defaultAction)
+                    Button(WritingSessionCopy.done) { dismiss() }
+                        .buttonStyle(.borderedProminent).tint(Color(Paper.accent)).keyboardShortcut(.defaultAction)
                 }.padding(.top, 4)
             }
             .padding(.horizontal, 22).padding(.vertical, 18)
@@ -399,10 +412,13 @@ struct YourWeekView: View {
             Text("Your sessions stay on this Mac.").font(.system(size: 11)).foregroundStyle(Color(Paper.muted))
             HStack {
                 Spacer()
-                Button(WritingSessionCopy.done) { dismiss() }.keyboardShortcut(.defaultAction)
+                Button(WritingSessionCopy.done) { dismiss() }
+                    .buttonStyle(.borderedProminent).tint(Color(Paper.accent)).keyboardShortcut(.defaultAction)
             }
         }
         .padding(24).frame(width: 420)
+        .background(Color(Paper.background))
+        .tint(Color(Paper.accent))
         .onAppear { controller.reloadWeek() }
     }
 }
@@ -443,17 +459,3 @@ struct WeekChart: View {
     }
 }
 
-/// The sidebar footer's tiny week: seven hairline bars that open Your Week.
-struct WeekSparkButton: View {
-    @ObservedObject var controller: WritingSessionController
-    var body: some View {
-        Button { controller.showWeek() } label: {
-            Group {
-                if let week = controller.week, !week.isEmpty { WeekChart(week: week, height: 14, labels: false).frame(width: 30) }
-                else { MatildeIcon.week.image(size: 16) }
-            }.frame(height: 24).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).foregroundStyle(Color(Paper.muted))
-        .help(WritingSessionCopy.weekTitle).accessibilityLabel(WritingSessionCopy.weekTitle)
-    }
-}

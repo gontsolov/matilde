@@ -311,8 +311,6 @@ struct ContentView: View {
                     .buttonStyle(.plain).foregroundStyle(Color(Paper.muted))
                     .help("Settings · ⌘,").accessibilityLabel("Settings")
                 Spacer()
-                WeekSparkButton(controller: model.session)
-                Spacer()
                 SidebarFeedbackButton()
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 14)
         }
