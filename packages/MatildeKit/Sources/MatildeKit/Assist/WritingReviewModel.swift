@@ -73,6 +73,7 @@ public final class WritingReviewModel: ObservableObject {
 
     public func bind(workspace: Workspace?, draftID: String?, input: ReviewInput) {
         if self.workspace !== workspace || self.draftID != draftID {
+            if let open = openThreadID { discardEmptySelection(open) }
             flushTracking()
             cancel(); idleTask?.cancel(); automaticBaseline = input; attemptedRevision = nil
             self.workspace = workspace; self.draftID = draftID
@@ -313,10 +314,26 @@ public final class WritingReviewModel: ObservableObject {
         error = message
         if !quietly { reportError(message) }
     }
-    /// The margin opened (or, with `nil`, closed) a thread. Opening marks it read.
+    /// The margin opened (or, with `nil`, closed) a thread. Opening marks it read;
+    /// closing an empty Ask Matilde selection thread discards it.
     public func threadOpened(_ commentID: UUID?) {
+        let previous = openThreadID
         openThreadID = commentID
+        if let previous, previous != commentID { discardEmptySelection(previous) }
         if let commentID { markRead(commentID) }
+    }
+    private func discardEmptySelection(_ commentID: UUID) {
+        guard replyingTo != commentID else { return }
+        for r in history.indices {
+            guard let c = history[r].comments.firstIndex(where: { $0.id == commentID }) else { continue }
+            let comment = history[r].comments[c]
+            let noExplanation = comment.suggestion.explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let noMessages = comment.messages?.isEmpty ?? true
+            guard comment.userInitiated == true, noExplanation, noMessages else { continue }
+            history[r].comments.remove(at: c)
+            if focusedCommentID == commentID { focusedCommentID = nil }
+            persist(history[r])
+        }
     }
     public func markRead(_ commentID: UUID) {
         // Open threads carried into a newer review share their id with the older copy.

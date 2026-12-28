@@ -97,6 +97,20 @@ final class UnreadThreadTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(model.history.first?.comments.first).isUnread)
     }
 
+    func testClosingEmptySelectionThreadDiscardsIt() throws {
+        let workspace = try workspace()
+        let model = WritingReviewModel(client: UnreadClient(suggestions: []))
+        model.bind(workspace: workspace, draftID: "a", input: input)
+        model.beginSelection((input.body as NSString).range(of: "Another claim."), input: input)
+        let comment = try XCTUnwrap(model.history.first?.comments.first)
+
+        model.threadOpened(comment.id)
+        model.threadOpened(nil)
+
+        XCTAssertTrue(model.history.first?.comments.isEmpty ?? true)
+        XCTAssertTrue(try workspace.reviewHistory(draftID: "a").first?.comments.isEmpty ?? true)
+    }
+
     func testSwitchingDraftsClosesTheOpenThread() throws {
         let workspace = try workspace()
         let model = WritingReviewModel(client: UnreadClient(suggestions: []))

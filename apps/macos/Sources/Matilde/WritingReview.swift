@@ -112,6 +112,9 @@ struct WritingReviewPane: View {
                 }
                 .onChange(of: selected) { previous, current in
                     review.threadOpened(current.flatMap { id in run?.comments.contains { $0.id == id } == true ? id : nil })
+                    if let previous, previous != current, run?.comments.contains(where: { $0.id == previous }) != true {
+                        replyText.removeValue(forKey: previous)
+                    }
                     if let previous, previous != current, comments.comments.contains(where: { $0.id == previous }) { comments.finishEditing(previous) }
                     if let current, comments.comments.contains(where: { $0.id == current }) { comments.activeID = current }
                 }
