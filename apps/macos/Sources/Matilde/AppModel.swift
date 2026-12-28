@@ -115,7 +115,7 @@ final class AppModel: ObservableObject {
             let folder = documents.appendingPathComponent("Matilde", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try open(folder)
-            if active == nil { newDocument() }
+            if drafts.isEmpty { newDocument() }
         }
     }
     func chooseWorkspace() {
@@ -133,10 +133,7 @@ final class AppModel: ObservableObject {
         let contents = try newWorkspace.scan()
         // SYNC-02: give existing data sync records (the migration) and record changes made while closed.
         newWorkspace.trackSyncChangesLogged()
-        let last = try newWorkspace.state("active")
-        let selected = contents.drafts.first { $0.id == last } ?? contents.drafts.first
-        let content = try selected.map { try newWorkspace.read($0) } ?? ""
-        try stash.load(workspace: newWorkspace, family: selected?.family)
+        try stash.load(workspace: newWorkspace, family: nil)
         session.attach(newWorkspace)
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = url.startAccessingSecurityScopedResource() ? url : nil
@@ -148,18 +145,13 @@ final class AppModel: ObservableObject {
         sidebarOrders = try newWorkspace.sidebarOrder(folders: contents.folders)
         previews = [:]; previewStamps = [:]
         updatePreviews()
-        restoresPositionID = selected?.id
-        active = selected; text = content; savedText = content
-        if let selected { try newWorkspace.rememberFamilyDraft(selected) }
+        restoresPositionID = nil
+        active = nil; text = ""; savedText = ""
         boardVisible = false; boardSheets = []; boardFlight = nil; editorReadyID = nil
         try loadHeader()
-        cursor = selected?.cursor ?? 0; scroll = selected?.scroll ?? 0
+        cursor = 0; scroll = 0
         comparisonFraction = Double(try newWorkspace.state("comparisonFraction") ?? "") ?? 0.5
         showsComparisonChanges = try newWorkspace.state("comparisonChanges") != "false"
-        if let id = try newWorkspace.state("comparisonDraft"), id != selected?.id,
-           let draft = contents.drafts.first(where: { $0.id == id }) {
-            comparison = try? DraftComparison(workspace: newWorkspace, draft: draft)
-        }
         status = "Saved"
         SyncCenter.shared.attach(url)
         UserDefaults.standard.set(url.path, forKey: "workspacePath")
@@ -200,6 +192,26 @@ final class AppModel: ObservableObject {
     }
     func initialPosition(for draft: Draft) -> (cursor: Int, scroll: Double) {
         EditorLanding.position(cursor: draft.cursor, scroll: draft.scroll, restores: draft.id == restoresPositionID)
+    }
+    func showHome() {
+        guard workspace != nil, active != nil || boardVisible || comparison != nil else { return }
+        session.capture()
+        pendingBranchID = nil
+        attempt {
+            try flush()
+            guard let workspace else { return }
+            if let comparison {
+                try? comparison.flush()
+                self.comparison = nil
+                try? workspace.setState("comparisonDraft", "")
+            }
+            try stash.load(workspace: workspace, family: nil)
+            boardVisible = false; boardSheets = []; boardFlight = nil; editorReadyID = nil
+            restoresPositionID = nil
+            active = nil; text = ""; savedText = ""
+            try loadHeader()
+            cursor = 0; scroll = 0; status = "Saved"
+        }
     }
     func select(_ draft: Draft, keepingPosition: Bool = false) {
         guard draft.id != active?.id else { return }

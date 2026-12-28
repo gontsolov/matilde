@@ -246,6 +246,8 @@ enum AppCommands {
 
         // Navigation. ⌃⌘↑/↓: free in NSTextView key bindings (⌘↑/↓, ⌥↑/↓ and ⌃↑/↓ stay with text
         // editing and Mission Control) and clear of ⇧⌘A, ⇧⌘K and the other menu items.
+        AppCommand("go-home", .navigation, icon: .home, keywords: "home start overview recent desk", shortcut: .command("h", shift: true),
+                   title: "Go Home", enabled: { $0.hasWorkspace && $0.hasActive && !$0.busy }) { $0.model.showHome() },
         AppCommand("next-note", .navigation, icon: .chevronDown, keywords: "down following", shortcut: CommandShortcut(key: .downArrow, modifiers: [.command, .control]),
                    title: "Next Note", enabled: { $0.canCycleNotes }) { $0.model.cycleNote(forward: true) },
         AppCommand("previous-note", .navigation, icon: .chevronUp, keywords: "up before", shortcut: CommandShortcut(key: .upArrow, modifiers: [.command, .control]),

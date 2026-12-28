@@ -17,6 +17,7 @@ enum MatildeIcon: String, CaseIterable {
     case askMatildeError = "message-exclamation"
     case stop = "player-stop"
     // Sidebar
+    case home = "home"
     case search = "search"
     case clear = "circle-x"
     case newFolder = "folder-plus"

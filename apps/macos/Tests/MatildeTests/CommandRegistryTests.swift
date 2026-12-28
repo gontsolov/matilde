@@ -25,7 +25,7 @@ final class CommandRegistryTests: XCTestCase {
         let expected = [
             "new-document": "⌘N", "new-folder": "⇧⌘N", "open-workspace": "⌘O", "save": "⌘S",
             "command-palette": "⌘K", "checkbox": "⇧⌘L", "ask-matilde": "⇧⌘A", "add-comment": "⇧⌘K",
-            "branch": "⇧⌘B", "board": "⌘0", "toggle-stash": "⇧⌘J", "next-note": "⌃⌘↓", "previous-note": "⌃⌘↑",
+            "branch": "⇧⌘B", "board": "⌘0", "toggle-stash": "⇧⌘J", "go-home": "⇧⌘H", "next-note": "⌃⌘↓", "previous-note": "⌃⌘↑",
             "focus-mode": "⌘\\", "settings": "⌘,", "writing-session": "⇧⌘F",
         ]
         let actual = Dictionary(uniqueKeysWithValues: AppCommands.all.compactMap { command in

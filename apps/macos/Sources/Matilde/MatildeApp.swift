@@ -72,6 +72,7 @@ struct MatildeApp: App {
                 item("writing-session")
                 item("your-week")
                 Divider()
+                item("go-home")
                 item("next-note")
                 item("previous-note")
                 item("focus-mode")
@@ -121,6 +122,7 @@ struct ContentView: View {
     @AppStorage(SettingKeys.spellChecking) private var writingSpellChecking = false
     @ObservedObject var model: AppModel
     @State private var hoveredDraft: String?
+    @State private var hoveredHome = false
     @State private var hoveredFolder: String?
     @State private var noteDrag: SidebarNoteDrag?
     @State private var noteDropTarget: SidebarDropTarget?
@@ -156,7 +158,7 @@ struct ContentView: View {
                 if model.workspace == nil { welcome }
                 else {
                     if let draft = model.active { writingSpace(draft) }
-                    else { emptyWorkspace }
+                    else { HomeView(model: model) }
                 }
             }.frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             // Split panes host their content separately and would otherwise start below the
@@ -177,7 +179,9 @@ struct ContentView: View {
                         .ignoresSafeArea(.container, edges: .top)
                 }
             }
-            .overlay(alignment: .topTrailing) { windowControls.ignoresSafeArea(.container, edges: .top) }
+            .overlay(alignment: .topTrailing) {
+                if model.active != nil { windowControls.ignoresSafeArea(.container, edges: .top) }
+            }
             if let comparison = model.comparison {
                 DraftComparisonPane(comparison: comparison, model: model).frame(minWidth: 360, maxWidth: .infinity)
                     .ignoresSafeArea(.container, edges: .top)
@@ -304,6 +308,7 @@ struct ContentView: View {
                 .padding(.horizontal, 9).frame(height: 28)
                 .background(Color(Paper.ink).opacity(0.045), in: RoundedRectangle(cornerRadius: 5))
                 .padding(.horizontal, WindowChrome.sidebarContentInset).padding(.bottom, 8)
+            homeRow
             HStack(spacing: 6) {
                 Text("Documents").font(.system(size: 11, weight: .medium))
                 Spacer()
@@ -701,11 +706,31 @@ struct ContentView: View {
             Text("Documents/Matilde").font(.system(size: 11)).foregroundStyle(Color(Paper.muted)).padding(.top, 5)
         }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    private var emptyWorkspace: some View {
-        VStack(spacing: 18) {
-            Text("No Documents").font(.system(size: 20, weight: .semibold))
-            Button("Create a document") { model.newDocument() }.buttonStyle(.borderedProminent).controlSize(.large)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    private var homeRow: some View {
+        let selected = model.active == nil
+        return Button {
+            model.showHome()
+        } label: {
+            HStack(spacing: 8) {
+                MatildeIcon.home.image(size: 16)
+                    .frame(width: 18, height: 18)
+                    .foregroundStyle(Color(selected ? Paper.ink : Paper.muted))
+                Text("Home")
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(Color(selected ? Paper.ink : Paper.muted))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(Color(Paper.ink).opacity(selected ? 0.075 : hoveredHome ? 0.035 : 0), in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 4)
+        .onHover { hoveredHome = $0 }
+        .help("Home · ⇧⌘H")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
