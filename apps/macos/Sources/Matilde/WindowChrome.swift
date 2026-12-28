@@ -37,8 +37,9 @@ enum WindowChrome {
     /// Where the writing header starts: right below the header row, so resting text clears
     /// the controls without a tall empty band above the title.
     static let canvasTopInset: CGFloat = headerHeight
-    /// Height of the paper fade that softens text scrolled under the controls.
-    static let fadeHeight: CGFloat = headerHeight + 12
+    /// Height of the progressive blur and paper fade at the top and bottom of the writing canvas.
+    static let fadeHeight: CGFloat = headerHeight + 28
+    static let bottomFadeHeight: CGFloat = 56
     /// Trailing padding of the top-right cluster, so its last icon ends `horizontalInset`
     /// from the window edge.
     static let clusterTrailing: CGFloat = horizontalInset - iconMargin - clusterPadding
@@ -295,15 +296,100 @@ struct WindowDragArea: NSViewRepresentable {
 }
 
 /// Paper fade at the top of the canvas so text scrolled under the floating controls recedes.
-struct CanvasTopFade: View {
+/// Within-window backdrop blur used to progressively soften content at the canvas edges.
+private struct CanvasBlurBackdrop: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.blendingMode = .withinWindow
+        view.material = .underPageBackground
+        view.state = .active
+        view.isEmphasized = false
+        return view
+    }
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+/// Progressive blur + warm paper fade for the top or bottom edge of the writing canvas.
+struct CanvasEdgeFade: View {
+    enum Edge { case top, bottom }
+    let edge: Edge
+
     var body: some View {
-        LinearGradient(stops: [.init(color: Color(Paper.background), location: 0),
-                               .init(color: Color(Paper.background), location: 0.5),
-                               .init(color: Color(Paper.background).opacity(0), location: 1)],
-                       startPoint: .top, endPoint: .bottom)
-            .frame(height: WindowChrome.fadeHeight)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        let isTop = edge == .top
+        let start: UnitPoint = isTop ? .top : .bottom
+        let end: UnitPoint = isTop ? .bottom : .top
+        ZStack {
+            CanvasBlurBackdrop()
+                .mask(
+                    LinearGradient(stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black.opacity(0.85), location: 0.45),
+                        .init(color: .black.opacity(0.35), location: 0.75),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: start, endPoint: end)
+                )
+            LinearGradient(stops: [
+                .init(color: Color(Paper.background), location: 0),
+                .init(color: Color(Paper.background).opacity(0.86), location: 0.4),
+                .init(color: Color(Paper.background).opacity(0.32), location: 0.72),
+                .init(color: Color(Paper.background).opacity(0), location: 1)
+            ], startPoint: start, endPoint: end)
+        }
+        .frame(height: isTop ? WindowChrome.fadeHeight : WindowChrome.bottomFadeHeight)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+struct CanvasTopFade: View {
+    var body: some View { CanvasEdgeFade(edge: .top) }
+}
+
+/// Lightweight scroll observer for the centered top-bar title so deep scrolling and typing
+/// never trigger SwiftUI updates outside the title overlay.
+@MainActor
+final class CanvasScrollChrome: ObservableObject {
+    @Published private(set) var titleProgress: CGFloat = 0
+
+    func update(scroll: Double) {
+        let next = CGFloat(min(max((scroll - 38) / 38, 0), 1))
+        if abs(next - titleProgress) > 0.005 || ((next == 0 || next == 1) && next != titleProgress) {
+            titleProgress = next
+        }
+    }
+}
+
+/// Small centered note title in the header row once the inline title scrolls past the top bar.
+struct CanvasScrolledTitle: View {
+    @ObservedObject var scrollChrome: CanvasScrollChrome
+    let title: String
+    let onTap: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let progress = scrollChrome.titleProgress
+        let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled" : title
+        Button(action: onTap) {
+            Text(displayTitle)
+                .font(.custom("Newsreader", size: 15).weight(.semibold))
+                .foregroundStyle(Color(Paper.ink))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 280)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(progress)
+        .offset(y: reduceMotion ? 0 : 4 * (1 - progress))
+        .allowsHitTesting(progress > 0.5)
+        .accessibilityHidden(progress < 0.5)
+        .accessibilityLabel(displayTitle)
+        .accessibilityHint("Scrolls to the top of the note")
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: progress)
+        .frame(height: WindowChrome.headerHeight)
+        .padding(.horizontal, 150)
     }
 }
 

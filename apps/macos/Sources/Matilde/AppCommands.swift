@@ -65,6 +65,7 @@ struct CommandContext: Equatable {
     var sidebarVisible = true
     var draftCount = 0
     var canCheckForUpdates = false
+    var sessionActive = false
 
     var busy: Bool { isBranching || boardFlying }
 }
@@ -73,7 +74,8 @@ extension CommandContext {
     @MainActor init(model: AppModel, canCheckForUpdates: Bool = false) {
         self.init(hasWorkspace: model.workspace != nil, hasActive: model.active != nil, boardVisible: model.boardVisible,
                   isBranching: model.isBranching, boardFlying: model.boardFlight != nil, canCycleNotes: model.canCycleNotes,
-                  sidebarVisible: model.sidebar, draftCount: model.drafts.count, canCheckForUpdates: canCheckForUpdates)
+                  sidebarVisible: model.sidebar, draftCount: model.drafts.count, canCheckForUpdates: canCheckForUpdates,
+                  sessionActive: model.session.isActive)
     }
 }
 
@@ -195,6 +197,13 @@ enum AppCommands {
                    enabled: { $0.hasActive && !$0.boardVisible && !$0.isBranching }) { $0.model.reviewNow() },
         AppCommand("goal", .writing, icon: .goal, keywords: "aim purpose flag", title: "Writing Goal…",
                    enabled: { $0.hasActive }) { $0.model.sheet = .goal },
+        // UI-32: the same command starts and ends a writing session.
+        AppCommand("writing-session", .writing, icon: .session, keywords: "focus timer write sprint pomodoro words goal quiet",
+                   shortcut: .command("f", shift: true),
+                   dynamicTitle: { $0.sessionActive ? WritingSessionCopy.endTitle : WritingSessionCopy.startTitle },
+                   enabled: { $0.sessionActive || ($0.hasActive && !$0.boardVisible && !$0.busy) }) { $0.model.session.toggle() },
+        AppCommand("your-week", .writing, icon: .week, keywords: "sessions history stats days minutes words chart",
+                   title: "\(WritingSessionCopy.weekTitle)…", enabled: { $0.hasWorkspace }) { $0.model.session.showWeek() },
 
         // Document actions (toolbar menu and palette)
         AppCommand("duplicate", .document, icon: .copy, keywords: "copy clone", title: "Duplicate",

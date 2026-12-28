@@ -26,7 +26,7 @@ final class CommandRegistryTests: XCTestCase {
             "new-document": "⌘N", "new-folder": "⇧⌘N", "open-workspace": "⌘O", "save": "⌘S",
             "command-palette": "⌘K", "checkbox": "⇧⌘L", "ask-matilde": "⇧⌘A", "add-comment": "⇧⌘K",
             "branch": "⇧⌘B", "board": "⌘0", "toggle-stash": "⇧⌘J", "next-note": "⌃⌘↓", "previous-note": "⌃⌘↑",
-            "focus-mode": "⌘\\", "settings": "⌘,",
+            "focus-mode": "⌘\\", "settings": "⌘,", "writing-session": "⇧⌘F",
         ]
         let actual = Dictionary(uniqueKeysWithValues: AppCommands.all.compactMap { command in
             command.shortcut.map { (command.id, $0.display) }
@@ -104,5 +104,24 @@ final class CommandRegistryTests: XCTestCase {
         let entries = SettingsDestination.all.map(\.entry)
         XCTAssertTrue(entries.allSatisfy { $0.section == .settings && $0.id.hasPrefix("settings:") })
         XCTAssertTrue(Set(entries.map(\.id)).isDisjoint(with: AppCommands.all.map(\.id)))
+    }
+
+    /// UI-32: one command starts and ends a writing session; it stays available to end one.
+    func testWritingSessionCommand() {
+        let command = AppCommands["writing-session"]
+        XCTAssertFalse(command.isEnabled(CommandContext()))
+        XCTAssertTrue(command.isEnabled(writing))
+        XCTAssertEqual(command.title(writing), "Start Writing Session…")
+        var board = writing
+        board.boardVisible = true
+        XCTAssertFalse(command.isEnabled(board))
+        var active = writing
+        active.sessionActive = true
+        XCTAssertEqual(command.title(active), "End Writing Session")
+        active.boardVisible = true
+        XCTAssertTrue(command.isEnabled(active))
+        XCTAssertFalse(AppCommands["your-week"].isEnabled(CommandContext()))
+        XCTAssertTrue(AppCommands["your-week"].isEnabled(writing))
+        XCTAssertEqual(AppCommands["your-week"].title(writing), "Your Week…")
     }
 }

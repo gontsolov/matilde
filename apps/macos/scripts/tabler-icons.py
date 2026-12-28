@@ -146,6 +146,7 @@ SF_REPLACED = {
     "refresh": ["arrow.triangle.2.circlepath"], "download": ["square.and.arrow.down", "arrow.down.app"],
     "printer": ["printer"], "copy": ["doc.on.doc"],
     "trash": ["trash"], "save": [], "sparkles": [], "feedback": [], "sun": [], "moon": [], "sunMoon": [], "spellCheck": [],
+    "session": [], "week": [],
 }
 
 
