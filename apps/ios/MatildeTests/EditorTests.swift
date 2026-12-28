@@ -8,6 +8,26 @@ import MatildeKit
 struct MarkdownStyleTests {
     private func kinds(_ text: String) -> [MarkdownStyle.Kind] { MarkdownStyle.spans(in: text).map(\.kind) }
 
+    /// PERF-01: restyling a window of lines gives those lines exactly the spans the whole
+    /// text has there, inside and after fenced blocks and in nested lists.
+    @Test func windowedSpansMatchTheWholeText() {
+        let lines = ["", "plain **bold** and *soft*", "- item", "  - nested `code`", "    1. deeper", "> quote",
+                     "# Heading", "```", "inside ``` fence", "[label](https://matilde.page)", "_under_ text", "   "]
+        var seed: UInt64 = 7
+        func next() -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) }
+        for _ in 0..<200 {
+            let text = (0..<12).map { _ in lines[next() % lines.count] }.joined(separator: "\n")
+            let source = text as NSString
+            let starts = [0] + (0..<source.length).filter { source.character(at: $0) == 10 }.map { $0 + 1 }
+            let first = next() % starts.count, last = first + next() % (starts.count - first)
+            let end = last + 1 < starts.count ? starts[last + 1] - 1 : source.length
+            let window = NSRange(location: starts[first], length: end - starts[first])
+            let whole = MarkdownStyle.spans(in: text).filter { NSIntersectionRange($0.range, window) == $0.range && ($0.range.length > 0 || NSLocationInRange($0.range.location, window)) }
+            let part = MarkdownStyle.spans(in: text, window: window)
+            #expect(Set(part.map { "\($0.kind) \($0.range)" }) == Set(whole.map { "\($0.kind) \($0.range)" }), "\(text.debugDescription) \(window)")
+        }
+    }
+
     @Test func headingsAndTheirMarks() {
         let spans = MarkdownStyle.spans(in: "## Two\nBody")
         #expect(spans.contains(MarkdownStyle.Span(kind: .heading(2), range: NSRange(location: 0, length: 6))))
