@@ -124,10 +124,23 @@ struct ContentView: View {
     @State private var pinchTarget: CGFloat = 0
     @State private var animatingFlightID: UUID?
     var body: some View {
+        let sidebarOpen = model.workspace != nil && model.sidebar
         HStack(spacing: 0) {
-            if model.workspace != nil && model.sidebar {
-                sidebar.frame(width: WindowChrome.sidebarWidth).ignoresSafeArea(.container, edges: .top)
-                Rectangle().fill(Color(Paper.ink).opacity(0.09)).frame(width: 1)
+            if model.workspace != nil {
+                HStack(spacing: 0) {
+                    sidebar
+                        .frame(width: WindowChrome.sidebarWidth)
+                        .opacity(sidebarOpen ? 1 : 0)
+                    Rectangle()
+                        .fill(Color(Paper.ink).opacity(0.09))
+                        .frame(width: 1)
+                        .opacity(sidebarOpen ? 1 : 0)
+                }
+                .frame(width: sidebarOpen ? WindowChrome.sidebarWidth + 1 : 0, alignment: .trailing)
+                .clipped()
+                .allowsHitTesting(sidebarOpen)
+                .accessibilityHidden(!sidebarOpen)
+                .ignoresSafeArea(.container, edges: .top)
             }
             HSplitView {
             VStack(spacing: 0) {
@@ -165,6 +178,7 @@ struct ContentView: View {
                                                 changed: { model.comparisonFraction = $0 }))
             .id(model.workspace?.root.path)
         }
+        .animation(sidebarAnimation, value: sidebarOpen)
         .background(Color(Paper.background))
         .foregroundStyle(Color(Paper.ink))
         .tint(Color(Paper.accent))
@@ -205,7 +219,11 @@ struct ContentView: View {
                 .opacity(!model.sidebar && chrome.hidden ? 0 : 1)
                 .animation(chromeAnimation, value: chrome.hidden)
                 .padding(.leading, chrome.toggleLeading(sidebarOpen: model.sidebar))
+                .animation(sidebarAnimation, value: model.sidebar)
         }
+    }
+    private var sidebarAnimation: Animation? {
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92)
     }
     private var chromeAnimation: Animation? {
         reduceMotion ? nil : .easeInOut(duration: chrome.hidden ? 0.45 : 0.2)
