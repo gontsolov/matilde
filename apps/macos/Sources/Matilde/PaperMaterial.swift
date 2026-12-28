@@ -187,18 +187,18 @@ struct SidebarFoldDivider: View {
             LinearGradient(
                 stops: [
                     .init(color: Color(Paper.shadow).opacity(0), location: 0),
-                    .init(color: Color(Paper.shadow).opacity(dark ? 0.10 : 0.025), location: 0.55),
-                    .init(color: Color(Paper.shadow).opacity(dark ? 0.34 : 0.11), location: 1)
+                    .init(color: Color(Paper.shadow).opacity(dark ? 0.05 : 0.012), location: 0.55),
+                    .init(color: Color(Paper.shadow).opacity(dark ? 0.18 : 0.055), location: 1)
                 ],
                 startPoint: .leading,
                 endPoint: .trailing
             )
-            .frame(width: 14)
+            .frame(width: 9)
             Rectangle()
-                .fill(Color(Paper.shadow).opacity(dark ? 0.38 : 0.14))
+                .fill(Color(Paper.shadow).opacity(dark ? 0.20 : 0.09))
                 .frame(width: 1)
         }
-        .frame(width: 15)
+        .frame(width: 10)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
