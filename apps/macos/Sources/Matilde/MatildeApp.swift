@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import QuartzCore
 import UniformTypeIdentifiers
 import MatildeKit
 
@@ -147,6 +148,12 @@ struct ContentView: View {
             }
             .overlay(alignment: .top) {
                 WindowDragArea().frame(height: WindowChrome.headerHeight).ignoresSafeArea(.container, edges: .top)
+            }
+            .overlay(alignment: .top) {
+                if model.active != nil && !model.boardVisible {
+                    CanvasScrolledTitle(scrollChrome: model.scrollChrome, title: model.headerTitle, onTap: scrollWritingToTop)
+                        .ignoresSafeArea(.container, edges: .top)
+                }
             }
             .overlay(alignment: .topTrailing) { windowControls.ignoresSafeArea(.container, edges: .top) }
             if let comparison = model.comparison {
@@ -515,6 +522,9 @@ struct ContentView: View {
                 if !marginHidden { WritingReviewPane(model: model, review: model.review, comments: model.comments) }
             }
             .overlay(alignment: .bottom) {
+                if !model.boardVisible { CanvasEdgeFade(edge: .bottom) }
+            }
+            .overlay(alignment: .bottom) {
                 SessionProgressBadge(controller: model.session).padding(.bottom, 14)
                     .opacity(model.boardVisible ? 0 : 1)
             }
@@ -625,6 +635,23 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             // Match the body's left edge: text inset (28) plus line-fragment padding (5).
             .padding(.horizontal, 33).padding(.top, WindowChrome.canvasTopInset).padding(.bottom, 10).frame(maxWidth: CommentMargin.maximumColumn)
+        }
+    }
+    private func scrollWritingToTop() {
+        guard let window = NSApp.keyWindow,
+              let editor = findWritingView(window.contentView) as? WritingTextView,
+              let scroll = editor.enclosingScrollView else { return }
+        if reduceMotion {
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.28
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                scroll.contentView.animator().setBoundsOrigin(.zero)
+            } completionHandler: {
+                Task { @MainActor in scroll.reflectScrolledClipView(scroll.contentView) }
+            }
         }
     }
     private func findWritingView(_ root: NSView?) -> NSView? {

@@ -70,7 +70,8 @@ final class AppModel: ObservableObject {
     var sheetFolder: String?
     private var headerDirty = false
     var cursor = 0
-    var scroll = 0.0
+    let scrollChrome = CanvasScrollChrome()
+    var scroll = 0.0 { didSet { scrollChrome.update(scroll: scroll) } }
     /// The one draft whose saved cursor and scroll the editor restores when it loads: the
     /// session's draft at launch and a new branch (which inherits its source's position).
     /// Every other switch lands at the top of the note.
