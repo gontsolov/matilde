@@ -934,8 +934,46 @@ final class WritingTextView: NSTextView {
     }
 
     var onEscape: (() -> Void)?
+    /// Ends a running writing session (UI-32); answers false when there is none.
+    var onEndSession: (() -> Bool)?
     override func cancelOperation(_ sender: Any?) {
-        if !hasMarkedText(), let onEscape { onEscape() } else { super.cancelOperation(sender) }
+        if !hasMarkedText(), let onEscape { onEscape() }
+        else if !hasMarkedText(), onEndSession?() == true {}
+        else { super.cancelOperation(sender) }
+    }
+
+    /// During a writing session the writer can soften every paragraph but the one they are in.
+    /// Drawn with temporary attributes, so the text storage and Markdown styling stay untouched.
+    var focusParagraph = false { didSet { if focusParagraph != oldValue { updateParagraphFocus(force: true) } } }
+    private var paragraphFocusPending = false
+    /// The softened layout last applied: the current paragraph's start and its distance from the
+    /// end. Typing inside the paragraph keeps both, so keystrokes skip the whole-note update (PERF-01).
+    private var paragraphFocusKey: (start: Int, tail: Int)?
+    func updateParagraphFocus(force: Bool = false) {
+        guard let layout = layoutManager else { return }
+        // Never touch layout inside an editing batch (see `isStorageEditing`); try again next turn.
+        if isStorageEditing {
+            guard !paragraphFocusPending else { return }
+            paragraphFocusPending = true
+            DispatchQueue.main.async { [weak self] in
+                self?.paragraphFocusPending = false
+                self?.updateParagraphFocus(force: true)
+            }
+            return
+        }
+        let text = string as NSString
+        let length = text.length
+        let current = text.paragraphRange(for: NSRange(location: min(selectedRange().location, length), length: 0))
+        let key = (start: current.location, tail: length - NSMaxRange(current))
+        if focusParagraph, !force, let last = paragraphFocusKey, last == key { return }
+        layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
+        paragraphFocusKey = nil
+        guard focusParagraph, length > 0 else { return }
+        paragraphFocusKey = key
+        let faded: [NSAttributedString.Key: Any] = [.foregroundColor: Paper.ink.withAlphaComponent(0.3)]
+        if current.location > 0 { layout.addTemporaryAttributes(faded, forCharacterRange: NSRange(location: 0, length: current.location)) }
+        let end = NSMaxRange(current)
+        if end < length { layout.addTemporaryAttributes(faded, forCharacterRange: NSRange(location: end, length: length - end)) }
     }
 
     override func magnify(with event: NSEvent) {
@@ -1099,6 +1137,9 @@ struct MarkdownEditor: NSViewRepresentable {
     var commentStore: UserCommentStore? = nil
     /// Quiet hint drawn in an empty body.
     var placeholder: String? = nil
+    /// Writing sessions (UI-32): soften all but the current paragraph, and end on Esc.
+    var focusParagraph = false
+    var onEndSession: (() -> Bool)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
@@ -1142,6 +1183,7 @@ struct MarkdownEditor: NSViewRepresentable {
         view.commentStore = commentStore
         view.bodyPlaceholder = placeholder
         view.onEscape = onEscape
+        view.onEndSession = onEndSession
         view.onContentHeight = onContentHeight
         onMount(view)
         let scroll = NSScrollView()
@@ -1170,6 +1212,7 @@ struct MarkdownEditor: NSViewRepresentable {
         context.coordinator.view?.commentStore = commentStore
         if context.coordinator.view?.bodyPlaceholder != placeholder { context.coordinator.view?.bodyPlaceholder = placeholder }
         context.coordinator.view?.onContentHeight = onContentHeight
+        context.coordinator.view?.onEndSession = onEndSession
         // Assign only on change: re-enabling on every SwiftUI update restarts AppKit's
         // spell checking and autocorrection state while it is applying a correction.
         if let view = context.coordinator.view, view.isContinuousSpellCheckingEnabled != spellChecking {
@@ -1189,6 +1232,7 @@ struct MarkdownEditor: NSViewRepresentable {
         if context.coordinator.loadedID != draftID { context.coordinator.load(self, restore: true) }
         else if !isEcho, context.coordinator.view?.string != text { context.coordinator.load(self, restore: false) }
         else if styleChanged { context.coordinator.restyle() }
+        if let view = context.coordinator.view, view.focusParagraph != focusParagraph { view.focusParagraph = focusParagraph }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate, NSLayoutManagerDelegate, NSTextStorageDelegate {
@@ -1290,6 +1334,7 @@ struct MarkdownEditor: NSViewRepresentable {
             }
             view.styleImages(); storage.endEditing()
             view.applyCommentHighlights()
+            if view.focusParagraph { view.updateParagraphFocus(force: true) }
             view.layoutManager?.invalidateGlyphs(forCharacterRange: NSRange(location: 0, length: storage.length), changeInLength: 0, actualCharacterRange: nil)
             view.layoutManager?.ensureLayout(for: view.textContainer!)
             view.sizeToFit()
@@ -1359,7 +1404,12 @@ struct MarkdownEditor: NSViewRepresentable {
             EditorSignpost.measure("Report change") { parent.onChange(text) }
             reportPosition()
         }
-        func textViewDidChangeSelection(_ notification: Notification) { reportPosition(); view?.updateSlashMenu() }
+        func textViewDidChangeSelection(_ notification: Notification) {
+            reportPosition(); view?.updateSlashMenu()
+            if view?.focusParagraph == true {
+                DispatchQueue.main.async { [weak view] in view?.updateParagraphFocus() }
+            }
+        }
         func reportPosition() {
             guard !updating, !restoringPosition, let view else { return }
             let offset = scroll?.contentView.bounds.origin.y ?? 0

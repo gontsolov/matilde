@@ -327,4 +327,5 @@ private struct NoteRow: View {
     RootView()
         .environment(NoteLibrary(root: nil))
         .environment(SyncController(startsAutomatically: false))
+        .environment(WritingSessionController())
 }

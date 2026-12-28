@@ -34,6 +34,7 @@ Running on a device or TestFlight needs a development team (`DEVELOPMENT_TEAM` i
 | `Matilde/NoteLibrary.swift` | The notes on this phone: a MatildeKit `Workspace` in Application Support (IOS-04) |
 | `Matilde/SyncController.swift` | Sign-in, Matilde key, sync runs on foreground, live channel and poll (IOS-03) |
 | `Matilde/NoteEditorModel.swift`, `NoteEditorView.swift`, `NoteTextView.swift` | Editor (IOS-05): title, goal, autosave, TextKit 2 text view with Markdown styling, keyboard bar, edit menu, highlights; share and Markdown export |
+| `Matilde/WritingSessionView.swift` | Writing sessions (UI-32): toolbar button and progress, start and summary sheets, Your Week; shared logic in MatildeKit `Sessions/`; Tabler icons in `Assets.xcassets` (`SessionHourglass`, `SessionWeek`, copied from the Mac PDFs) |
 | `Matilde/MarkdownStyle.swift` | Markdown spans and attributes (Newsreader, Mac heading steps) |
 | `Matilde/CommentStore.swift`, `CommentSheets.swift` | Private comments (IOS-06) |
 | `Matilde/ThreadSheet.swift` | Ask Matilde thread: explanation, timeline, streaming reply, Accept (IOS-08) |

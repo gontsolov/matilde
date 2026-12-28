@@ -147,6 +147,7 @@ SF_REPLACED = {
     "printer": ["printer"], "copy": ["doc.on.doc"],
     "trash": ["trash"], "save": [], "sparkles": [], "feedback": [], "sun": [], "moon": [], "sunMoon": [], "spellCheck": [],
     "fileExport": [], "fileImport": [],
+    "session": [], "week": [],
 }
 
 

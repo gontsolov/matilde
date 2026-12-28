@@ -31,6 +31,7 @@ struct NoteEditorView: View {
     @Environment(NoteLibrary.self) private var library
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(WritingSessionController.self) private var sessions
 
     init(model: NoteEditorModel) {
         self.model = model
@@ -74,10 +75,13 @@ struct NoteEditorView: View {
         .onChange(of: scenePhase) { _, phase in if phase != .active { model.flush() } }
         .onChange(of: library.remoteRevision) { _, _ in model.remoteChanged() }
         .onChange(of: model.gone) { _, gone in if gone { dismiss() } }
+        .modifier(WritingSessionHost(model: model))
     }
 
     private var highlights: [TextHighlight] {
         _ = review.history
+        // A writing session (UI-32) sets comments aside; an open comment sheet still shows its passage.
+        if sessions.isActive && model.sheet == nil { return [] }
         let comments = model.comments.comments.filter(\.attached).map { TextHighlight(kind: .comment, range: $0.range) }
         let threads = model.threads.map { TextHighlight(kind: $0.comment.isUnread ? .unreadThread : .thread, range: $0.comment.range) }
         let focus = model.sheetPassage.map { [TextHighlight(kind: .focus, range: $0)] } ?? []
@@ -91,6 +95,9 @@ struct NoteEditorView: View {
             CollapsedTitle(model: model)
         }
         .sharedBackgroundVisibility(.hidden)
+        ToolbarItem(placement: .topBarTrailing) {
+            SessionToolbarButton()
+        }
         ToolbarItem(placement: .topBarTrailing) {
             if review.isRunning {
                 ProgressView().accessibilityLabel("Matilde is reading")
