@@ -2160,6 +2160,7 @@ fn palette_overlay(s: &State, p: Paper, dark: bool) -> El {
         col()
             .w_full()
             .h(list_height)
+            .key("palette-list")
             .scroll(ScrollSpec::default())
             .scroll_margin(36.0)
             .child(list)
@@ -2292,10 +2293,13 @@ fn palette_row(item: &PaletteItem, index: usize, selected: bool, p: Paper) -> El
             Color::TRANSPARENT
         })
         .cursor(Cursor::Pointer)
-        .on_hover_change(move |s: &mut State, inside, _tx| {
-            if inside {
-                s.palette_selection = index;
+        // Only a moving pointer selects; rows scrolled under a resting one leave the arrow keys
+        // in charge.
+        .on_pointer_move_local(move |s: &mut State, _at, tx| {
+            if s.palette_selection == index {
+                tx.live_only();
             }
+            s.palette_selection = index;
         })
         .on_press(move |s: &mut State, tx: &mut Tx| run_palette_target(s, tx, target.clone()))
         .child(icon(item.icon, 16.0).color(p.palette_glyph))
@@ -2304,7 +2308,7 @@ fn palette_row(item: &PaletteItem, index: usize, selected: bool, p: Paper) -> El
     if let Some(trailing) = item.trailing.clone() {
         row = row.child(
             text(trailing)
-                .font(ui_font(12.0, 400.0).tracking(1.0))
+                .font(ui_font(12.0, 400.0))
                 .color(p.muted),
         );
     }
@@ -2841,6 +2845,92 @@ mod surface_tests {
         let (row, _) = runtime.presented("slash-row-0").expect("the menu is open");
         click_at(&mut runtime, row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
         assert!(runtime.state.notes[0].body.text.contains("- [ ] "));
+    }
+
+    fn press(runtime: &mut Runtime<State>, key: Key) {
+        runtime.key(KeyEvent { key, mods: rune::Mods::NONE });
+        settle(runtime);
+    }
+
+    fn assert_inside(runtime: &Runtime<State>, row: &str, list: &str) {
+        let (row_rect, _) = runtime.presented(row).unwrap_or_else(|| panic!("no {row}"));
+        let (list, _) = runtime.presented(list).expect("the list is open");
+        assert!(
+            row_rect[1] >= list[1] - 0.5
+                && row_rect[1] + row_rect[3] <= list[1] + list[3] + 0.5,
+            "{row} at {row_rect:?} is outside {list:?}"
+        );
+    }
+
+    fn slash_menu() -> Runtime<State> {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new("/").with_return_inserts_newline(true);
+        });
+        select(&mut runtime, 1, 1);
+        runtime
+    }
+
+    #[test]
+    fn arrow_keys_keep_the_selected_slash_command_in_view() {
+        let mut runtime = slash_menu();
+        // The pointer rests on the menu, where rows scroll past beneath it.
+        let (list, _) = runtime.presented("slash-list").unwrap();
+        runtime.pointer_move(list[0] + 60.0, list[1] + 40.0);
+        settle(&mut runtime);
+        let start = runtime.state.slash.selection;
+        let last = slash::COMMANDS.len() - 1;
+        for index in start + 1..=last {
+            press(&mut runtime, Key::Down);
+            assert_eq!(runtime.state.slash.selection, index);
+            assert_inside(&runtime, &format!("slash-row-{index}"), "slash-list");
+        }
+        press(&mut runtime, Key::Down);
+        assert_eq!(runtime.state.slash.selection, 0);
+        assert_inside(&runtime, "slash-row-0", "slash-list");
+        press(&mut runtime, Key::Up);
+        assert_eq!(runtime.state.slash.selection, last);
+        assert_inside(&runtime, &format!("slash-row-{last}"), "slash-list");
+    }
+
+    #[test]
+    fn the_slash_menu_scrolls_under_the_pointer() {
+        let mut runtime = slash_menu();
+        let (list, _) = runtime.presented("slash-list").unwrap();
+        let (x, y) = (list[0] + 60.0, list[1] + 100.0);
+        runtime.pointer_move(x, y);
+        runtime.frame(1.0 / 60.0);
+        for dy in [-400.0, 400.0] {
+            runtime.wheel(x, y, dy);
+            settle(&mut runtime);
+        }
+        let first = runtime.presented("slash-row-0").unwrap().0[1];
+        for dy in [-400.0, 400.0] {
+            runtime.wheel(x, y, dy);
+            settle(&mut runtime);
+            let now = runtime.presented("slash-row-0").unwrap().0[1];
+            if (now - first).abs() > 100.0 {
+                return;
+            }
+        }
+        panic!("the menu did not scroll");
+    }
+
+    #[test]
+    fn arrow_keys_keep_the_selected_palette_row_in_view() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| open_palette(s));
+        settle(&mut runtime);
+        let (list, _) = runtime.presented("palette-list").unwrap();
+        runtime.pointer_move(list[0] + 60.0, list[1] + 50.0);
+        settle(&mut runtime);
+        let start = runtime.state.palette_selection;
+        let total = palette_groups(&runtime.state).len();
+        for index in start + 1..total {
+            press(&mut runtime, Key::Down);
+            assert_eq!(runtime.state.palette_selection, index);
+            assert_inside(&runtime, &format!("pal-row-{index}"), "palette-list");
+        }
     }
 
     #[test]

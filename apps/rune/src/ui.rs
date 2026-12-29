@@ -60,7 +60,7 @@ pub fn modal_subtitle_font() -> TextStyle {
 
 /// Small muted header above a group of menu rows.
 pub fn section_header_font() -> TextStyle {
-    ui_font(10.5, 600.0).tracking(0.5)
+    ui_font(10.5, 600.0)
 }
 
 /// Label above a form field.

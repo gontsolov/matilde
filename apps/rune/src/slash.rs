@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use rune::{Align, Cx, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, icon, text};
+use rune::{Align, Color, Cx, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, icon, text};
 
 use crate::icons;
 use crate::model::State;
@@ -390,10 +390,14 @@ pub fn floating_menu(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
         .key(format!("slash-row-{item_index}"))
         .h(ui::MENU_ROW_HEIGHT)
         .py(0.0)
-        .on_hover_change(move |s: &mut State, inside, _tx| {
-            if inside {
-                s.slash.selection = item_index;
+        // The selection is the only highlight, and only a moving pointer takes it: rows scrolled
+        // under a resting one leave the arrow keys in charge.
+        .hover(Color::TRANSPARENT)
+        .on_pointer_move_local(move |s: &mut State, _at, tx| {
+            if s.slash.selection == item_index {
+                tx.live_only();
             }
+            s.slash.selection = item_index;
         })
         .on_press(move |s: &mut State, tx: &mut Tx| {
             accept(s, s.active, item_index, tx);
@@ -404,7 +408,7 @@ pub fn floating_menu(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
     let content = content_height(&items);
     let visible_height = content.min(SLASH_MAX_CONTENT_HEIGHT);
     let scroller = if content > visible_height {
-        el().w_full().h(visible_height).scroll(ScrollSpec::default()).child(list)
+        col().key("slash-list").w_full().h(visible_height).scroll(ScrollSpec::default()).scroll_margin(ui::MENU_HEADER_HEIGHT).child(list)
     } else {
         el().w_full().child(list)
     };
