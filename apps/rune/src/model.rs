@@ -9,6 +9,9 @@ use chrono::{DateTime, Datelike, Local, TimeZone};
 use rune::{TextEdit, Tx, WakeKey};
 
 use crate::comparison::Comparison;
+use crate::exchange::{self, ExportFormat, ExportOptions, ExportDocument, NoteExport, PageSize};
+use crate::sessions::{SessionController, WritingWeek, word_count};
+use crate::sync::ui::SyncManager;
 use crate::workspace::{Draft, ScanResult, Workspace, WorkspaceError, now_seconds, unix_seconds};
 
 /// Save debounce, matching the macOS app's ~650 ms autosave cadence.
@@ -20,6 +23,8 @@ const AUTOSAVE_WAKE: WakeKey = WakeKey::new(1);
 const EXTERNAL_WAKE: WakeKey = WakeKey::new(2);
 const LABEL_WAKE: WakeKey = WakeKey::new(3);
 const COMPARISON_WAKE: WakeKey = WakeKey::new(4);
+const SYNC_WAKE: WakeKey = WakeKey::new(5);
+const SESSION_WAKE: WakeKey = WakeKey::new(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -220,6 +225,10 @@ pub struct State {
     pub autosave_due: Option<f64>,
     pub next_external_check: f64,
     pub next_label_refresh: f64,
+    pub sync: SyncManager,
+    pub session: SessionController,
+    pub notice: Option<String>,
+    pub notice_until: f64,
 }
 
 pub fn body_edit(text: &str) -> TextEdit {
@@ -400,6 +409,10 @@ impl State {
             autosave_due: None,
             next_external_check: 0.0,
             next_label_refresh: 0.0,
+            sync: SyncManager::default(),
+            session: SessionController::default(),
+            notice: None,
+            notice_until: 0.0,
         }
     }
 
@@ -426,6 +439,10 @@ impl State {
             autosave_due: None,
             next_external_check: 0.0,
             next_label_refresh: 0.0,
+            sync: SyncManager::default(),
+            session: SessionController::default(),
+            notice: None,
+            notice_until: 0.0,
         }
     }
 
@@ -500,6 +517,9 @@ impl State {
             self.screen = Screen::Editor;
             self.palette_open = false;
             self.switcher_open = false;
+            if let Some(session) = self.session.active.as_mut() {
+                session.resume(now_seconds());
+            }
         }
     }
 
@@ -509,6 +529,9 @@ impl State {
         self.screen = Screen::Home;
         self.palette_open = false;
         self.switcher_open = false;
+        if let Some(session) = self.session.active.as_mut() {
+            session.pause(now_seconds());
+        }
     }
 
     pub fn create_note(&mut self, tx: &mut Tx) {
@@ -884,6 +907,167 @@ impl State {
         changed
     }
 
+    // MARK: Sync, sessions and exchange
+
+    /// The workspace root and store base for the sync worker's own connection.
+    pub fn workspace_store_paths(&self) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        let workspace = self.workspace.as_ref()?;
+        let store_base = workspace.store().directory.parent()?.to_path_buf();
+        Some((workspace.root().to_path_buf(), store_base))
+    }
+
+    /// Rebuild the notes from the workspace after the sync engine applied remote records.
+    pub fn reload_from_workspace(&mut self) {
+        self.flush_active();
+        self.close_comparison();
+        let Some(workspace) = self.workspace.as_ref() else { return };
+        let active_id = self.notes.get(self.active).map(|note| note.draft_id.clone());
+        let Ok(scan) = workspace.scan() else { return };
+        let now = now_seconds();
+        let mut notes = Vec::new();
+        for draft in scan.drafts {
+            match note_for_draft(notes.len(), workspace, draft.clone(), now) {
+                Ok(note) => notes.push(note),
+                Err(error) => {
+                    eprintln!("Matilde: could not read note: {error}");
+                }
+            }
+        }
+        notes.sort_by(newest_first);
+        for (index, note) in notes.iter_mut().enumerate() {
+            note.id = index;
+        }
+        self.next_id = notes.len();
+        self.notes = notes;
+        self.folders = scan.folders;
+        if let Some(active_id) = active_id {
+            if let Some(index) = self.notes.iter().position(|note| note.draft_id == active_id) {
+                self.active = index;
+            }
+        }
+        if self.active >= self.notes.len() {
+            self.active = self.notes.len().saturating_sub(1);
+        }
+        if self.notes.is_empty() {
+            self.screen = Screen::Home;
+        }
+    }
+
+    /// Start a writing session on the open note (word count starts at the current text).
+    pub fn start_writing_session(&mut self, _tx: &mut Tx) {
+        self.flush_active();
+        let Some(note) = self.notes.get(self.active) else { return };
+        let words = word_count(&note.body.text);
+        let id = if note.draft_id.is_empty() { format!("note-{}", note.id) } else { note.draft_id.clone() };
+        let title = note_title_label(&note.title.text);
+        self.session.start(now_seconds(), &id, &title, words);
+    }
+
+    /// End the active writing session and keep it in the history when it was real writing.
+    pub fn end_writing_session(&mut self, _tx: &mut Tx) {
+        let now = now_seconds();
+        if let Some(record) = self.session.finish(now) {
+            if let Some(workspace) = self.workspace.as_ref() {
+                if let Err(error) = workspace.save_writing_session(&record) {
+                    eprintln!("Matilde: could not save the writing session: {error}");
+                }
+            }
+        }
+    }
+
+    /// Record the open note's word count for the running session; true when the UI changed.
+    pub fn tick_writing_session(&mut self, now: f64) -> bool {
+        if self.session.active.is_none() {
+            return false;
+        }
+        let Some(note) = self.notes.get(self.active) else { return false };
+        let words = word_count(&note.body.text);
+        let id = if note.draft_id.is_empty() { format!("note-{}", note.id) } else { note.draft_id.clone() };
+        let title = note_title_label(&note.title.text);
+        if let Some(record) = self.session.tick(now, &id, &title, words) {
+            if let Some(workspace) = self.workspace.as_ref() {
+                let _ = workspace.save_writing_session(&record);
+            }
+            return true;
+        }
+        true
+    }
+
+    /// Open the weekly aggregation around today.
+    pub fn open_writing_week(&mut self) {
+        let now = now_seconds();
+        self.session.week = match self.workspace.as_ref() {
+            Some(workspace) => workspace.writing_week(now, chrono::Weekday::Mon).ok(),
+            None => Some(WritingWeek::containing(now, &[], chrono::Weekday::Mon)),
+        };
+        self.session.open_week();
+    }
+
+    /// Export the active note to bytes and a suggested file name.
+    pub fn export_active(&mut self, format: ExportFormat) -> Option<(Vec<u8>, String)> {
+        self.flush_active();
+        let note = self.notes.get(self.active)?;
+        let title = note_title_label(&note.title.text);
+        let goal = note.goal.text.clone();
+        let body = note.body.text.clone();
+        let options = ExportOptions { include_title: true, include_goal: true };
+        let file_name = NoteExport::file_name(&title, format);
+        let (root, folder) = match self.workspace.as_ref() {
+            Some(workspace) => (workspace.root().to_path_buf(), note.folder.clone()),
+            None => (std::path::PathBuf::new(), String::new()),
+        };
+        let bytes = match format {
+            ExportFormat::Markdown => {
+                let (visible, _assets) = NoteExport::visible_assets(&body);
+                NoteExport::markdown(&visible, &goal, options).into_bytes()
+            }
+            ExportFormat::Word => {
+                let document = ExportDocument::from_note(&title, &goal, &body, options);
+                let image = |reference: &str| NoteExport::image_data(reference, &root, &folder);
+                exchange::docx_data(&document, PageSize::default_page(), &image, now_seconds() as i64)
+            }
+            ExportFormat::Pdf => {
+                let document = ExportDocument::from_note(&title, &goal, &body, options);
+                let image = |reference: &str| NoteExport::image_data(reference, &root, &folder);
+                exchange::pdf_data(&document, PageSize::default_page(), &image)
+            }
+        };
+        Some((bytes, file_name))
+    }
+
+    /// Import Markdown files or folders into the workspace without overwriting anything.
+    pub fn import_paths(&mut self, paths: &[std::path::PathBuf]) -> Option<exchange::ImportSummary> {
+        self.flush_active();
+        let workspace = self.workspace.as_ref()?;
+        let summary = match exchange::import_items(workspace, paths, "") {
+            Ok(summary) => summary,
+            Err(error) => {
+                self.notice = Some(format!("Could not import: {error}"));
+                self.notice_until = now_seconds() + 6.0;
+                return None;
+            }
+        };
+        self.notice = Some(match summary.detail() {
+            Some(detail) => format!("{} {}", summary.message(), detail),
+            None => summary.message(),
+        });
+        self.notice_until = now_seconds() + 6.0;
+        let first = summary.first_draft_id.clone();
+        self.reload_from_workspace();
+        if let Some(id) = first {
+            if let Some(index) = self.notes.iter().position(|note| note.draft_id == id) {
+                self.open_note(index);
+                self.screen = Screen::Editor;
+            }
+        }
+        Some(summary)
+    }
+
+    pub fn set_notice(&mut self, message: impl Into<String>) {
+        self.notice = Some(message.into());
+        self.notice_until = now_seconds() + 5.0;
+    }
+
     pub fn submit_reply(&mut self) {
         let msg = self.reply_draft.text.trim().to_string();
         if msg.is_empty() {
@@ -1013,6 +1197,7 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if state.flush_if_due(now) {
         redraw = true;
+        state.sync.note_local_edit(now);
     }
     if let Some(due) = state.observe_comparison_edits(now) {
         tx.wake_at_key(COMPARISON_WAKE, due);
@@ -1037,6 +1222,29 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         if state.refresh_edited_labels() {
             redraw = true;
         }
+    }
+
+    // Sync: drain worker results, auto-sync, and poll while a job is in flight.
+    let paths = state.workspace_store_paths();
+    if state.sync.poll(now, &paths) {
+        state.reload_from_workspace();
+        redraw = true;
+    }
+    if state.sync.busy {
+        tx.wake_at_key(SYNC_WAKE, now + 0.12);
+    }
+
+    // Writing session: tick the clock/word tally and keep a once-a-second wake armed.
+    if state.session.is_active() {
+        tx.wake_at_key(SESSION_WAKE, now + 1.0);
+        if state.tick_writing_session(now) {
+            redraw = true;
+        }
+    }
+
+    if state.notice.is_some() && now >= state.notice_until {
+        state.notice = None;
+        redraw = true;
     }
     redraw
 }
