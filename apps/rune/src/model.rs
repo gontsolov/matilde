@@ -788,6 +788,7 @@ impl State {
     pub fn create_note(&mut self, tx: &mut Tx) {
         if let Some(id) = self.create_note_now() {
             tx.focus(format!("title-{id}"), false);
+            tx.scroll_to_y("sidebar-list", 0.0);
         }
     }
 

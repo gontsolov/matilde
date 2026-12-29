@@ -727,6 +727,8 @@ fn editor_view(s: &State, cx: &Cx<State>, p: Paper) -> El {
 }
 
 const SIDEBAR_WIDTH: f32 = 252.0;
+/// The row of buttons at the sidebar's foot, which the notes fade out under.
+const SIDEBAR_FOOTER: f32 = 40.0;
 
 fn sidebar_view(s: &State, p: Paper) -> El {
     let active_family = s
@@ -738,15 +740,23 @@ fn sidebar_view(s: &State, p: Paper) -> El {
     let mut sidebar_list = col()
         .key("sidebar-list")
         .w_full()
+        .h_full()
         .gap(2.0)
         .px(8.0)
-        .pt(4.0)
-        .pb(16.0)
+        // The last note scrolls clear of the buttons it otherwise passes under.
+        .pb(SIDEBAR_FOOTER + 12.0)
         // Right-clicking the empty space below the notes offers the same as "Documents".
         .on_secondary_press(|s: &mut State, pt: PointerPress, _tx: &mut Tx| {
             open_folder_menu(s, "", pt)
         });
-    sidebar_list = sidebar_list
+    // What stays put while the notes scroll.
+    let sidebar_head = col()
+        .key("sidebar-head")
+        .w_full()
+        .gap(2.0)
+        .px(8.0)
+        .pt(4.0)
+        .pb(2.0)
         .child(sidebar_nav_row(
             "sb-home",
             &icons::HOME,
@@ -784,7 +794,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         |s: &mut State, _tx: &mut Tx| s.open_new_folder_dialog(""),
     ));
     documents_header = library::accept_note_drop(documents_header, "");
-    sidebar_list = sidebar_list.child(documents_header);
+    let sidebar_head = sidebar_head.child(documents_header);
     for folder in &s.sidebar_folders() {
         let collapsed = s.is_folder_collapsed(folder);
         if !folder.is_empty() {
@@ -856,8 +866,11 @@ fn sidebar_view(s: &State, p: Paper) -> El {
     let sidebar_footer = row()
         .key("sidebar-footer")
         .w_full()
-        .h(40.0)
+        .h(SIDEBAR_FOOTER)
         .px(10.0)
+        // The notes fading out underneath still scroll here, but never take a click.
+        .wheel_passes_below()
+        .on_press(|_s: &mut State, _tx: &mut Tx| {})
         .center_y()
         .justify_between()
         .child(settings_button)
@@ -909,14 +922,30 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         })
         .motion(SIDEBAR_MOTION)
         .child(sidebar_top)
+        .child(sidebar_head)
         .child(
-            sidebar_list
-                .scroll(ScrollSpec::default())
+            col()
+                .w_full()
                 .grow(1.0)
-                .min_h(0.0),
-        )
-        .child(el().w_full().h(1.0).fill(p.hairline))
-        .child(sidebar_footer);
+                .min_h(0.0)
+                .child(
+                    sidebar_list
+                        .scroll(ScrollSpec::default())
+                        .scroll_fade(
+                            ScrollFade::strength(22.0)
+                                .blur(6.0)
+                                .with_end(ScrollFade::strength(SIDEBAR_FOOTER * 2.0).blur(12.0)),
+                        ),
+                )
+                .child(
+                    col()
+                        .w_full()
+                        .h_full()
+                        .absolute(0.0, 0.0)
+                        .justify_end()
+                        .child(sidebar_footer),
+                ),
+        );
     sidebar = library::accept_file_import(sidebar);
     sidebar.child(sidebar_fold(dark))
 }
@@ -3483,6 +3512,28 @@ fn divider_scene(dark: bool) -> State {
     state
 }
 
+/// More notes than the sidebar can show at once.
+fn long_sidebar_scene(dark: bool) -> State {
+    let mut state = divider_scene(dark);
+    let openings = [
+        ("Letter to Mira", "You asked what the flat smells like. Mostly coffee, a little rain."),
+        ("On walking slowly", "Nobody overtakes you on purpose. It only feels that way."),
+        ("Things my father repaired", "The radio twice, the gate once, the same chair every winter."),
+        ("Sunday soup", "Start with the onions and be patient with them."),
+        ("The bridge at night", "Two cyclists, one lamp, and the river keeping its own time."),
+        ("What the neighbours sing", "On Thursdays it comes through the wall, always the same verse."),
+        ("A short list of windows", "The one above the bakery is lit before all the others."),
+    ];
+    for at in 0..21 {
+        state.create_note_now();
+        let (title, body) = openings[at % openings.len()];
+        state.notes[0].title = TextEdit::new(title);
+        state.notes[0].body = model::body_edit(body);
+    }
+    state.active = 0;
+    state
+}
+
 /// A longer note in parts, for the outline at the left of the page.
 fn placeholders_scene(dark: bool) -> State {
     let mut state = paragraphs_scene(dark);
@@ -3633,6 +3684,8 @@ fn main() {
             ("placeholders-dark", |s| *s = placeholders_scene(true)),
             ("divider", |s| *s = divider_scene(false)),
             ("divider-dark", |s| *s = divider_scene(true)),
+            ("long-sidebar", |s| *s = long_sidebar_scene(false)),
+            ("long-sidebar-dark", |s| *s = long_sidebar_scene(true)),
             ("ribbon", |s| *s = ribbon_scene(false)),
             ("ribbon-dark", |s| *s = ribbon_scene(true)),
             ("ribbon-home", |s| {
@@ -4965,6 +5018,52 @@ mod surface_tests {
         let before = runtime.state.notes.len();
         click_button(&mut runtime, "sidebar", "New note");
         assert_eq!(runtime.state.notes.len(), before + 1);
+    }
+
+    #[test]
+    fn only_the_notes_scroll_in_the_sidebar() {
+        let mut runtime = editor();
+        runtime.state = long_sidebar_scene(false);
+        settle(&mut runtime);
+        let fixed = ["sb-home", "sb-new-note", "folder-row-top", "sidebar-footer"];
+        let before = fixed.map(|key| runtime.presented(key).expect(key).0);
+        let last = format!("sb-note-{}", runtime.state.notes.last().unwrap().id);
+        // The pointer rests on the buttons: the notes scroll from there too.
+        let foot = before[3];
+        for _ in 0..30 {
+            runtime.wheel(foot[0] + 110.0, foot[1] + 20.0, -300.0);
+            runtime.frame(1.0 / 60.0);
+        }
+        settle(&mut runtime);
+        assert_eq!(before, fixed.map(|key| runtime.presented(key).expect(key).0));
+        let (row, _) = runtime.presented(&last).expect("the last note is in reach");
+        assert!(row[1] + row[3] <= foot[1], "{row:?} is under the buttons at {foot:?}");
+
+        // A click between the buttons never opens the note behind them.
+        runtime.wheel(foot[0] + 110.0, foot[1] - 100.0, 120.0);
+        settle(&mut runtime);
+        let active = runtime.state.active;
+        click_at(&mut runtime, foot[0] + 110.0, foot[1] + 14.0);
+        assert_eq!(runtime.state.active, active);
+        click_button(&mut runtime, "sidebar-footer", "Settings");
+        assert!(runtime.state.assist.settings.open);
+    }
+
+    #[test]
+    fn a_new_note_shows_at_the_top_of_a_scrolled_sidebar() {
+        let mut runtime = editor();
+        runtime.state = long_sidebar_scene(false);
+        settle(&mut runtime);
+        for _ in 0..10 {
+            runtime.wheel(100.0, 500.0, -300.0);
+            runtime.frame(1.0 / 60.0);
+        }
+        settle(&mut runtime);
+        click_button(&mut runtime, "sidebar", "New note");
+        settle(&mut runtime);
+        let head = runtime.presented("sidebar-head").unwrap().0;
+        let row = runtime.presented(&format!("sb-note-{}", runtime.state.notes[0].id)).unwrap().0;
+        assert!((row[1] - head[1] - head[3]).abs() < 6.0, "{row:?} should start under {head:?}");
     }
 
     #[test]
