@@ -42,7 +42,7 @@ impl PaperPreset {
 }
 
 /// Number of `f32` scalars packed into the paper shader's uniform block.
-pub const PAPER_UNIFORM_COUNT: usize = 8;
+pub const PAPER_UNIFORM_COUNT: u32 = 8;
 
 /// Uniform slot indices, in packing order, matching the `rune_param(..)` reads in
 /// [`PAPER_SURFACE_WGSL`].
@@ -74,7 +74,7 @@ const _: () = {
     assert!(paper_uniform::FORMATION == 4);
     assert!(paper_uniform::EDGE_LIGHT == 5);
     assert!(paper_uniform::EDGE_DEPTH == 6);
-    assert!(paper_uniform::FIBER_SCALE as usize + 1 == PAPER_UNIFORM_COUNT);
+    assert!(paper_uniform::FIBER_SCALE + 1 == PAPER_UNIFORM_COUNT);
 };
 
 /// Tunable values packed into the paper surface shader's uniform block.
@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(paper_uniform::FORMATION, 4);
         assert_eq!(paper_uniform::EDGE_LIGHT, 5);
         assert_eq!(paper_uniform::EDGE_DEPTH, 6);
-        assert_eq!(paper_uniform::FIBER_SCALE as usize + 1, PAPER_UNIFORM_COUNT);
+        assert_eq!(paper_uniform::FIBER_SCALE + 1, PAPER_UNIFORM_COUNT);
     }
 
     const ALL: [PaperPreset; 3] = [PaperPreset::Kinari, PaperPreset::Washi, PaperPreset::Sumi];
