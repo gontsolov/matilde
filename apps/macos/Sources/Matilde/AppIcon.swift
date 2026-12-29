@@ -98,6 +98,6 @@ struct AppIconPicker: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("App icon")
+        .accessibilityLabel("Cover")
     }
 }

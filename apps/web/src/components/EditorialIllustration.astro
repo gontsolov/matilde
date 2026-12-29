@@ -1,0 +1,90 @@
+---
+// Small ink-and-wash editorial vignettes in the app's spot colours. Kept light and hand-drawn,
+// like marks on a proof: a vermilion fountain-pen nib with an ochre tilde swash, two overlapping
+// paper slips in ochre and indigo, or a quiet moss margin bracket with a vermilion asterisk.
+// Decorative only, so each is aria-hidden.
+interface Props {
+  variant?: "nib-flourish" | "paper-slips" | "margin-mark";
+  class?: string;
+}
+const { variant = "nib-flourish", class: className = "" } = Astro.props;
+---
+
+{
+  variant === "nib-flourish" && (
+    <svg
+      class:list={["overflow-visible", className]}
+      viewBox="0 0 132 84"
+      fill="none"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        class="text-spot-vermilion"
+        d="M38 78C26.5 68 19 51 19 30Q19 16 26 12L50 12Q57 16 57 30C57 51 49.5 68 38 78Z"
+        fill="currentColor"
+        fill-opacity="0.1"
+        stroke="currentColor"
+        stroke-width="1.5"
+      />
+      <circle class="text-spot-vermilion" cx="38" cy="36" r="3.2" fill="currentColor" />
+      <path class="text-spot-vermilion" d="M38 41 38 73" stroke="currentColor" stroke-width="1.5" />
+      <path class="text-spot-ochre" d="M68 56C78 34 90 64 118 38" stroke="currentColor" stroke-width="1.7" />
+    </svg>
+  )
+}
+{
+  variant === "paper-slips" && (
+    <svg
+      class:list={["overflow-visible", className]}
+      viewBox="0 0 144 104"
+      fill="none"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        class="text-spot-indigo"
+        d="M28 16 80 10 108 34 102 84 32 86Z"
+        fill="currentColor"
+        fill-opacity="0.08"
+        stroke="currentColor"
+        stroke-width="1.5"
+      />
+      <path
+        class="text-spot-ochre"
+        d="M44 30 92 26 116 48 112 90 48 92Z"
+        fill="var(--card)"
+        stroke="currentColor"
+        stroke-width="1.5"
+      />
+      <path class="text-spot-indigo" d="M58 50 96 47M58 60 102 57M58 70 84 68" stroke="currentColor" stroke-width="1.4" stroke-opacity="0.6" />
+      <circle class="text-spot-moss" cx="102" cy="78" r="3.4" fill="currentColor" />
+      <path class="text-spot-vermilion" d="M126 14 130 24M136 18 128 22M131 10 131 18" stroke="currentColor" stroke-width="1.5" />
+    </svg>
+  )
+}
+{
+  variant === "margin-mark" && (
+    <svg
+      class:list={["overflow-visible", className]}
+      viewBox="0 0 64 84"
+      fill="none"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path class="text-spot-moss" d="M22 12 12 12 12 72 22 72" stroke="currentColor" stroke-width="1.7" />
+      <g class="text-spot-vermilion" stroke="currentColor" stroke-width="1.7">
+        <path d="M32 28 50 28" />
+        <path d="M38.5 21.5 43.5 34.5" />
+        <path d="M43.5 21.5 38.5 34.5" />
+      </g>
+      <path class="text-spot-indigo" d="M32 52 54 52M32 62 46 62" stroke="currentColor" stroke-width="1.4" stroke-opacity="0.65" />
+    </svg>
+  )
+}

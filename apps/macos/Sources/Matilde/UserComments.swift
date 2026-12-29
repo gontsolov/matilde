@@ -440,6 +440,7 @@ extension View {
 struct PopoverPaperBackground: NSViewRepresentable {
     final class Painter: NSView {
         private var fill: NSView?
+        private var paperObserver: NSObjectProtocol?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard fill == nil, let frame = window?.contentView?.superview else { return }
@@ -449,11 +450,20 @@ struct PopoverPaperBackground: NSViewRepresentable {
             view.autoresizingMask = [.width, .height]
             frame.addSubview(view, positioned: .below, relativeTo: nil)
             fill = view
+            if paperObserver == nil {
+                paperObserver = NotificationCenter.default.addObserver(forName: .paperStockDidChange, object: nil, queue: .main) { [weak self] _ in
+                    self?.repaintPaper()
+                }
+            }
         }
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
+            repaintPaper()
+        }
+        private func repaintPaper() {
             effectiveAppearance.performAsCurrentDrawingAppearance { fill?.layer?.backgroundColor = Paper.background.cgColor }
         }
+        deinit { if let paperObserver { NotificationCenter.default.removeObserver(paperObserver) } }
     }
     func makeNSView(context: Context) -> Painter { Painter() }
     func updateNSView(_ view: Painter, context: Context) {}

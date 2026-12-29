@@ -25,27 +25,6 @@ extension NSAttributedString.Key {
 }
 
 enum Paper {
-    private static func adaptive(_ name: String, light: NSColor, dark: NSColor) -> NSColor {
-        NSColor(name: NSColor.Name("Matilde." + name)) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-        }
-    }
-    static let background = adaptive("paper", light: NSColor(calibratedRed: 0.976, green: 0.965, blue: 0.938, alpha: 1),
-                                     dark: NSColor(calibratedRed: 0.13, green: 0.132, blue: 0.135, alpha: 1))
-    static let ink = adaptive("ink", light: NSColor(calibratedRed: 0.24, green: 0.25, blue: 0.22, alpha: 1),
-                              dark: NSColor(calibratedRed: 0.87, green: 0.87, blue: 0.86, alpha: 1))
-    static let muted = adaptive("muted", light: NSColor(calibratedRed: 0.48, green: 0.48, blue: 0.43, alpha: 1),
-                                dark: NSColor(calibratedRed: 0.62, green: 0.625, blue: 0.63, alpha: 1))
-    static let accent = adaptive("accent", light: NSColor(calibratedRed: 0.48, green: 0.32, blue: 0.23, alpha: 1),
-                                 dark: NSColor(calibratedRed: 0.69, green: 0.65, blue: 0.60, alpha: 1))
-    static let sidebar = adaptive("sidebar", light: NSColor(calibratedRed: 0.955, green: 0.949, blue: 0.933, alpha: 1),
-                                  dark: NSColor(calibratedRed: 0.105, green: 0.107, blue: 0.11, alpha: 1))
-    static let canvas = adaptive("canvas", light: NSColor(calibratedRed: 0.916, green: 0.915, blue: 0.890, alpha: 1),
-                                 dark: NSColor(calibratedRed: 0.085, green: 0.087, blue: 0.09, alpha: 1))
-    static let underside = adaptive("underside", light: NSColor(calibratedRed: 0.955, green: 0.940, blue: 0.900, alpha: 1),
-                                    dark: NSColor(calibratedRed: 0.18, green: 0.182, blue: 0.185, alpha: 1))
-    static let codeBackground = adaptive("code", light: NSColor.black.withAlphaComponent(0.04),
-                                         dark: NSColor.white.withAlphaComponent(0.06))
     private static var fontBundle: Bundle { MatildeResources.bundle }
     private static let newsreader: [CTFontDescriptor] = {
         let fonts = ["Newsreader", "Newsreader-Italic"]
@@ -1202,6 +1181,7 @@ struct MarkdownEditor: NSViewRepresentable {
             coordinator?.view?.updateMarginRoom()
             coordinator?.reportPosition()
         }
+        context.coordinator.observePaperStock()
         context.coordinator.load(self, restore: true)
         return scroll
     }
@@ -1246,6 +1226,7 @@ struct MarkdownEditor: NSViewRepresentable {
         var restoringPosition = false
         var loadGeneration = 0
         var observer: NSObjectProtocol?
+        private var paperStockObserver: NSObjectProtocol?
         /// The text last reported through onChange or loaded.
         var lastKnownText = ""
         /// Characters changed since the last restyle (in the current text), the total change in
@@ -1254,7 +1235,28 @@ struct MarkdownEditor: NSViewRepresentable {
         private var pendingDelta = 0
         private var fenceIndex = MarkdownFenceIndex.empty
         init(_ parent: MarkdownEditor) { self.parent = parent }
-        deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            if let paperStockObserver { NotificationCenter.default.removeObserver(paperStockObserver) }
+        }
+        /// Picking another paper in Settings repaints the editor live: the cached view and
+        /// selection colours are re-applied and the text restyled against the new palette.
+        func observePaperStock() {
+            guard paperStockObserver == nil else { return }
+            paperStockObserver = NotificationCenter.default.addObserver(forName: .paperStockDidChange, object: nil, queue: .main) { [weak self] _ in
+                self?.applyPaperStock()
+            }
+        }
+        private func applyPaperStock() {
+            guard let view, let scroll else { return }
+            view.backgroundColor = Paper.background
+            view.insertionPointColor = Paper.accent
+            view.selectedTextAttributes = [.backgroundColor: Paper.accent.withAlphaComponent(0.16)]
+            view.linkTextAttributes = [.foregroundColor: Paper.accent, .underlineStyle: NSUnderlineStyle.single.rawValue]
+            restyle()
+            view.needsDisplay = true
+            scroll.needsDisplay = true
+        }
         func load(_ parent: MarkdownEditor, restore: Bool) {
             guard let view else { return }
             updating = true

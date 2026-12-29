@@ -1,36 +1,6 @@
 import SwiftUI
 import AppKit
 
-extension Paper {
-    private static func material(_ name: String, light: NSColor, dark: NSColor) -> NSColor {
-        NSColor(name: NSColor.Name("Matilde.material." + name)) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-        }
-    }
-
-    /// Crisp warm paper for raised slips (margin cards, stash, palette, session card)
-    /// so they read as sheets laid on top of the writing page rather than flat boxes.
-    static let elevated = material(
-        "elevated",
-        light: NSColor(calibratedRed: 0.996, green: 0.992, blue: 0.980, alpha: 1),
-        dark: NSColor(calibratedRed: 0.178, green: 0.180, blue: 0.186, alpha: 1)
-    )
-
-    /// Warm brown-black shadow tint in light mode so depth reads as paper rather than digital chrome.
-    static let shadow = material(
-        "shadow",
-        light: NSColor(calibratedRed: 0.22, green: 0.14, blue: 0.07, alpha: 1),
-        dark: NSColor.black
-    )
-
-    /// Subtle top-edge light catch along raised paper slips.
-    static let highlight = material(
-        "highlight",
-        light: NSColor.white.withAlphaComponent(0.85),
-        dark: NSColor.white.withAlphaComponent(0.11)
-    )
-}
-
 /// Deterministic, once-generated laid-paper grain tiles (256x256 @ 2x) in premultiplied RGBA.
 /// Uses normal alpha compositing with warm umber/cream pigments instead of overlay blending,
 /// because overlay math collapses to <1/255 on bright ivory paper. Combines:
@@ -154,7 +124,7 @@ struct PaperTextureOverlay: View {
 
     var body: some View {
         if !reduceTransparency && contrast != .increased {
-            let dark = colorScheme == .dark
+            let dark = Paper.isDarkSheet(in: colorScheme)
             ZStack {
                 // Soft directional daylight: warm top-left catch, gentle bottom-right warmth.
                 LinearGradient(
@@ -182,7 +152,7 @@ struct SidebarFoldDivider: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let dark = colorScheme == .dark
+        let dark = Paper.isDarkSheet(in: colorScheme)
         HStack(spacing: 0) {
             LinearGradient(
                 stops: [

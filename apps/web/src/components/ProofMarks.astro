@@ -1,0 +1,70 @@
+---
+// Small hand-drawn editorial proof marks in the stationery spot colours: a vermilion asterisk,
+// a moss leaf, an indigo ink swirl, a quiet margin bracket or a red-pen cross. Decorative only:
+// every mark is aria-hidden and carries no meaning. They echo the app's proof marks.
+interface Props {
+  variant?: "asterisk" | "leaf" | "swirl" | "bracket" | "cross";
+  color?: "vermilion" | "indigo" | "moss" | "ochre";
+  class?: string;
+}
+const { variant = "asterisk", color = "vermilion", class: className = "" } = Astro.props;
+const tone = {
+  vermilion: "text-spot-vermilion",
+  indigo: "text-spot-indigo",
+  moss: "text-spot-moss",
+  ochre: "text-spot-ochre",
+}[color];
+---
+
+<svg
+  class:list={["inline-block shrink-0", tone, className]}
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden="true"
+  focusable="false"
+>
+  {
+    variant === "asterisk" && (
+      <g stroke-width="1.6">
+        <path d="M3.1 10.6 20.9 13.4" />
+        <path d="M8.8 3.6 15.2 20.4" />
+        <path d="M17.7 5 6.3 19" />
+      </g>
+    )
+  }
+  {
+    variant === "leaf" && (
+      <>
+        <path d="M4 20C4 9 10 4 20 4C20 14 15 20 4 20Z" fill="currentColor" fill-opacity="0.14" stroke-width="1.5" />
+        <path d="M6.6 17.4 16 8" stroke-width="1.3" stroke-opacity="0.8" />
+      </>
+    )
+  }
+  {
+    variant === "swirl" && (
+      <path
+        d="M3.4 14.9C5.3 6.7 11 1.9 14.9 4.3 18.4 6.5 17.9 11.5 14.3 12.4 11.2 13.2 9.2 11 10.6 8.7 11.9 6.6 15 6.9 17.2 8.8"
+        stroke-width="1.5"
+      />
+    )
+  }
+  {
+    variant === "bracket" && (
+      <g stroke-width="1.6">
+        <path d="M9 3.5 4.5 3.5 4.5 20.5 9 20.5" />
+        <path d="M13 12H18" stroke-width="1.4" stroke-opacity="0.7" />
+      </g>
+    )
+  }
+  {
+    variant === "cross" && (
+      <g stroke-width="1.7">
+        <path d="M5 5.5C9.5 9.5 14 14 19 18.8" />
+        <path d="M19 5.2C14.5 9.8 10 14.2 5 19" />
+      </g>
+    )
+  }
+</svg>

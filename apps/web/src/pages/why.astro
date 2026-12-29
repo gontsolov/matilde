@@ -1,0 +1,87 @@
+---
+import Base from "../layouts/Base.astro";
+import DownloadButton from "../components/DownloadButton.astro";
+import EditorialIllustration from "../components/EditorialIllustration.astro";
+import ProofMarks from "../components/ProofMarks.astro";
+
+const description =
+  "Why Matilde reads along and never writes for you: no autopilot, no streaks, no locked formats, and notes that stay in the margin.";
+---
+
+<Base title="A reader, not a writer · Matilde" description={description} markdown="/why.md">
+  <main class="prose-quiet mx-auto max-w-2xl px-6 pt-14 sm:pt-20">
+    <a href="/" class="inline-flex items-center gap-3 font-sans text-[14px] text-muted hover:text-ink">
+      <img src="/icon.png" alt="" width="28" height="28" class="size-7" />
+      Matilde
+    </a>
+
+    <div class="mt-10 flex items-end justify-between gap-6">
+      <h1 class="text-[40px] font-medium leading-[1.1] tracking-[-0.015em] sm:text-[46px]">
+        A reader,<br />not a writer
+      </h1>
+      <EditorialIllustration variant="nib-flourish" class="hidden h-14 w-auto shrink-0 self-end opacity-90 sm:block" />
+    </div>
+
+    <p class="mt-7 text-[19px] leading-[1.6] text-ink/85">
+      Most writing software wants to be your co-author. It finishes your sentences, keeps score, nudges you back to
+      the desk and calls the result help. Matilde takes a quieter view: the thinking is yours, and so are the words.
+      It reads along like a thoughtful editor and leaves notes in the margin.
+    </p>
+
+    <p class="mt-5 text-[17.5px] leading-[1.65]">
+      It's tempting to make writing feel easier by taking parts of it away. A button that writes the next paragraph.
+      A streak that turns a Tuesday into a number. A little ghost text finishing a thought you hadn't quite had yet.
+      Each one looks like help in the moment. Together they make a page that isn't quite yours.
+    </p>
+
+    <div class="relative my-10">
+      <EditorialIllustration
+        variant="margin-mark"
+        class="absolute -left-16 top-1 hidden h-16 w-auto opacity-90 xl:block"
+      />
+      <blockquote class="border-l-2 border-spot-vermilion/50 pl-6 text-[23px] leading-[1.45] text-ink">
+        You write every word. Matilde reads along.
+      </blockquote>
+    </div>
+
+    <p class="mt-5 text-[17.5px] leading-[1.65]">
+      Matilde is built the other way round. It is a reader. It pays attention to the page you're on, asks a question
+      where an idea is still unclear and offers a note beside the passage, never inside it. When it suggests a
+      rewrite, the suggestion waits in the margin and changes nothing until you accept it. Nothing is written for
+      you.
+    </p>
+
+    <p class="mt-5 text-[17.5px] leading-[1.65]">
+      There are no streaks and no scores. No word-count target, no daily goal to keep alive. Writing isn't a debt to
+      repay. Open a note when you want to, and Matilde is there when you do.
+    </p>
+
+    <p class="mt-5 text-[17.5px] leading-[1.65]">
+      Nothing is locked away, either. Every note is a plain Markdown file in a folder on your Mac. Open it in any
+      text editor, back it up, move it or leave. Matilde is a good place to write, not a format that needs Matilde
+      to open.
+    </p>
+
+    <p class="mt-5 text-[17.5px] leading-[1.65]">
+      And nothing is sent unasked. Sync is off until you turn it on, and once it's on, your notes are encrypted on
+      your Mac before they leave, so no one else can read them. Ask Matilde is optional too: it works through your
+      own Langdock account, looks only at the draft you're on, and only when you ask or after you've paused. Its
+      notes are signed by a tool, not a person.
+    </p>
+
+    <p class="mt-5 text-[17.5px] leading-[1.65]">
+      That's the promise, plainly: a reader, not a writer. Software that helps you notice what you meant without
+      deciding it for you.
+    </p>
+
+    <p class="mt-8 flex items-center gap-3 text-[15.5px] text-muted">
+      <ProofMarks variant="asterisk" color="vermilion" class="h-4 w-4" />
+      <span>The thinking stays yours.</span>
+    </p>
+
+    <div class="mt-10 flex flex-wrap items-center gap-x-5 gap-y-3 font-sans text-[14px]" data-md-skip>
+      <DownloadButton id="why-download" />
+      <a href="/" class="text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">Back to Matilde</a>
+    </div>
+  </main>
+</Base>

@@ -11,6 +11,7 @@ const SITE = "https://matilde.page";
 /** Built page → Markdown file and the page's public URL. */
 const PAGES = [
   { html: "index.html", md: "index.md", url: `${SITE}/` },
+  { html: "why.html", md: "why.md", url: `${SITE}/why` },
   { html: "privacy.html", md: "privacy.md", url: `${SITE}/privacy` },
   { html: "changelog.html", md: "changelog.md", url: `${SITE}/changelog` },
 ];

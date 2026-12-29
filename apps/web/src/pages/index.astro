@@ -4,6 +4,8 @@ import AppPreview from "../components/AppPreview.astro";
 import DownloadButton from "../components/DownloadButton.astro";
 import FloatingDownload from "../components/FloatingDownload.astro";
 import PenMark from "../components/PenMark.astro";
+import ProofMarks from "../components/ProofMarks.astro";
+import EditorialIllustration from "../components/EditorialIllustration.astro";
 import { releases, versionLabel } from "../lib/changelog";
 import { DOWNLOAD_URL, RELEASES_URL, SOURCE_URL } from "../lib/site";
 
@@ -11,6 +13,15 @@ const points = [
   "Plain Markdown files, in a folder on your Mac.",
   "Branch a draft to try another version, and keep both.",
   "Your own notes in the margin, next to Matilde's.",
+];
+
+// The anti-slop promise. Short, concrete, no metrics: what the app deliberately leaves undone.
+const wontDo = [
+  "Won't write your paragraph or finish your sentence for you.",
+  "Won't nag you with streaks, scores, or word counts you didn't ask for.",
+  "Won't lock your notes in a format that needs Matilde to open.",
+  "Won't send your notes anywhere unless you turn sync on — and then they're encrypted on your device first.",
+  "Won't pretend to be human: Matilde's notes stay in the margin.",
 ];
 
 const privacy = [
@@ -80,14 +91,50 @@ const latest = (await releases())[0];
       <AppPreview />
     </section>
 
-    <section class="mx-auto mt-20 max-w-3xl px-6">
+    <div class="mt-16 flex justify-center px-6" aria-hidden="true">
+      <EditorialIllustration variant="paper-slips" class="h-[68px] w-auto opacity-90" />
+    </div>
+
+    <section class="mx-auto mt-8 max-w-3xl px-6">
       <ul class="grid gap-4 text-center font-sans text-[14.5px] text-muted sm:grid-cols-3 sm:gap-8">
         {points.map((point) => <li>{point}</li>)}
       </ul>
     </section>
 
+    <section class="mx-auto mt-24 max-w-2xl px-6" aria-labelledby="wont-do-heading">
+      <div class="relative rounded-[14px] border border-rule bg-card px-7 py-8 shadow-[0_1px_2px_rgb(0_0_0/0.03),0_12px_30px_-20px_rgb(0_0_0/0.22)] sm:px-9">
+        <div class="flex items-start gap-5">
+          <div class="hidden shrink-0 flex-col items-center gap-3 pt-1.5 sm:flex" aria-hidden="true">
+            <ProofMarks variant="cross" color="vermilion" class="h-[18px] w-[18px]" />
+            <span class="h-14 w-px bg-spot-vermilion/25"></span>
+          </div>
+          <div>
+            <h2 id="wont-do-heading" class="text-[28px] font-medium tracking-[-0.01em]">
+              What Matilde won't do
+            </h2>
+            <ul class="mt-5 space-y-3.5 text-[17.5px] leading-[1.55]">
+              {
+                wontDo.map((item) => (
+                  <li class="flex gap-3">
+                    <span class="mt-[0.65em] h-[5px] w-[5px] shrink-0 rounded-full bg-spot-vermilion/70" aria-hidden="true" />
+                    <span class="text-ink/90">{item}</span>
+                  </li>
+                ))
+              }
+            </ul>
+            <p class="mt-7 font-sans text-[14px]">
+              <a href="/why" class="text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">
+                A reader, not a writer: why Matilde works this way →
+              </a>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="mx-auto mt-24 max-w-2xl px-6" aria-labelledby="privacy-heading">
-      <div class="border-t border-rule pt-14">
+      <div class="relative border-t border-rule pt-14">
+        <ProofMarks variant="swirl" color="indigo" class="absolute -left-10 top-[3.65rem] hidden h-[22px] w-[22px] lg:block" />
         <h2 id="privacy-heading" class="text-[28px] font-medium tracking-[-0.01em]">
           Your writing stays <PenMark>yours</PenMark>.
         </h2>

@@ -23,7 +23,9 @@ pnpm run build      # static files in dist/
 pnpm run preview    # the built site through the Worker (wrangler dev, http://localhost:8787)
 ```
 
-- Copy lives in `src/pages/index.astro` and `src/pages/privacy.astro`.
+- Copy lives in `src/pages/index.astro`, `src/pages/why.astro` (the anti-slop essay at `/why`) and
+  `src/pages/privacy.astro`. Hand-drawn spot-colour marks and vignettes are `src/components/ProofMarks.astro`
+  and `src/components/EditorialIllustration.astro`; their colours (`--spot-*`) live in `src/styles/global.css`.
 - `/changelog` (`src/pages/changelog.astro`, `src/components/ChangelogEditor.astro`) renders the repo's
   `changelog/*.md` through an Astro content collection (`src/content.config.ts`, helpers in `src/lib/changelog.ts`).
   It reuses the editor mock-up: each release is a note in the sidebar and opens in the editor pane. Rows are
@@ -47,7 +49,7 @@ pnpm run preview    # the built site through the Worker (wrangler dev, http://lo
   `image` and `imageAlt` to use its own picture.
 - **For LLMs and agents.** `public/llms.txt` is a hand-written guide in the [llms.txt](https://llmstxt.org)
   format; keep its facts in step with the pages and `docs/`. After each build, `integrations/markdown.mjs`
-  converts each page's `<main>` into `dist/index.md`, `dist/privacy.md` and `dist/changelog.md` (linked from the pages with
+  converts each page's `<main>` into `dist/index.md`, `dist/why.md`, `dist/privacy.md` and `dist/changelog.md` (linked from the pages with
   `rel="alternate"`) and writes `dist/llms-full.txt` (llms.txt followed by the pages). Add new pages to its
   `PAGES` list and to `src/pages/sitemap.xml.ts`.
 - `public/robots.txt` allows every crawler, AI crawlers included, and points to `/sitemap.xml`. The home page

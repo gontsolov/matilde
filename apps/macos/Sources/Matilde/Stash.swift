@@ -146,8 +146,13 @@ struct StashPocket: View {
                                })
                     .overlay(alignment: .topLeading) {
                         if stash.text.isEmpty {
-                            Text("Loose thoughts, cut passages…").font(.custom("Newsreader", size: 17))
-                                .foregroundStyle(.tertiary).padding(.leading, 16).padding(.top, 16).allowsHitTesting(false)
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                ProofMarkView(kind: .asterisk, color: SpotColor.vermilion.color)
+                                    .frame(width: 9, height: 9)
+                                Text("Loose thoughts, cut passages…").font(.custom("Newsreader", size: 17))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.leading, 16).padding(.top, 16).allowsHitTesting(false)
                         }
                     }
             }

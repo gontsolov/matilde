@@ -46,5 +46,6 @@ Key facts:
 
 - [Matilde on GitHub](https://github.com/gontsolov/matilde): source code for the Mac app, the website and the sync server.
 - [Home page as Markdown](https://matilde.page/index.md)
-- [Everything in one file](https://matilde.page/llms-full.txt): this file followed by the home, privacy and What's new pages as Markdown.
+- [Why Matilde is a reader, not a writer](https://matilde.page/why.md): the anti-slop philosophy: no autopilot, no streaks, plain Markdown files, nothing sent unasked.
+- [Everything in one file](https://matilde.page/llms-full.txt): this file followed by the home, why, privacy and What's new pages as Markdown.
 - [Contact](mailto:hello@matilde.page): for account questions, for example deleting a sync account.

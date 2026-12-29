@@ -95,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         AppIconChoice.stored().apply()
+        PaperStockStore.shared.stock = PaperStock.stored()
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         do {
@@ -693,6 +694,7 @@ struct ContentView: View {
     }
     private var welcome: some View {
         VStack(spacing: 22) {
+            NibFlourishView().frame(width: 78, height: 46)
             Text("Matilde").font(.system(size: 28, weight: .semibold))
             VStack(spacing: 13) {
                 Button("Start writing") { model.startWriting() }.buttonStyle(.borderedProminent).controlSize(.large)
@@ -703,6 +705,7 @@ struct ContentView: View {
     }
     private var emptyWorkspace: some View {
         VStack(spacing: 18) {
+            FoldedSlipView().frame(width: 66, height: 58)
             Text("No Documents").font(.system(size: 20, weight: .semibold))
             Button("Create a document") { model.newDocument() }.buttonStyle(.borderedProminent).controlSize(.large)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)

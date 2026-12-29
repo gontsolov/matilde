@@ -15,6 +15,11 @@
   --accent: #7a523b;     /* Paper.accent */
   --highlight: rgb(247 204 102 / 0.34); /* private comment highlighter */
   --pen: #b9432c;        /* red pen for hand-drawn marks (PenMark) */
+  /* Editorial spot colours for proof marks and small illustrations, lifted in dark mode. */
+  --spot-vermilion: #b9432c;
+  --spot-indigo: #3b5578;
+  --spot-moss: #48634a;
+  --spot-ochre: #c28a3a;
   --card: #f9f6ef;
   --rule: rgb(61 64 56 / 0.09);
   /* Download button: very dark warm gray, not black (off-white text ≈ 13:1). */
@@ -34,6 +39,10 @@
     --accent: #b0a699;
     --highlight: rgb(199 153 77 / 0.24);
     --pen: #d9705a;
+    --spot-vermilion: #d9705a;
+    --spot-indigo: #7d99bd;
+    --spot-moss: #87a487;
+    --spot-ochre: #d9a560;
     --card: #262727;
     --rule: rgb(222 221 219 / 0.1);
     /* Dark mode inverts it: warm off-white with the same dark text (≈ 12:1). */
@@ -52,6 +61,10 @@
   --color-accent: var(--accent);
   --color-card: var(--card);
   --color-rule: var(--rule);
+  --color-spot-vermilion: var(--spot-vermilion);
+  --color-spot-indigo: var(--spot-indigo);
+  --color-spot-moss: var(--spot-moss);
+  --color-spot-ochre: var(--spot-ochre);
   --color-button: var(--button);
   --color-button-hover: var(--button-hover);
   --color-button-ink: var(--button-ink);
