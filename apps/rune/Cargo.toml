@@ -3,5 +3,19 @@ name = "matilde-rune"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+tooling = ["rune/tooling"]
+
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "2a7187b77569ae403e7d8da5bc0d74532243d10c", features = ["tooling"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "2a7187b77569ae403e7d8da5bc0d74532243d10c" }
+
+# Fast local dev loop: optimize dependencies once for smooth GPU rendering,
+# keep our own crate unoptimized with minimal debug info for quick rebuilds.
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
