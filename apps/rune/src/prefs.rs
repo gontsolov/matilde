@@ -85,6 +85,8 @@ pub struct Preferences {
     pub spellcheck: bool,
     /// During a focus session, soften every paragraph but the one being written.
     pub soften_paragraphs: bool,
+    /// The global shortcut that drops a slip of paper over other apps.
+    pub slip_shortcut: bool,
     /// The chosen notes folder, resolved when it was picked or first opened.
     pub workspace: Option<String>,
 }
@@ -97,6 +99,7 @@ impl Default for Preferences {
             line_spacing: DEFAULT_LINE_SPACING,
             spellcheck: DEFAULT_SPELLCHECK,
             soften_paragraphs: false,
+            slip_shortcut: true,
             workspace: None,
         }
     }
@@ -148,6 +151,9 @@ impl Preferences {
         }
         if let Some(soften) = object.get("softenParagraphs").and_then(|value| value.as_bool()) {
             prefs.soften_paragraphs = soften;
+        }
+        if let Some(slip) = object.get("slipShortcut").and_then(|value| value.as_bool()) {
+            prefs.slip_shortcut = slip;
         }
         if let Some(workspace) = object.get("workspace").and_then(|value| value.as_str()) {
             if !workspace.trim().is_empty() {
@@ -440,6 +446,7 @@ mod tests {
             line_spacing: 0.0,
             spellcheck: false,
             soften_paragraphs: true,
+            slip_shortcut: false,
             workspace: Some("/tmp/notes".into()),
         }
         .sanitized();
@@ -452,6 +459,7 @@ mod tests {
         let loaded = Preferences::load(&path);
         assert_eq!(loaded, prefs);
         assert_eq!(loaded.appearance, Appearance::Dark);
+        assert!(!loaded.slip_shortcut);
         let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
             .unwrap()
             .flatten()

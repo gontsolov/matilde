@@ -26,6 +26,8 @@ pub enum Change {
     /// Carries the API key once it is unlocked, so other windows need not ask for it again.
     AssistSettings(Option<String>),
     SyncAccount,
+    /// A loose slip was added, changed or removed in the shared slips folder.
+    Slips,
 }
 
 struct Open {
@@ -239,6 +241,9 @@ impl State {
                     }
                 }
                 Change::SyncAccount => self.sync.refresh_account(),
+                Change::Slips => {
+                    self.slips.stale = true;
+                }
             }
         }
         if notes_changed {
