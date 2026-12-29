@@ -28,6 +28,11 @@ pub struct Paper {
     pub yellow_rule: Color,
     pub yellow_tint: Color,
     pub shadow: Color,
+    pub palette_surface: Color,
+    pub palette_border: Color,
+    pub palette_selection: Color,
+    pub palette_rule: Color,
+    pub palette_glyph: Color,
 }
 
 impl Paper {
@@ -47,6 +52,13 @@ impl Paper {
                 yellow_rule: Color::srgb_u8(224, 190, 74),
                 yellow_tint: Color::srgba_u8(224, 190, 74, 24),
                 shadow: Color::srgba_u8(0, 0, 0, 110),
+                // Palette surface, border, selection and glyph tones from PaperMaterial /
+                // PaletteStyle in the Mac app.
+                palette_surface: Color::srgb_u8(45, 46, 47),
+                palette_border: Color::srgba_u8(255, 255, 255, 33),
+                palette_selection: Color::srgba_u8(255, 255, 255, 20),
+                palette_rule: Color::srgba_u8(255, 255, 255, 20),
+                palette_glyph: Color::srgba_u8(222, 222, 219, 133),
             }
         } else {
             Self {
@@ -63,6 +75,11 @@ impl Paper {
                 yellow_rule: Color::srgb_u8(216, 174, 48),
                 yellow_tint: Color::srgba_u8(232, 197, 71, 32),
                 shadow: Color::srgba_u8(42, 36, 26, 32),
+                palette_surface: Color::srgb_u8(254, 253, 250),
+                palette_border: Color::srgba_u8(0, 0, 0, 33),
+                palette_selection: Color::srgba_u8(0, 0, 0, 15),
+                palette_rule: Color::srgba_u8(0, 0, 0, 18),
+                palette_glyph: Color::srgba_u8(61, 64, 56, 143),
             }
         }
     }

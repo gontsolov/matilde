@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod editor_rules;
+mod icons;
 mod markdown;
 mod model;
 mod theme;
@@ -12,8 +13,8 @@ mod workspace;
 
 use rune::text::FontFace;
 use rune::{
-    App, AppSpec, Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, Titlebar, Transition,
-    Tx, col, el, row, text, text_input,
+    App, AppSpec, Color, Curve, Cursor, Cx, Easing, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit,
+    Titlebar, Transition, Tx, col, el, icon, row, text, text_input,
 };
 
 use crate::editor_rules::handle_editor_key;
@@ -24,13 +25,42 @@ use crate::theme::{
     ui_font,
 };
 
+fn open_palette(s: &mut State) {
+    s.palette_open = true;
+    s.palette_query = TextEdit::new("");
+    s.palette_selection = 0;
+}
+
 fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') {
-        s.palette_open = !s.palette_open;
         if s.palette_open {
-            s.palette_query = TextEdit::new("");
+            s.palette_open = false;
+        } else {
+            open_palette(s);
         }
         return true;
+    }
+    if s.palette_open {
+        let plain = !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift;
+        match ev.key {
+            Key::Escape => {
+                s.palette_open = false;
+                return true;
+            }
+            Key::Up if plain => {
+                palette_move(s, tx, -1);
+                return true;
+            }
+            Key::Down if plain => {
+                palette_move(s, tx, 1);
+                return true;
+            }
+            Key::Enter if plain => {
+                palette_run_selected(s, tx);
+                return true;
+            }
+            _ => {}
+        }
     }
     if ev.is_command('\\') && s.screen == Screen::Editor {
         s.sidebar_open = !s.sidebar_open;
@@ -44,15 +74,9 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.flush_active();
         return true;
     }
-    if ev.key == Key::Escape {
-        if s.palette_open {
-            s.palette_open = false;
-            return true;
-        }
-        if s.screen == Screen::Editor {
-            s.go_home();
-            return true;
-        }
+    if ev.key == Key::Escape && s.screen == Screen::Editor {
+        s.go_home();
+        return true;
     }
     false
 }
@@ -75,7 +99,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content);
 
     if s.palette_open {
-        root = root.child(palette_overlay(s, p));
+        root = root.child(palette_overlay(s, p, dark));
     }
 
     root
@@ -181,7 +205,9 @@ fn home_view(s: &State, p: Paper) -> El {
         fan = fan.child(card);
     }
 
-    let fan_wrap = el().w_full().h(230.0).clip_y().child(fan.w_full());
+    // Headroom above the tallest, rotated and hover-lifted card, while the bottom edge stays
+    // flush with the window so the cards rise cleanly out of it.
+    let fan_wrap = el().w_full().h(300.0).clip_y().child(fan.w_full());
 
     col()
         .key("home-screen")
@@ -212,21 +238,46 @@ fn editor_view(s: &State, p: Paper) -> El {
 
     // Collapsible Linear-style sidebar (smooth zero-bounce spring)
     let sidebar_w = if s.sidebar_open { 252.0 } else { 0.0 };
-    let mut sidebar_list = col().w_full().gap(2.0).px(10.0);
+    let mut sidebar_list = col().w_full().gap(2.0).px(8.0).pt(4.0);
+    sidebar_list = sidebar_list.child(sidebar_home_row(s.screen == Screen::Home, p));
+    sidebar_list = sidebar_list.child(
+        row()
+            .w_full()
+            .h(30.0)
+            .mt(6.0)
+            .px(8.0)
+            .gap(2.0)
+            .center_y()
+            .child(
+                text("Documents")
+                    .font(ui_font(11.0, 600.0))
+                    .color(p.muted)
+                    .grow(1.0),
+            )
+            .child(icon_button(
+                &icons::EDIT,
+                "New note · ⌘N",
+                28.0,
+                18.0,
+                p,
+                |s, tx| {
+                    s.create_note(tx);
+                    tx.instant();
+                },
+            )),
+    );
     for folder in &s.folders {
         let is_root = folder.is_empty();
-        sidebar_list = sidebar_list.child(
-            text(if is_root {
-                "NOTES".to_string()
-            } else {
-                folder.clone()
-            })
-            .font(ui_font(10.5, 600.0).tracking(if is_root { 0.8 } else { 0.2 }))
-            .color(p.muted.alpha(0.8))
-            .px(10.0)
-            .pt(if is_root { 8.0 } else { 12.0 })
-            .pb(6.0),
-        );
+        if !is_root {
+            sidebar_list = sidebar_list.child(
+                text(folder.clone())
+                    .font(ui_font(11.0, 500.0))
+                    .color(p.muted.alpha(0.85))
+                    .px(8.0)
+                    .pt(10.0)
+                    .pb(4.0),
+            );
+        }
         for (i, note) in s.notes.iter().enumerate() {
             if note.folder != *folder {
                 continue;
@@ -239,17 +290,26 @@ fn editor_view(s: &State, p: Paper) -> El {
         .w_full()
         .h(42.0)
         .pl(86.0)
-        .pr(12.0)
+        .pr(10.0)
         .center_y()
-        .justify_end()
-        .gap(6.0)
+        .justify_between()
         .window_drag()
-        .child(icon_pill("Home", p, |s, _tx| s.go_home()))
-        .child(icon_pill("⌘K", p, |s, _tx| {
-            s.palette_open = true;
-            s.palette_query = TextEdit::new("");
-        }))
-        .child(icon_pill("+", p, |s, tx| s.create_note(tx)));
+        .child(icon_button(
+            &icons::SEARCH,
+            "Search · ⌘K",
+            30.0,
+            18.0,
+            p,
+            |s, _tx| open_palette(s),
+        ))
+        .child(icon_button(
+            &icons::SIDEBAR,
+            "Hide sidebar · ⌘\\",
+            30.0,
+            18.0,
+            p,
+            |s, _tx| s.sidebar_open = !s.sidebar_open,
+        ));
 
     let sidebar = col()
         .key("sidebar")
@@ -361,47 +421,80 @@ fn editor_view(s: &State, p: Paper) -> El {
         }
     };
 
-    let top_bar = row()
+    // When collapsed, search and the sidebar toggle float beside the traffic lights so both
+    // stay one click away; while open they live in the sidebar's own top bar.
+    let collapsed_controls = if s.sidebar_open {
+        row()
+    } else {
+        row()
+            .gap(2.0)
+            .child(icon_button(
+                &icons::SEARCH,
+                "Search · ⌘K",
+                30.0,
+                18.0,
+                p,
+                |s, _tx| open_palette(s),
+            ))
+            .child(icon_button(
+                &icons::SIDEBAR,
+                "Show sidebar · ⌘\\",
+                30.0,
+                18.0,
+                p,
+                |s, _tx| s.sidebar_open = true,
+            ))
+    };
+
+    let top_bar = el()
         .key("editor-top-bar")
         .w_full()
         .h(48.0)
-        .pl(if s.sidebar_open { 16.0 } else { 86.0 })
-        .pr(16.0)
-        .center_y()
-        .justify_between()
         .backdrop_blur(12.0)
         .gradient(p.bg.alpha(0.92), p.bg.alpha(0.0))
         .window_drag()
-        .child(row().gap(6.0).child(icon_pill(
-            if s.sidebar_open {
-                "Hide Sidebar"
-            } else {
-                "Sidebar"
-            },
-            p,
-            |s, _tx| s.sidebar_open = !s.sidebar_open,
-        )))
         .child(
-            text(top_title)
-                .font(serif(14.0, 500.0, 18.0))
-                .color(p.muted),
+            row()
+                .w_full()
+                .h_full()
+                .center_y()
+                .child(el().grow(1.0))
+                .child(
+                    text(top_title)
+                        .font(serif(14.0, 500.0, 18.0))
+                        .color(p.muted)
+                        .max_w(320.0)
+                        .truncate(),
+                )
+                .child(el().grow(1.0)),
         )
         .child(
             row()
-                .gap(6.0)
-                .child(icon_pill(
-                    if s.margin_open {
-                        "Hide Margin"
-                    } else {
-                        "Margin"
-                    },
-                    p,
-                    |s, _tx| s.margin_open = !s.margin_open,
-                ))
-                .child(icon_pill("Theme", p, |s, _tx| {
-                    s.theme_override = Some(!s.theme_override.unwrap_or(false));
-                }))
-                .child(icon_pill("Home", p, |s, _tx| s.go_home())),
+                .w_full()
+                .h(48.0)
+                .pl(if s.sidebar_open { 16.0 } else { 78.0 })
+                .pr(16.0)
+                .center_y()
+                .justify_between()
+                .window_drag()
+                .child(collapsed_controls)
+                .child(
+                    row()
+                        .gap(6.0)
+                        .child(icon_pill(
+                            if s.margin_open {
+                                "Hide Margin"
+                            } else {
+                                "Margin"
+                            },
+                            p,
+                            |s, _tx| s.margin_open = !s.margin_open,
+                        ))
+                        .child(icon_pill("Theme", p, |s, _tx| {
+                            s.theme_override = Some(!s.theme_override.unwrap_or(false));
+                        })),
+                )
+                .absolute(0.0, 0.0),
         )
         .absolute(0.0, 0.0);
 
@@ -432,6 +525,56 @@ fn editor_view(s: &State, p: Paper) -> El {
         .child(paper_stage)
 }
 
+fn sidebar_home_row(selected: bool, p: Paper) -> El {
+    row()
+        .key("sb-home")
+        .w_full()
+        .h(30.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .fill(if selected {
+            p.ink.alpha(0.09)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.ink.alpha(0.045))
+        .cursor(Cursor::Pointer)
+        .on_press(|s: &mut State, _tx: &mut Tx| s.go_home())
+        .child(
+            icon(&icons::HOME, 18.0)
+                .color(if selected { p.ink } else { p.muted }),
+        )
+        .child(
+            text("Home")
+                .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
+                .color(if selected { p.ink } else { p.muted }),
+        )
+}
+
+fn icon_button(
+    glyph: &'static Icon,
+    label: &str,
+    box_size: f32,
+    glyph_size: f32,
+    p: Paper,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    el()
+        .size(box_size, box_size)
+        .center()
+        .radius(7.0)
+        .hover(p.ink.alpha(0.07))
+        .press_scale(0.94)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .label(label)
+        .help(label)
+        .on_press(on_press)
+        .child(icon(glyph, glyph_size).color(p.muted))
+}
+
 fn sidebar_note_row(index: usize, note: &Note, selected: bool, p: Paper) -> El {
     let title = note_title_label(&note.title.text);
     let subtitle = sidebar_goal_label(&note.goal.text);
@@ -449,7 +592,11 @@ fn sidebar_note_row(index: usize, note: &Note, selected: bool, p: Paper) -> El {
         })
         .hover(p.ink.alpha(0.045))
         .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut State| s.open_note(index))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.open_note(index);
+            // Note switches snap immediately, like the Mac app: no crossfade or layout glide.
+            tx.instant();
+        })
         .child(
             text(title)
                 .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
@@ -483,8 +630,7 @@ fn margin_column(s: &State, note: &Note, p: Paper) -> El {
         .key("margin-column")
         .w(276.0)
         .pt(142.0)
-        .gap(14.0)
-        .transition(Transition::opacity());
+        .gap(14.0);
 
     for (idx, comment) in note.comments.iter().enumerate() {
         let rule_color = if comment.is_matilde {
@@ -594,113 +740,370 @@ fn margin_column(s: &State, note: &Note, p: Paper) -> El {
     cards
 }
 
-fn palette_overlay(s: &State, p: Paper) -> El {
-    let q = s.palette_query.text.to_lowercase();
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaletteTarget {
+    Note(usize),
+    NewNote,
+    ToggleTheme,
+}
 
-    let mut results = col().w_full().gap(2.0);
-    for (i, note) in s.notes.iter().enumerate() {
-        let title_str = note.title.text.to_string();
-        if !q.is_empty() && !title_str.to_lowercase().contains(&q) {
-            continue;
-        }
-        results = results.child(
-            row()
-                .key(format!("pal-note-{}", note.id))
-                .w_full()
-                .px(12.0)
-                .py(9.0)
-                .radius(8.0)
-                .justify_between()
-                .center_y()
-                .hover(p.ink.alpha(0.06))
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State| s.open_note(i))
-                .child(text(title_str).font(ui_font(13.5, 500.0)).color(p.ink))
-                .child(
-                    text(note.edited.clone())
-                        .font(ui_font(11.5, 400.0))
-                        .color(p.muted),
-                ),
-        );
+struct PaletteItem {
+    target: PaletteTarget,
+    title: String,
+    subtitle: Option<String>,
+    trailing: Option<String>,
+    icon: &'static Icon,
+}
+
+struct PaletteGroups {
+    notes: Vec<PaletteItem>,
+    actions: Vec<PaletteItem>,
+}
+
+impl PaletteGroups {
+    fn len(&self) -> usize {
+        self.notes.len() + self.actions.len()
     }
 
-    results = results
-        .child(
-            row()
-                .key("pal-new")
-                .w_full()
-                .px(12.0)
-                .py(9.0)
-                .radius(8.0)
-                .justify_between()
-                .center_y()
-                .hover(p.ink.alpha(0.06))
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State, tx: &mut Tx| s.create_note(tx))
-                .child(text("New Note").font(ui_font(13.5, 500.0)).color(p.accent))
-                .child(text("⌘N").font(ui_font(11.5, 500.0)).color(p.muted)),
-        )
-        .child(
-            row()
-                .key("pal-theme")
-                .w_full()
-                .px(12.0)
-                .py(9.0)
-                .radius(8.0)
-                .justify_between()
-                .center_y()
-                .hover(p.ink.alpha(0.06))
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State| {
-                    s.theme_override = Some(!s.theme_override.unwrap_or(false));
-                    s.palette_open = false;
-                })
-                .child(
-                    text("Toggle Light / Dark Paper")
-                        .font(ui_font(13.5, 500.0))
-                        .color(p.ink),
-                )
-                .child(text("Paper").font(ui_font(11.5, 400.0)).color(p.muted)),
-        );
+    fn target(&self, index: usize) -> Option<PaletteTarget> {
+        if index < self.notes.len() {
+            Some(self.notes[index].target)
+        } else {
+            self.actions
+                .get(index - self.notes.len())
+                .map(|item| item.target)
+        }
+    }
+}
 
-    let panel = col()
-        .key("palette-panel")
-        .w(480.0)
-        .padding(14.0)
+/// Notes then actions, filtered by the query. The order doubles as the keyboard navigation
+/// order, mirroring PaletteSearch in the Mac app.
+fn palette_groups(s: &State) -> PaletteGroups {
+    let query = s.palette_query.text.trim().to_lowercase();
+    let mut notes = Vec::new();
+    for (index, note) in s.notes.iter().enumerate() {
+        let title = note_title_label(&note.title.text);
+        if !query.is_empty() {
+            let haystack =
+                format!("{} {} {}", title, note.goal.text, note.body.text).to_lowercase();
+            if !haystack.contains(&query) {
+                continue;
+            }
+        }
+        notes.push(PaletteItem {
+            target: PaletteTarget::Note(index),
+            title,
+            subtitle: (!note.folder.is_empty()).then(|| note.folder.clone()),
+            trailing: (!note.edited.is_empty()).then(|| note.edited.clone()),
+            icon: &icons::FILE_TEXT,
+        });
+    }
+
+    let mut actions = Vec::new();
+    let mut push_action =
+        |target: PaletteTarget, title: &str, trailing: Option<&str>, icon: &'static Icon| {
+            if query.is_empty() || title.to_lowercase().contains(&query) {
+                actions.push(PaletteItem {
+                    target,
+                    title: title.to_string(),
+                    subtitle: None,
+                    trailing: trailing.map(str::to_string),
+                    icon,
+                });
+            }
+        };
+    push_action(
+        PaletteTarget::NewNote,
+        "New Note",
+        Some("⌘N"),
+        &icons::EDIT,
+    );
+    push_action(
+        PaletteTarget::ToggleTheme,
+        "Toggle Light / Dark Paper",
+        None,
+        &icons::SUN_MOON,
+    );
+
+    PaletteGroups { notes, actions }
+}
+
+/// Keys while the palette modal owns focus. The modal isolates input from the root's global
+/// preview handler, so arrow navigation, Return and Escape live on this subtree too.
+fn handle_palette_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.is_command('k') {
+        s.palette_open = false;
+        return true;
+    }
+    let plain = !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift;
+    match ev.key {
+        Key::Escape => {
+            s.palette_open = false;
+            true
+        }
+        Key::Up if plain => {
+            palette_move(s, tx, -1);
+            true
+        }
+        Key::Down if plain => {
+            palette_move(s, tx, 1);
+            true
+        }
+        Key::Enter if plain => {
+            palette_run_selected(s, tx);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn palette_move(s: &mut State, tx: &mut Tx, delta: isize) {
+    let groups = palette_groups(s);
+    let total = groups.len();
+    if total == 0 {
+        return;
+    }
+    let current = s.palette_selection.min(total - 1) as isize;
+    let next = (current + delta).rem_euclid(total as isize) as usize;
+    s.palette_selection = next;
+    tx.scroll_into_view(format!("pal-row-{next}"));
+}
+
+fn palette_run_selected(s: &mut State, tx: &mut Tx) {
+    let groups = palette_groups(s);
+    let total = groups.len();
+    if total == 0 {
+        return;
+    }
+    let index = s.palette_selection.min(total - 1);
+    if let Some(target) = groups.target(index) {
+        run_palette_target(s, tx, target);
+    }
+}
+
+fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
+    match target {
+        PaletteTarget::Note(index) => {
+            s.open_note(index);
+            tx.instant();
+        }
+        PaletteTarget::NewNote => {
+            s.create_note(tx);
+            tx.instant();
+        }
+        PaletteTarget::ToggleTheme => {
+            s.theme_override = Some(!s.theme_override.unwrap_or(false));
+            s.palette_open = false;
+        }
+    }
+}
+
+fn palette_overlay(s: &State, p: Paper, dark: bool) -> El {
+    let groups = palette_groups(s);
+    let total = groups.len();
+    let selected = if total == 0 {
+        usize::MAX
+    } else {
+        s.palette_selection.min(total - 1)
+    };
+
+    let mut list = col().w_full().gap(0.0).px(6.0).py(6.0);
+    let mut index = 0usize;
+    if !groups.notes.is_empty() {
+        list = list.child(palette_header("Notes", p));
+        for item in &groups.notes {
+            list = list.child(palette_row(item, index, index == selected, p));
+            index += 1;
+        }
+    }
+    if !groups.actions.is_empty() {
+        list = list.child(palette_header("Actions", p));
+        for item in &groups.actions {
+            list = list.child(palette_row(item, index, index == selected, p));
+            index += 1;
+        }
+    }
+
+    let section_count =
+        usize::from(!groups.notes.is_empty()) + usize::from(!groups.actions.is_empty());
+    let list_height = if total == 0 {
+        76.0
+    } else {
+        ((section_count as f32 * 26.0) + (total as f32 * 36.0) + 12.0).min(384.0)
+    };
+
+    let results = if total == 0 {
+        el().w_full()
+            .h(list_height)
+            .center()
+            .child(text("No results").font(ui_font(13.0, 400.0)).color(p.muted))
+    } else {
+        col()
+            .w_full()
+            .h(list_height)
+            .scroll(ScrollSpec::default())
+            .scroll_margin(36.0)
+            .child(list)
+    };
+
+    let search = row()
+        .w_full()
+        .h(52.0)
+        .px(18.0)
         .gap(10.0)
-        .radius(14.0)
-        .fill(p.card.alpha(0.95))
-        .backdrop_blur(18.0)
-        .border(1.0, p.hairline)
-        .shadow(20.0, 48.0, p.shadow)
-        .transition(Transition::opacity())
+        .center_y()
+        .child(icon(&icons::SEARCH, 18.0).color(p.palette_glyph))
         .child(
-            text_input(&s.palette_query, ui_font(15.0, 400.0))
+            text_input(&s.palette_query, ui_font(17.0, 400.0))
                 .key("palette-input")
-                .label("Jump to a note or command")
-                .placeholder("Jump to a note or command…", p.muted.alpha(0.75))
+                .label("Search notes, actions and settings")
+                .placeholder("Search notes, actions and settings", p.muted.alpha(0.75))
                 .single_line()
-                .w_full()
-                .px(10.0)
-                .py(8.0)
-                .radius(8.0)
-                .fill(p.sidebar)
+                .autofocus()
+                .grow(1.0)
+                .min_w(0.0)
                 .color(p.ink)
                 .caret(p.accent, p.accent.alpha(0.2))
-                .on_edit(|s: &mut State| &mut s.palette_query),
+                .on_edit(|s: &mut State| &mut s.palette_query)
+                .on_input_key(|s: &mut State, _ev, _tx| {
+                    // Typing or deleting returns the highlight to the first result.
+                    s.palette_selection = 0;
+                    false
+                }),
+        );
+
+    let footer = row()
+        .w_full()
+        .h(32.0)
+        .px(18.0)
+        .gap(16.0)
+        .center_y()
+        .child(palette_hint("↑↓", "Navigate", p))
+        .child(palette_hint("↵", "Open", p))
+        .child(palette_hint("esc", "Close", p))
+        .child(el().grow(1.0));
+
+    let contact_shadow = p.shadow.alpha(if dark { 0.45 } else { 0.14 });
+    let diffuse_shadow = p.shadow.alpha(if dark { 0.50 } else { 0.22 });
+    let panel = col()
+        .key("palette-panel")
+        .w(600.0)
+        .radius(12.0)
+        .fill(p.palette_surface)
+        .border(0.75, p.palette_border)
+        .shadow(1.0, 3.0, contact_shadow)
+        .shadow(11.0, 44.0, diffuse_shadow)
+        .clip_rounded(12.0)
+        .transition(Transition::opacity())
+        .transition_motion(
+            Curve::tween(0.14, Easing::EASE_OUT),
+            Curve::tween(0.10, Easing::EASE_IN),
         )
-        .child(results);
+        .child(search)
+        .child(palette_rule(p))
+        .child(results)
+        .child(palette_rule(p))
+        .child(footer);
+
+    let dim = if dark {
+        Color::srgba_u8(0, 0, 0, 18)
+    } else {
+        Color::srgba_u8(56, 36, 18, 18)
+    };
 
     col()
         .key("palette-backdrop")
         .w_full()
         .h_full()
-        .fill(Color::srgba_u8(20, 18, 15, 72))
+        .fill(dim)
         .items_center()
-        .pt(120.0)
-        .on_press(|s: &mut State| s.palette_open = false)
+        .pt(88.0)
+        .transition(Transition::opacity())
+        .transition_motion(
+            Curve::tween(0.14, Easing::EASE_OUT),
+            Curve::tween(0.10, Easing::EASE_IN),
+        )
+        .on_key_preview(handle_palette_key)
+        .modal(true, |s: &mut State| s.palette_open = false)
         .child(panel)
         .absolute(0.0, 0.0)
+}
+
+fn palette_header(title: &str, p: Paper) -> El {
+    row()
+        .w_full()
+        .h(26.0)
+        .pl(12.0)
+        .pb(6.0)
+        .items_end()
+        .child(text(title).font(ui_font(10.5, 600.0)).color(p.muted))
+}
+
+fn palette_rule(p: Paper) -> El {
+    el().w_full().h(1.0).fill(p.palette_rule)
+}
+
+fn palette_hint(key: &str, label: &str, p: Paper) -> El {
+    row()
+        .gap(5.0)
+        .center_y()
+        .child(text(key).font(ui_font(11.0, 500.0)).color(p.ink.alpha(0.7)))
+        .child(text(label).font(ui_font(11.0, 400.0)).color(p.muted))
+}
+
+fn palette_row(item: &PaletteItem, index: usize, selected: bool, p: Paper) -> El {
+    let target = item.target;
+    let mut labels = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(item.title.clone())
+                .font(ui_font(13.5, 400.0))
+                .color(p.ink)
+                .truncate(),
+        );
+    if let Some(subtitle) = item.subtitle.clone() {
+        labels = labels.child(
+            text(subtitle)
+                .font(ui_font(12.0, 400.0))
+                .color(p.muted)
+                .truncate(),
+        );
+    }
+
+    let mut row = row()
+        .key(format!("pal-row-{index}"))
+        .w_full()
+        .h(36.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(7.0)
+        .fill(if selected {
+            p.palette_selection
+        } else {
+            Color::TRANSPARENT
+        })
+        .cursor(Cursor::Pointer)
+        .on_hover_change(move |s: &mut State, inside, _tx| {
+            if inside {
+                s.palette_selection = index;
+            }
+        })
+        .on_press(move |s: &mut State, tx: &mut Tx| run_palette_target(s, tx, target))
+        .child(icon(item.icon, 16.0).color(p.palette_glyph))
+        .child(labels);
+
+    if let Some(trailing) = item.trailing.clone() {
+        row = row.child(
+            text(trailing)
+                .font(ui_font(12.0, 400.0).tracking(1.0))
+                .color(p.muted),
+        );
+    }
+    row
 }
 
 fn icon_pill(label: &str, p: Paper, on_press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
@@ -783,6 +1186,13 @@ fn main() {
                 s.screen = Screen::Editor;
                 s.active = 0;
                 s.theme_override = Some(true);
+            }),
+            ("editor-collapsed", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.sidebar_open = false;
+                s.theme_override = Some(false);
             }),
             ("palette", |s| {
                 *s = State::default();
