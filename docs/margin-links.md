@@ -36,13 +36,15 @@ Full contract in [server/PROTOCOL.md](../server/PROTOCOL.md) ("Margin links"). T
 
 ## Rune app (Matilde Beta)
 
-Same format, server routes, link keys and expiry choices, from File ▸ **Share for Feedback…**, the ⌘K palette and the … menu (`apps/rune/src/margin_links.rs`, checked against the shared vectors). The key is saved before the note is uploaded, revoking first brings in notes left since the last check, and both apps can check or revoke links made in the other on the same Mac.
+Same format, server routes, link keys and expiry choices, from File ▸ **Share for Feedback…**, the ⌘K palette and the … menu (`apps/rune/src/margin_links.rs`, checked against the shared vectors). The key is saved before the note is uploaded, revoking first brings in notes left since the last check, and both apps can read or revoke links made in the other on the same Mac.
+
+There is no button for reading notes. While the app is open and signed in, one window asks `GET /v1/shares` for every active link (at launch, every two minutes and when the sheet opens; expired links once per launch), fetches notes for the links whose key is in this workspace, and adds new ones to the margin of whichever note they belong to. It says so once ("1 new note on “Letter”"), stays quiet when there is nothing new or the check fails, and sends nothing when no link was ever made here.
 
 ## Reader page (matilde.page/r)
 
 - `apps/web/src/pages/r.astro` builds `dist/r.html`; `apps/web/worker/index.ts` serves it for `/r` and `/r/<shareId>` (the id and key stay in the URL; nothing is counted or logged). The page is `noindex, nofollow` with `referrer: no-referrer`.
 - `apps/web/src/lib/reader/crypto.ts`: WebCrypto AES-GCM + HKDF-SHA256, the same format as Swift.
-- `apps/web/src/lib/reader/markdown.ts`: a small Markdown renderer (headings, emphasis, links, lists and checklists, quotes, dividers, code) that escapes all HTML and keeps each block's raw source slice. Selections and whole-block clicks become `quote/prefix/suffix` anchors in the snapshot's Markdown source.
+- `apps/web/src/lib/reader/markdown.ts`: a small Markdown renderer (headings, emphasis, links, lists and checklists, quotes, dividers, code) that escapes all HTML and keeps each block's raw source slice. In the wide layout notes float beside the text (`margin.ts` moves overlapping ones apart), so commenting never moves a paragraph; quotes are shown without their Markdown markers while the anchor keeps the source. Selections and whole-block clicks become `quote/prefix/suffix` anchors in the snapshot's Markdown source.
 - `apps/web/src/lib/reader/page.ts`: fetches the ciphertext, decrypts, renders the note in Matilde's paper palette (Newsreader, warm ivory, olive-gray ink, brown accent, right-margin note column), shows a "Leave a note" pill beside a selection, a composer in the margin (note + name), encrypts the note in the browser and POSTs the ciphertext. Sent notes stay in `sessionStorage` for the tab; readers never see anyone else's notes.
 - Footer: "Encrypted on the sender's device. Only someone with the link can read it." and "Written in Matilde".
 - Error states: missing/incomplete link (key missing), link no longer available (404: expired or revoked), couldn't open (decrypt failed), offline.

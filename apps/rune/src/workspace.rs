@@ -1090,6 +1090,15 @@ impl Workspace {
             .optional()?)
     }
 
+    /// Saved values whose key starts with `prefix`, by the rest of the key.
+    pub fn states_starting_with(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT substr(key, length(?1) + 1), value FROM state WHERE substr(key, 1, length(?1)) = ?1")?;
+        let rows = statement.query_map(params![prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn set_state(&self, key: &str, value: &str) -> Result<()> {
         self.db.execute(
             "INSERT INTO state (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",

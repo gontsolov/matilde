@@ -5,6 +5,7 @@
 //! in `docs/margin-links.md`. The link's key is only in its URL fragment and, on this Mac, in the
 //! workspace database: never in the Markdown, never synced, never sent to the server.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
@@ -27,7 +28,7 @@ use crate::sync::ui::account_turn;
 use crate::sync::wire::SyncError;
 use crate::theme::{Paper, ui_font};
 use crate::ui;
-use crate::windows::Change;
+use crate::windows::{self, Change};
 use crate::workspace::{Workspace, now_seconds};
 
 pub const TITLE: &str = "Share for Feedback";
@@ -36,15 +37,19 @@ const SIGNED_OUT: &str = "Turn on Sync and sign in on this Mac, then create a li
 const REVOKE_TITLE: &str = "Revoke this link?";
 const REVOKE_COPY: &str = "Anyone with the link won’t be able to read this note anymore. Notes already left on it stay with you.";
 const LINK_COPIED: &str = "Link copied to the clipboard";
-const CHECK_FAILED: &str = "Couldn’t check for notes. Check your connection and try again.";
+const NOTES_ARRIVE: &str = "Notes from readers appear in the margin.";
 const GENERIC_ERROR: &str = "Something went wrong. Try again.";
 
+const KEY_STATE: &str = "marginLink.key.";
 const READER_BASE: &str = "https://matilde.page/r/";
 const ENVELOPE_VERSION: u8 = 1;
 const COMMENT_KEY_INFO: &str = "matilde-share-comment-v1";
 const BUSY_WAKE: WakeKey = WakeKey::new(11);
 const COPIED_WAKE: WakeKey = WakeKey::new(12);
+const WATCH_WAKE: WakeKey = WakeKey::new(13);
 const COPIED_SECONDS: f64 = 1.8;
+/// How often shared notes are checked for what readers left.
+const WATCH_INTERVAL: f64 = 120.0;
 
 // MARK: - Link ids, keys and encryption
 
@@ -90,7 +95,7 @@ fn link_url(share_id: &str, key: &LinkKey) -> String {
 
 /// Where a link's key is kept, shared with the Mac app on the same workspace.
 fn key_state(share_id: &str) -> String {
-    format!("marginLink.key.{share_id}")
+    format!("{KEY_STATE}{share_id}")
 }
 
 fn seal_envelope(json: &[u8], key: &[u8; KEY_SIZE], nonce: &[u8], aad: &str) -> CryptoResult<String> {
@@ -198,6 +203,8 @@ impl ReaderNote {
 pub struct Share {
     pub id: String,
     #[serde(default)]
+    pub draft_id: String,
+    #[serde(default)]
     pub expires_at: Option<i64>,
     pub created_at: i64,
     #[serde(default)]
@@ -216,7 +223,8 @@ enum Request {
     List,
     Create { share_id: String, ciphertext: String, expires_at: Option<i64> },
     Revoke { share_id: String, key: Option<LinkKey> },
-    Check { links: Vec<(String, LinkKey)> },
+    /// What readers left on every shared note this workspace has a key for.
+    Watch { keys: HashMap<String, LinkKey>, expired: bool },
 }
 
 #[derive(Debug)]
@@ -224,7 +232,8 @@ enum Outcome {
     Listed(Result<Vec<Share>, SyncError>),
     Created { share_id: String, result: Result<Share, SyncError> },
     Revoked { share_id: String, result: Result<(), SyncError>, notes: Vec<ReaderNote> },
-    Checked { notes: Vec<ReaderNote>, failed: bool },
+    /// Notes by draft, and whether every link could be read.
+    Watched { result: Result<Vec<(String, Vec<ReaderNote>)>, SyncError>, complete: bool },
 }
 
 struct Reply {
@@ -259,16 +268,22 @@ fn run(settings_path: PathBuf, draft_id: &str, request: Request) -> Outcome {
             };
             Outcome::Revoked { share_id, result, notes }
         }
-        Request::Check { links } => {
-            let mut notes = Vec::new();
-            let mut failed = false;
-            for (share_id, key) in links {
-                match reader_notes(&transport, &share_id, &key) {
-                    Ok(found) => notes.extend(found),
-                    Err(_) => failed = true,
+        Request::Watch { keys, expired } => {
+            let shares = match transport.all_shares() {
+                Ok(shares) => shares,
+                Err(error) => return Outcome::Watched { result: Err(error), complete: false },
+            };
+            let mut found: Vec<(String, Vec<ReaderNote>)> = Vec::new();
+            let mut complete = true;
+            for share in shares.into_iter().filter(|share| expired || !share.expired) {
+                let Some(key) = keys.get(&share.id) else { continue };
+                match reader_notes(&transport, &share.id, key) {
+                    Ok(notes) if notes.is_empty() => {}
+                    Ok(notes) => found.push((share.draft_id, notes)),
+                    Err(_) => complete = false,
                 }
             }
-            Outcome::Checked { notes, failed }
+            Outcome::Watched { result: Ok(found), complete }
         }
     }
 }
@@ -390,7 +405,10 @@ pub struct ShareState {
     status: Option<Status>,
     loading: bool,
     creating: bool,
-    checking: bool,
+    watching: bool,
+    next_watch: f64,
+    /// Expired links were read once since Matilde opened; nobody can add to them anymore.
+    read_expired: bool,
     revoking: Option<String>,
     replies: Option<(Sender<Reply>, Receiver<Reply>)>,
 }
@@ -408,7 +426,9 @@ impl Default for ShareState {
             status: None,
             loading: false,
             creating: false,
-            checking: false,
+            watching: false,
+            next_watch: 0.0,
+            read_expired: false,
             revoking: None,
             replies: None,
         }
@@ -417,7 +437,7 @@ impl Default for ShareState {
 
 impl ShareState {
     fn waiting(&self) -> bool {
-        self.loading || self.creating || self.checking || self.revoking.is_some()
+        self.loading || self.creating || self.revoking.is_some()
     }
 
     /// Escape and the close button: a question first goes back to the links.
@@ -496,7 +516,14 @@ impl State {
         }
         let draft_id = self.notes[self.active].draft_id.clone();
         if self.share.draft_id != draft_id {
-            self.share = ShareState { draft_id, replies: self.share.replies.take(), ..ShareState::default() };
+            self.share = ShareState {
+                draft_id,
+                replies: self.share.replies.take(),
+                watching: self.share.watching,
+                next_watch: self.share.next_watch,
+                read_expired: self.share.read_expired,
+                ..ShareState::default()
+            };
         }
         self.share.open = true;
         self.share.confirm_revoke = None;
@@ -507,6 +534,7 @@ impl State {
             self.share.loading = true;
             self.share.send(self.sync.settings_path.clone(), Request::List);
         }
+        self.watch_for_reader_notes();
     }
 
     fn create_share(&mut self) {
@@ -557,19 +585,25 @@ impl State {
         self.share.send(self.sync.settings_path.clone(), Request::Revoke { share_id, key });
     }
 
-    fn check_for_reader_notes(&mut self) {
-        if self.share.checking {
+    /// Ask in the background what readers left on any shared note. Nothing is sent when no link
+    /// was ever made here.
+    fn watch_for_reader_notes(&mut self) {
+        if self.share.watching || !self.sync.signed_in {
             return;
         }
-        let links = self
-            .share
-            .links
-            .iter()
-            .filter_map(|link| Some((link.share.id.clone(), link.key.clone()?)))
+        let Some(workspace) = self.workspace.as_ref() else { return };
+        let keys: HashMap<String, LinkKey> = workspace
+            .states_starting_with(KEY_STATE)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(id, key)| Some((id, LinkKey::parse(&key)?)))
             .collect();
-        self.share.status = None;
-        self.share.checking = true;
-        self.share.send(self.sync.settings_path.clone(), Request::Check { links });
+        if keys.is_empty() {
+            return;
+        }
+        self.share.watching = true;
+        let expired = !self.share.read_expired;
+        self.share.send(self.sync.settings_path.clone(), Request::Watch { keys, expired });
     }
 
     fn copy_share(&mut self, share_id: &str, tx: &mut Tx) {
@@ -589,8 +623,18 @@ impl State {
                 tx.copy(url);
             }
         }
+        // One window checks for all of them.
+        if self.workspace.is_some() && self.sync.signed_in && windows::is_lead(&self.window) {
+            if now >= self.share.next_watch {
+                self.share.next_watch = now + WATCH_INTERVAL;
+                self.watch_for_reader_notes();
+            }
+            tx.wake_at_key(WATCH_WAKE, self.share.next_watch);
+        }
         if self.share.waiting() {
             tx.wake_at_key(BUSY_WAKE, now + 0.12);
+        } else if self.share.watching {
+            tx.wake_at_key(BUSY_WAKE, now + 0.5);
         }
         if let Some((_, until)) = self.share.copied.as_mut() {
             let until = *until.get_or_insert(now + COPIED_SECONDS);
@@ -614,11 +658,13 @@ impl State {
             Outcome::Listed(Err(error))
             | Outcome::Created { result: Err(error), .. }
             | Outcome::Revoked { result: Err(error), .. } => Some(describe(error)),
+            // A check nobody asked for fails quietly; the next one tries again.
             _ => None,
         };
         if let Outcome::Listed(Err(error))
         | Outcome::Created { result: Err(error), .. }
-        | Outcome::Revoked { result: Err(error), .. } = &outcome
+        | Outcome::Revoked { result: Err(error), .. }
+        | Outcome::Watched { result: Err(error), .. } = &outcome
             && needs_sign_in(error)
         {
             self.sync.refresh_account();
@@ -681,18 +727,16 @@ impl State {
                     });
                 }
             }
-            Outcome::Checked { notes, failed } => {
-                if current {
-                    self.share.checking = false;
+            Outcome::Watched { result, complete } => {
+                self.share.watching = false;
+                if let Ok(found) = result {
+                    self.share.read_expired |= complete;
+                    if let Some(message) = self.bring_in(found) {
+                        let shown = self.share.open;
+                        self.report_share(shown, Status::Quiet(message));
+                    }
                 }
-                let added = self.import_reader_notes(&draft_id, &notes);
-                if added > 0 {
-                    status = Some(new_notes(added));
-                } else if failed {
-                    self.report_share(shown, Status::Error(CHECK_FAILED.into()));
-                } else {
-                    status = Some("No new notes yet".into());
-                }
+                return None;
             }
         }
         if let Some(error) = error {
@@ -701,6 +745,29 @@ impl State {
             self.report_share(shown, Status::Quiet(status));
         }
         copy
+    }
+
+    /// Puts what readers left in the margins, and says where when there is something new.
+    fn bring_in(&mut self, found: Vec<(String, Vec<ReaderNote>)>) -> Option<String> {
+        let mut added = 0;
+        let mut drafts: Vec<String> = Vec::new();
+        for (draft_id, notes) in found {
+            let count = self.import_reader_notes(&draft_id, &notes);
+            added += count;
+            if count > 0 && !drafts.contains(&draft_id) {
+                drafts.push(draft_id);
+            }
+        }
+        let [draft_id] = drafts.as_slice() else {
+            return (added > 0).then(|| format!("{added} new notes from your readers"));
+        };
+        let index = self.notes.iter().position(|note| &note.draft_id == draft_id)?;
+        if self.screen == Screen::Editor && index == self.active {
+            return Some(new_notes(added));
+        }
+        let title = crate::model::note_title_label(&self.notes[index].title.text);
+        let notes = if added == 1 { "1 new note" } else { &format!("{added} new notes") };
+        Some(format!("{notes} on “{title}”"))
     }
 
     fn report_share(&mut self, shown: bool, status: Status) {
@@ -832,26 +899,15 @@ pub fn modal(s: &State, p: Paper, dark: bool) -> El {
         Some(Status::Quiet(message)) => (None, Some(message.as_str())),
         None => (None, None),
     };
-    let can_check = !share.checking && share.links.iter().any(|link| link.key.is_some());
-    let status = text(quiet.unwrap_or("").to_string())
-        .font(ui::modal_subtitle_font())
-        .color(p.muted);
-    let trailing = ui::ghost_button(
-        if share.checking { "Checking…" } else { "Check for Notes" },
-        p,
-        |s, _tx| {
-            if s.share.links.iter().any(|link| link.key.is_some()) {
-                s.check_for_reader_notes();
-            }
-        },
-    )
-    .opacity(if can_check { 1.0 } else { 0.45 });
-    let dialog = dialog.error(error);
-    if share.links.is_empty() && quiet.is_none() {
-        return dialog.build(p, dark, close);
+    let mut dialog = dialog.error(error);
+    if let Some(message) = quiet {
+        let status = text(message.to_string()).font(ui::modal_subtitle_font()).color(p.muted);
+        dialog = dialog.footer(Some(status), vec![]);
+    } else if !share.links.is_empty() {
+        let hint = text(NOTES_ARRIVE).font(ui::modal_subtitle_font()).color(p.muted);
+        dialog = dialog.footer(Some(hint), vec![]);
     }
-    let trailing = if share.links.is_empty() { vec![] } else { vec![trailing] };
-    dialog.footer(Some(status), trailing).build(p, dark, close)
+    dialog.build(p, dark, close)
 }
 
 fn link_row(share: &ShareState, link: &Link, now: f64, p: Paper) -> El {
@@ -1062,12 +1118,12 @@ mod tests {
         Some(Status::Quiet(message.into()))
     }
 
-    fn share_json(id: &str) -> String {
-        format!(r#"{{"id":"{id}","draftId":"d","expiresAt":null,"createdAt":1766966400000,"revokedAt":null,"expired":false}}"#)
+    fn share_json(id: &str, draft_id: &str) -> String {
+        format!(r#"{{"id":"{id}","draftId":"{draft_id}","expiresAt":null,"createdAt":1766966400000,"revokedAt":null,"expired":false}}"#)
     }
 
     #[test]
-    fn a_link_is_created_checked_and_revoked() {
+    fn a_link_is_created_watched_and_revoked() {
         let body = "Grüße 🌿 aus Berlin. A long sentence follows it here. After words continue.";
         let key = LinkKey::parse(KEY).unwrap();
         let first = reader_note(&Uuid::new_v4().to_string(), "A long sentence", "aus Berlin. ", " follows it here.");
@@ -1081,20 +1137,32 @@ mod tests {
             format!(r#"{{"comments":[{}]}}"#, rows.join(","))
         };
         let broken = format!(r#"{{"comments":[{{"id":"{COMMENT_ID}","ciphertext":"AAAA","createdAt":1}}]}}"#);
+        let (_folder, mut state) = state("", body);
+        let draft_id = state.notes[state.active].draft_id.clone();
+        let list = format!(
+            r#"{{"shares":[{},{}]}}"#,
+            share_json("BBBBBBBBBBBBBBBBBBBBBB", &draft_id),
+            share_json(SHARE, &draft_id)
+        );
         let (address, requests) = server(vec![
-            (200, format!(r#"{{"shares":[{}]}}"#, share_json(SHARE))),
-            (201, share_json("AAAAAAAAAAAAAAAAAAAAAA")),
+            (200, format!(r#"{{"shares":[{}]}}"#, share_json(SHARE, &draft_id))),
+            (201, share_json("AAAAAAAAAAAAAAAAAAAAAA", &draft_id)),
+            (200, list.clone()),
             (200, rows(&[&first, &gone])),
+            (200, list.clone()),
             (200, rows(&[&first, &gone])),
+            (200, list),
             (200, broken),
             (200, r#"{"ok":true}"#.into()),
             (200, rows(&[&first, &late])),
         ]);
-        let (_folder, mut state) = state(&address, body);
-        let draft_id = state.notes[state.active].draft_id.clone();
+        sign_in(&state.sync.settings_path, &address);
+        state.sync.refresh_account();
         state.workspace.as_ref().unwrap().set_state(&key_state(SHARE), KEY).unwrap();
 
+        state.share.watching = true;
         state.open_share();
+        state.share.watching = false;
         assert!(state.share.open && state.share.loading);
         assert_eq!(settle(&mut state), None);
         assert_eq!(requests.recv().unwrap().0, format!("GET /shares?draftId={draft_id}"));
@@ -1122,9 +1190,12 @@ mod tests {
         assert_eq!(url, None);
         state.share.links.remove(0);
 
-        state.check_for_reader_notes();
+        // Every link is asked for in one go; the one without a key here is left alone.
+        state.watch_for_reader_notes();
         settle(&mut state);
+        assert_eq!(requests.recv().unwrap().0, "GET /shares");
         assert_eq!(requests.recv().unwrap().0, format!("GET /shares/{SHARE}/comments"));
+        assert!(state.share.read_expired && !state.share.watching);
         assert_eq!(state.share.status, quiet("2 new notes in the margin"));
         let comments = &state.notes[state.active].private_comments;
         assert_eq!(comments.len(), 2);
@@ -1139,12 +1210,14 @@ mod tests {
         let anchored = anchored.id;
         state.workspace.as_ref().unwrap().archive_user_comment(&anchored).unwrap();
         state.notes[0].private_comments.clear();
-        state.check_for_reader_notes();
-        settle(&mut state);
-        assert_eq!(state.share.status, quiet("No new notes yet"));
-        state.check_for_reader_notes();
-        settle(&mut state);
-        assert_eq!(state.share.status, quiet("No new notes yet"));
+        state.share.status = None;
+        let kept = state.notes[state.active].private_comments.len();
+        for _ in 0..2 {
+            state.watch_for_reader_notes();
+            settle(&mut state);
+            assert_eq!(state.share.status, None);
+            assert_eq!(state.notes[state.active].private_comments.len(), kept);
+        }
 
         // Revoking asks first, and brings in what was left since the last check.
         state.share.confirm_revoke = Some(SHARE.into());
@@ -1167,16 +1240,19 @@ mod tests {
         state.open_share();
         state.share.dismiss();
         open_titled(&mut state, "Other");
-        let reply = Reply { draft_id: letter.clone(), outcome: Outcome::Checked { notes: vec![note], failed: false } };
-        assert_eq!(state.take_share_reply(reply), None);
+        let watched = |notes| Reply {
+            draft_id: String::new(),
+            outcome: Outcome::Watched { result: Ok(vec![(letter.clone(), notes)]), complete: true },
+        };
+        assert_eq!(state.take_share_reply(watched(vec![note])), None);
         let find = |state: &State, id: &str| state.notes.iter().position(|note| note.draft_id == id).unwrap();
         assert_eq!(state.notes[find(&state, &letter)].private_comments.len(), 1);
         assert!(state.notes[state.active].private_comments.is_empty());
-        assert_eq!(state.notice.as_ref().unwrap().message, "1 new note in the margin");
+        assert_eq!(state.notice.as_ref().unwrap().message, "1 new note on “Letter”");
 
         // A link that is ready after its dialog closed still lands on the clipboard.
         state.workspace.as_ref().unwrap().set_state(&key_state(SHARE), KEY).unwrap();
-        let share: Share = serde_json::from_str(&share_json(SHARE)).unwrap();
+        let share: Share = serde_json::from_str(&share_json(SHARE, &letter)).unwrap();
         let reply = Reply { draft_id: letter, outcome: Outcome::Created { share_id: SHARE.into(), result: Ok(share) } };
         assert_eq!(state.take_share_reply(reply), Some(link_url(SHARE, &key)));
         assert_eq!(state.notice.as_ref().unwrap().message, LINK_COPIED);
@@ -1215,9 +1291,22 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_asked_without_a_link_and_failures_stay_quiet() {
+        let (_folder, mut state) = state("http://127.0.0.1:9", "text");
+        state.watch_for_reader_notes();
+        assert!(!state.share.watching && state.share.replies.is_none());
+        state.workspace.as_ref().unwrap().set_state(&key_state(SHARE), KEY).unwrap();
+        state.watch_for_reader_notes();
+        assert!(state.share.watching);
+        settle(&mut state);
+        assert!(!state.share.watching && !state.share.read_expired);
+        assert!(state.share.status.is_none() && state.notice.is_none());
+    }
+
+    #[test]
     fn expiry_reads_naturally() {
         let link = |expires_at: Option<i64>| Link {
-            share: Share { id: SHARE.into(), expires_at, created_at: 0, expired: false },
+            share: Share { id: SHARE.into(), draft_id: String::new(), expires_at, created_at: 0, expired: false },
             key: None,
         };
         let hour = 3_600_000;
@@ -1265,7 +1354,7 @@ mod tests {
         let url = settle(&mut state).expect("a link");
         assert_eq!(state.share.status, quiet(LINK_COPIED));
         assert!(read_and_reply(server, &url, "The letter").starts_with("Grüße"));
-        state.check_for_reader_notes();
+        state.watch_for_reader_notes();
         settle(&mut state);
         assert_eq!(state.share.status, quiet("1 new note in the margin"));
         let note = &state.notes[state.active];
@@ -1278,6 +1367,7 @@ mod tests {
         assert_eq!(state.share.status, quiet("Link revoked, 1 new note in the margin"));
         let id = url.strip_prefix(READER_BASE).unwrap().split('#').next().unwrap();
         assert!(ureq::get(&format!("{server}/public/shares/{id}")).call().is_err(), "the link is gone");
+        state.share.watching = true;
         state.open_share();
         settle(&mut state);
         assert!(state.share.links.is_empty());
