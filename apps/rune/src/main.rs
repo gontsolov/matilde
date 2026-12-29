@@ -4199,6 +4199,8 @@ mod surface_tests {
         runtime.update(|s, _tx| {
             s.notes[0].goal = TextEdit::new("");
             s.assist.config.model.clear();
+            // The note as opened: nothing written on the page since.
+            s.observe_edits_at(0.0);
         });
         settle(&mut runtime);
         let key = format!("goal-{}", runtime.state.notes[0].id);
