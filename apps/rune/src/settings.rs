@@ -50,18 +50,13 @@ impl SettingsDraft {
 }
 
 impl State {
-    /// The folder shown in Settings: the open workspace, or the chosen folder before it opens.
+    /// The folder shown in Settings: the open workspace, or the folder Start writing will use.
     pub fn notes_folder_label(&self) -> String {
         if let Some(workspace) = self.workspace.as_ref() {
             return display_path(workspace.root());
         }
-        if let Some(prefs_path) = self.prefs_path.as_ref() {
-            if let Some(root) =
-                crate::prefs::startup_workspace(None, self.prefs.workspace.as_deref(), home_dir().as_deref(), &self.store_base())
-            {
-                return display_path(&root);
-            }
-            let _ = prefs_path;
+        if let Some(root) = self.default_root.as_ref() {
+            return display_path(root);
         }
         match self.prefs.workspace.as_deref() {
             Some(path) if !path.trim().is_empty() => display_path(std::path::Path::new(path)),
@@ -95,19 +90,6 @@ impl State {
         self.assist.settings.status = None;
         self.assist.settings.api_key = TextEdit::new("");
         self.settings = SettingsDraft::from_prefs(&self.prefs);
-    }
-}
-
-fn home_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-}
-
-impl State {
-    /// Temporary bridge until the folder picker lives in welcome.rs.
-    pub fn begin_choose_notes_folder(&mut self, _tx: &mut Tx) {
-        self.set_notice("Choose a folder is not available yet.");
     }
 }
 

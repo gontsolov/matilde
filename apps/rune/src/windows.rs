@@ -126,6 +126,17 @@ pub fn take(key: &str) -> Vec<Change> {
     })
 }
 
+/// Handles for every other open window, so one window can move all of them at once.
+pub fn other_handles(from: &str) -> Vec<AppHandle<State>> {
+    WINDOWS.with_borrow(|windows| {
+        windows
+            .iter()
+            .filter(|window| window.key != from)
+            .filter_map(|window| window.handle.clone())
+            .collect()
+    })
+}
+
 fn handle(key: &str) -> Option<AppHandle<State>> {
     WINDOWS.with_borrow(|windows| {
         windows.iter().find(|window| window.key == key).and_then(|window| window.handle.clone())
@@ -255,6 +266,7 @@ impl State {
         state.prefs = self.prefs.clone();
         state.spellcheck = self.spellcheck;
         state.prefs_path = self.prefs_path.clone();
+        state.default_root = self.default_root.clone();
         state.assist.authorized_key = self.assist.authorized_key.clone();
         state.sidebar_open = self.sidebar_open;
         state.collapsed_folders = self.collapsed_folders.clone();

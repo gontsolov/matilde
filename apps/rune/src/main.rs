@@ -27,6 +27,7 @@ mod sync;
 mod theme;
 mod trash;
 mod ui;
+mod welcome;
 mod windows;
 mod workspace;
 
@@ -190,6 +191,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.theme_override.unwrap_or_else(|| cx.system_dark());
     let p = Paper::of(dark);
     let content = match s.screen {
+        Screen::Welcome => welcome::welcome_view(s, p),
         Screen::Home => home_view(s, p),
         Screen::Editor if !s.notes.is_empty() => editor_view(s, cx, p),
         Screen::Editor => home_view(s, p),
@@ -2561,7 +2563,12 @@ fn open_window(s: &mut State, index: Option<usize>) {
         ..AppSpec::new("Matilde", (1240.0, 820.0), State::empty, view)
     };
     let mut app = window_app(&key, spec);
-    let Some(state) = s.for_new_window(&key, draft_id.as_deref()) else {
+    let opened = if s.workspace.is_none() {
+        Some(welcome::copy_welcome_state(s, &key))
+    } else {
+        s.for_new_window(&key, draft_id.as_deref())
+    };
+    let Some(state) = opened else {
         windows::unregister(&key);
         s.set_error_notice("Could not open a new window.");
         return;
@@ -3320,6 +3327,33 @@ mod surface_tests {
         assert_eq!(runtime.state.settings.appearance, crate::prefs::Appearance::Dark);
         click_button(&mut runtime, "settings-panel", "Cancel");
         assert!(!runtime.state.assist.settings.open);
+    }
+
+    #[test]
+    fn first_launch_shows_a_calm_welcome_and_start_writing_opens_the_welcome_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = crate::welcome::welcome_state();
+        state.prefs_path = Some(temp.path().join("rune-preferences.json"));
+        state.default_root = Some(temp.path().join("Matilde"));
+        state.theme_override = Some(false);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        assert!(runtime.presented("welcome-stage").is_some());
+        runtime
+            .find_by_role_in("welcome-body", "button", "Start writing")
+            .expect("start writing");
+        runtime
+            .find_by_role_in("welcome-body", "button", "Choose a folder…")
+            .expect("choose a folder");
+        click_button(&mut runtime, "welcome-body", "Start writing");
+        assert_eq!(runtime.state.screen, Screen::Editor);
+        assert_eq!(runtime.state.notes[0].title.text, crate::workspace::WELCOME_TITLE);
+        assert!(
+            temp.path()
+                .join("Matilde")
+                .join(format!("{}.md", crate::workspace::WELCOME_TITLE))
+                .exists()
+        );
     }
 
     #[test]
