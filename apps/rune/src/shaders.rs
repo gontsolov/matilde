@@ -113,7 +113,7 @@ impl PaperPreset {
         let (tooth, fiber, warmth, seed, formation, edge_light, edge_depth, fiber_scale) = match self {
             Self::Kinari => (0.030, 0.020, 0.55, 3.17, 0.012, 0.045, 0.035, 1.00),
             Self::Washi => (0.036, 0.032, 0.70, 7.43, 0.018, 0.050, 0.035, 0.78),
-            Self::Sumi => (0.026, 0.030, 0.50, 23.61, 0.014, 0.036, 0.060, 1.10),
+            Self::Sumi => (0.020, 0.018, 0.50, 23.61, 0.010, 0.036, 0.060, 1.05),
         };
         PaperTuning {
             tooth,

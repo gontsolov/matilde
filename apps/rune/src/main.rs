@@ -363,7 +363,7 @@ fn editor_view(s: &State, p: Paper) -> El {
         page_group = page_group.child(margin_column(s, active_note, p));
     }
 
-    let scroll_canvas = el()
+    let scroll_canvas = col()
         .key(format!("canvas-scroll-{}", active_note.id))
         .w_full()
         .h_full()
