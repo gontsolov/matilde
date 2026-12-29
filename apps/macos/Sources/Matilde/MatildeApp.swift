@@ -135,6 +135,11 @@ struct ContentView: View {
     @State private var boardAmount: CGFloat = 0
     @State private var pinchTarget: CGFloat = 0
     @State private var animatingFlightID: UUID?
+    @State private var homeFlight: HomeFlight?
+    @State private var homeLift: CGFloat = 0
+    @State private var homeFade: CGFloat = 0
+    @State private var homeArrival: CGFloat = 0
+    @State private var homeCanvas: CGSize = .zero
     var body: some View {
         let sidebarOpen = model.workspace != nil && model.sidebar
         HStack(spacing: 0) {
@@ -156,10 +161,7 @@ struct ContentView: View {
             HSplitView {
             VStack(spacing: 0) {
                 if model.workspace == nil { welcome }
-                else {
-                    if let draft = model.active { writingSpace(draft) }
-                    else { HomeView(model: model) }
-                }
+                else { canvasContent }
             }.frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             // Split panes host their content separately and would otherwise start below the
             // hidden title bar; the window chrome is laid out from the window's top edge.
@@ -217,6 +219,141 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) { folderToTrash = nil }
         } message: { Text(folderTrashMessage) }
     }
+    /// The canvas column: the real editor, or Home. During a Home ↔ editor flight both stay
+    /// mounted so the writing sheet arrives underneath while the chosen card lifts off the desk.
+    @ViewBuilder private var canvasContent: some View {
+        GeometryReader { geometry in
+            ZStack {
+                if let draft = model.active {
+                    writingSpace(draft)
+                }
+                if model.active == nil || homeFlight != nil {
+                    HomeView(model: model,
+                             flight: homeFlight,
+                             lift: homeLift,
+                             fade: homeFade,
+                             arrival: model.homeReturn,
+                             arrivalProgress: homeArrival,
+                             onOpen: { item, frame, canvas in openHomeCard(item, frame: frame, canvas: canvas) },
+                             onNew: { seed in newNoteFromHome(seed: seed) })
+                        .allowsHitTesting(model.active == nil && homeFlight == nil)
+                        .accessibilityHidden(model.active != nil)
+                }
+            }
+            .onAppear { homeCanvas = geometry.size }
+            .onChange(of: geometry.size) { _, size in homeCanvas = size }
+            .onChange(of: model.active?.id) { old, new in homeActiveChanged(from: old, to: new) }
+            .onChange(of: model.homeReturn?.id) { _, _ in homeReturned() }
+        }
+    }
+
+    /// A Home recent-note card lifts straight, enlarges and settles into the writing sheet.
+    private func openHomeCard(_ item: HomeRecentNote, frame: CGRect?, canvas: CGSize) {
+        guard model.active == nil, model.workspace != nil else { return }
+        guard !reduceMotion, canvas.width > 0, canvas.height > 0 else {
+            model.select(item.draft)
+            return
+        }
+        beginHomeDeparture(cardID: item.id, frame: frame, canvas: canvas)
+        model.select(item.draft)
+    }
+
+    /// New note, type on the desk, or the window's New document button while Home is showing.
+    private func newNoteFromHome(seed: String?) {
+        guard model.active == nil, model.workspace != nil, model.boardFlight == nil else { return }
+        let animated = !reduceMotion && homeCanvas.width > 0 && homeCanvas.height > 0
+        if animated { beginHomeDeparture(cardID: nil, frame: nil, canvas: homeCanvas) }
+        model.newDocument(seedingTitle: seed)
+        if animated, model.active == nil, let id = homeFlight?.id { finishHomeDeparture(id) }
+    }
+
+    private func beginHomeDeparture(cardID: String?, frame: CGRect?, canvas: CGSize) {
+        let departure = HomeFlight(cardID: cardID, cardFrame: frame, canvas: canvas)
+        homeFlight = departure
+        homeLift = 0
+        homeFade = 0
+        model.homeReturn = nil
+        let id = departure.id
+        DispatchQueue.main.async {
+            guard homeFlight?.id == id else { return }
+            withAnimation(HomeChoreography.liftAnimation(reduceMotion: reduceMotion), completionCriteria: .removed) {
+                homeLift = 1
+            } completion: {
+                finishHomeDeparture(id)
+            }
+            withAnimation(HomeChoreography.fadeAnimation(reduceMotion: reduceMotion)) {
+                homeFade = 1
+            }
+            // Belt and braces if the animation's completion callback is dropped.
+            DispatchQueue.main.asyncAfter(deadline: .now() + HomeChoreography.duration + 0.35) {
+                finishHomeDeparture(id)
+            }
+        }
+    }
+
+    private func finishHomeDeparture(_ id: UUID) {
+        guard homeFlight?.id == id else { return }
+        var transaction = Transaction(); transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            homeFlight = nil
+            homeLift = 0
+            homeFade = 0
+        }
+    }
+
+    private func homeActiveChanged(from old: String?, to new: String?) {
+        if new == nil {
+            // Returning Home: `model.homeReturn` drives the arrival motion.
+            var transaction = Transaction(); transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                homeFlight = nil
+                homeLift = 0
+                homeFade = 0
+            }
+            return
+        }
+        // Leaving Home for a note without a card click: ⌘N, the sidebar, or the palette.
+        var transaction = Transaction(); transaction.disablesAnimations = true
+        withTransaction(transaction) { homeArrival = 0 }
+        model.homeReturn = nil
+        if homeFlight == nil, old == nil, !reduceMotion, homeCanvas.width > 0, homeCanvas.height > 0 {
+            beginHomeDeparture(cardID: nil, frame: nil, canvas: homeCanvas)
+        }
+    }
+
+    private func homeReturned() {
+        guard let event = model.homeReturn else { return }
+        guard !reduceMotion, event.image != nil else {
+            model.homeReturn = nil
+            return
+        }
+        if homeArrival != 0 {
+            var transaction = Transaction(); transaction.disablesAnimations = true
+            withTransaction(transaction) { homeArrival = 0 }
+        }
+        let id = event.id
+        DispatchQueue.main.async {
+            guard model.homeReturn?.id == id else { return }
+            withAnimation(HomeChoreography.liftAnimation(reduceMotion: reduceMotion), completionCriteria: .removed) {
+                homeArrival = 1
+            } completion: {
+                finishHomeReturn(id)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + HomeChoreography.duration + 0.35) {
+                finishHomeReturn(id)
+            }
+        }
+    }
+
+    private func finishHomeReturn(_ id: UUID) {
+        guard model.homeReturn?.id == id else { return }
+        var transaction = Transaction(); transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            model.homeReturn = nil
+            homeArrival = 0
+        }
+    }
+
     private var folderTrashTitle: String { "Move “\(folderToTrash ?? "")” to the Trash?" }
     private var folderTrashMessage: String {
         let count = SidebarActions.noteCount(in: folderToTrash ?? "", among: model.drafts)
@@ -247,7 +384,7 @@ struct ContentView: View {
     private var windowControls: some View {
         HStack(spacing: 2) {
             if model.workspace != nil {
-                Button { model.newDocument() } label: { MatildeIcon.newDocument.image(size: MatildeIcon.toolbarSize) }
+                Button { if model.active == nil { newNoteFromHome(seed: nil) } else { model.newDocument() } } label: { MatildeIcon.newDocument.image(size: MatildeIcon.toolbarSize) }
                     .buttonStyle(FloatingIconButtonStyle())
                     .help("New document · ⌘N").accessibilityLabel("New document")
             }
@@ -772,12 +909,42 @@ struct InlineTitle: View {
         }
         .onAppear {
             if model.focusTitleID == draftID {
-                DispatchQueue.main.async { focused = .title }
+                DispatchQueue.main.async {
+                    focused = .title
+                    placeSeededCaretIfNeeded()
+                }
             }
         }
         .onChange(of: focused) { old, value in
+            if value == .title {
+                placeSeededCaretIfNeeded()
+            }
             if old == .title && value != .title {
-                model.focusTitleID = nil; model.attempt { try model.flush() }
+                model.focusTitleID = nil
+                model.seedTitleCaretID = nil
+                model.attempt { try model.flush() }
+            }
+        }
+    }
+
+    /// Type on the desk seeded the first character into the title; leave the caret after it so
+    /// the next keystroke continues the title instead of replacing it.
+    private func placeSeededCaretIfNeeded() {
+        guard model.seedTitleCaretID == draftID else { return }
+        let model = model
+        DispatchQueue.main.async {
+            guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+            let place: () -> Bool = {
+                guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else { return false }
+                editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+                return true
+            }
+            if place() {
+                model.seedTitleCaretID = nil
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                    if place() { model.seedTitleCaretID = nil }
+                }
             }
         }
     }

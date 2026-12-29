@@ -115,46 +115,77 @@ struct HomeRecentNote: Identifiable, Equatable {
 /// Quiet arrival screen shown when Matilde opens or when returning Home from a note.
 struct HomeView: View {
     @ObservedObject var model: AppModel
+    var flight: HomeFlight? = nil
+    var lift: CGFloat = 0
+    var fade: CGFloat = 0
+    var arrival: HomeReturn? = nil
+    var arrivalProgress: CGFloat = 0
+    var onOpen: ((HomeRecentNote, CGRect?, CGSize) -> Void)? = nil
+    var onNew: ((String?) -> Void)? = nil
     @State private var now = Date()
     @State private var promptSeed = Int.random(in: 0..<1000)
     @State private var hoveredID: String?
+    @State private var cardFrames: [String: CGRect] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var recent: [HomeRecentNote] {
         HomeRecentNote.select(from: model.drafts, limit: 3)
+    }
+
+    private var departing: Bool { flight != nil }
+
+    private var typingEnabled: Bool {
+        model.active == nil && model.sheet == nil && model.error == nil && model.search.isEmpty
+            && flight == nil && !CommandPaletteController.shared.isOpen
     }
 
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 660
             let fanHeight = min(250, max(175, geometry.size.height * 0.34))
-            VStack(spacing: 0) {
-                Spacer(minLength: 48)
-                Spacer(minLength: 0)
-                header
-                    .frame(maxWidth: 860, alignment: .leading)
-                    .padding(.horizontal, 48)
-                if recent.isEmpty {
-                    Text("Your desk is clear. Start a note whenever you’re ready.")
-                        .font(Font(Paper.body(17, italic: true)))
-                        .foregroundStyle(Color(Paper.muted))
-                        .frame(maxWidth: 860, alignment: .leading)
-                        .padding(.horizontal, 48)
-                        .padding(.top, 28)
+            ZStack {
+                VStack(spacing: 0) {
                     Spacer(minLength: 48)
                     Spacer(minLength: 0)
-                } else if wide {
-                    Spacer(minLength: 36)
-                    recentFan(availableWidth: geometry.size.width, visibleHeight: fanHeight)
-                } else {
-                    Spacer(minLength: 28)
-                    recentStack
-                        .padding(.horizontal, 28)
-                        .padding(.bottom, 24)
+                    header
+                        .frame(maxWidth: 860, alignment: .leading)
+                        .padding(.horizontal, 48)
+                    if recent.isEmpty {
+                        Text("Your desk is clear. Start a note whenever you’re ready.")
+                            .font(Font(Paper.body(17, italic: true)))
+                            .foregroundStyle(Color(Paper.muted))
+                            .frame(maxWidth: 860, alignment: .leading)
+                            .padding(.horizontal, 48)
+                            .padding(.top, 28)
+                            .offset(y: departing ? HomeChoreography.headerOffset(lift: lift) : 0)
+                            .opacity(departing ? HomeChoreography.headerOpacity(fade: fade) : 1)
+                        Spacer(minLength: 48)
+                        Spacer(minLength: 0)
+                    } else if wide {
+                        Spacer(minLength: 36)
+                        recentFan(availableWidth: geometry.size.width, visibleHeight: fanHeight, canvas: geometry.size)
+                    } else {
+                        Spacer(minLength: 28)
+                        recentStack(canvas: geometry.size)
+                            .padding(.horizontal, 28)
+                            .padding(.bottom, 24)
+                    }
+                }
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .offset(y: arrival != nil ? HomeChoreography.arrivalOffset(progress: arrivalProgress) : 0)
+                if let arrival, let image = arrival.image {
+                    HomeReturnPage(image: image, progress: arrivalProgress, size: geometry.size)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .clipped()
+            .background(Color(Paper.background).opacity(departing ? 1 - Double(min(max(fade, 0), 1)) : 1))
+            .coordinateSpace(name: HomeChoreography.space)
+            .background(HomeTypingMonitor(enabled: typingEnabled) { seed in
+                if let onNew { onNew(seed) } else { model.newDocument(seedingTitle: seed) }
+            })
         }
+        .onPreferenceChange(HomeCardFrameKey.self) { cardFrames = $0 }
         .onAppear {
             now = Date()
             promptSeed = Int.random(in: 0..<1000)
@@ -178,16 +209,18 @@ struct HomeView: View {
             }
             HStack(spacing: 10) {
                 HomePrimaryButton(title: "New note", icon: .newDocument, shortcut: "⌘N") {
-                    model.newDocument()
+                    if let onNew { onNew(nil) } else { model.newDocument() }
                 }
                 HomeSecondaryButton(title: "Search", icon: .search, shortcut: "⌘K") {
                     CommandPaletteController.shared.toggle()
                 }
             }
         }
+        .offset(y: departing ? HomeChoreography.headerOffset(lift: lift) : 0)
+        .opacity(departing ? HomeChoreography.headerOpacity(fade: fade) : 1)
     }
 
-    private func recentFan(availableWidth: CGFloat, visibleHeight: CGFloat) -> some View {
+    private func recentFan(availableWidth: CGFloat, visibleHeight: CGFloat, canvas: CGSize) -> some View {
         let count = recent.count
         let overlap: CGFloat = count == 3 ? 26 : (count == 2 ? 16 : 0)
         let usable = min(availableWidth - 72, 920)
@@ -199,20 +232,25 @@ struct HomeView: View {
             ForEach(Array(recent.enumerated()), id: \.element.id) { index, item in
                 let pose = fanPose(index: index, count: count)
                 let isHovered = hoveredID == item.id
+                let phase = cardPhase(for: item)
                 HomeSheetCard(
                     item: item,
                     excerpt: excerpt(for: item.draft),
                     horizontalPadding: pose.extraHorizontalPadding,
                     hovered: isHovered,
-                    rotation: pose.angle,
-                    baseOffsetY: pose.offsetY,
+                    elevated: phase == .departing ? lift : 0,
                     height: visibleHeight + bleed
                 ) {
-                    model.select(item.draft)
+                    open(item, canvas: canvas)
                 }
                 .frame(width: cardWidth)
-                .zIndex(isHovered ? 10 : pose.zIndex)
+                .background(HomeCardFrameReporter(id: item.id))
+                .homeCardMotion(transform(for: item, pose: pose, hovered: isHovered, phase: phase, canvas: canvas),
+                                departing: phase == .departing)
+                .zIndex(phase == .departing ? 100 : (isHovered ? 10 : pose.zIndex))
+                .animation(reduceMotion || departing ? nil : .spring(response: 0.28, dampingFraction: 0.82), value: isHovered)
                 .onHover { inside in
+                    guard flight == nil else { return }
                     if inside {
                         hoveredID = item.id
                     } else if hoveredID == item.id {
@@ -249,22 +287,29 @@ struct HomeView: View {
         }
     }
 
-    private var recentStack: some View {
+    private func recentStack(canvas: CGSize) -> some View {
         VStack(spacing: 10) {
             ForEach(recent) { item in
                 let isHovered = hoveredID == item.id
+                let pose = FanPose(angle: 0, offsetY: 0, zIndex: 1, extraHorizontalPadding: 0)
+                let phase = cardPhase(for: item)
                 HomeSheetCard(
                     item: item,
                     excerpt: excerpt(for: item.draft),
                     horizontalPadding: 0,
                     hovered: isHovered,
-                    rotation: 0,
-                    baseOffsetY: 0,
+                    elevated: phase == .departing ? lift : 0,
                     height: 104
                 ) {
-                    model.select(item.draft)
+                    open(item, canvas: canvas)
                 }
+                .background(HomeCardFrameReporter(id: item.id))
+                .homeCardMotion(transform(for: item, pose: pose, hovered: isHovered, phase: phase, canvas: canvas),
+                                departing: phase == .departing)
+                .zIndex(phase == .departing ? 100 : 1)
+                .animation(reduceMotion || departing ? nil : .spring(response: 0.28, dampingFraction: 0.82), value: isHovered)
                 .onHover { inside in
+                    guard flight == nil else { return }
                     if inside {
                         hoveredID = item.id
                     } else if hoveredID == item.id {
@@ -275,12 +320,90 @@ struct HomeView: View {
         }
     }
 
+    private func cardPhase(for item: HomeRecentNote) -> HomeCardPhase {
+        guard flight != nil else { return .resting }
+        return flight?.cardID == item.id ? .departing : .sibling
+    }
+
+    private func transform(for item: HomeRecentNote, pose: FanPose, hovered: Bool,
+                           phase: HomeCardPhase, canvas: CGSize) -> HomeCardTransform {
+        HomeChoreography.cardTransform(angle: pose.angle, baseOffsetY: pose.offsetY, hovered: hovered,
+                                       reduceMotion: reduceMotion, phase: phase, lift: lift, fade: fade,
+                                       cardFrame: cardFrames[item.id], canvas: canvas)
+    }
+
+    private func open(_ item: HomeRecentNote, canvas: CGSize) {
+        guard flight == nil, model.active == nil else { return }
+        if let onOpen { onOpen(item, cardFrames[item.id], canvas) }
+        else { model.select(item.draft) }
+    }
+
     private func excerpt(for draft: Draft) -> String {
         let goal = draft.goal.trimmingCharacters(in: .whitespacesAndNewlines)
         if !goal.isEmpty {
             return goal.split(whereSeparator: \.isNewline).joined(separator: " ")
         }
         return model.preview(for: draft)
+    }
+}
+
+private struct HomeCardFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+private struct HomeCardFrameReporter: View {
+    let id: String
+    var body: some View {
+        GeometryReader { geometry in
+            Color.clear.preference(key: HomeCardFrameKey.self,
+                                   value: [id: geometry.frame(in: .named(HomeChoreography.space))])
+        }
+    }
+}
+
+private extension View {
+    func homeCardMotion(_ transform: HomeCardTransform, departing: Bool) -> some View {
+        modifier(HomeCardMotionModifier(transform: transform, departing: departing))
+    }
+}
+
+private struct HomeCardMotionModifier: ViewModifier {
+    let transform: HomeCardTransform
+    let departing: Bool
+
+    func body(content: Content) -> some View {
+        if departing {
+            content
+                .scaleEffect(transform.scale, anchor: .center)
+                .rotationEffect(.degrees(transform.rotation), anchor: .center)
+                .offset(x: transform.offset.width, y: transform.offset.height)
+        } else {
+            content
+                .rotationEffect(.degrees(transform.rotation), anchor: .bottom)
+                .offset(x: transform.offset.width, y: transform.offset.height)
+        }
+    }
+}
+
+/// The page that just left the editor, shrinking and dissolving while Home settles underneath.
+private struct HomeReturnPage: View {
+    let image: NSImage
+    let progress: CGFloat
+    let size: CGSize
+
+    var body: some View {
+        Image(nsImage: image)
+            .resizable()
+            .aspectRatio(contentMode: .fill)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .clipped()
+            .scaleEffect(HomeChoreography.arrivalPageScale(progress: progress))
+            .opacity(HomeChoreography.arrivalPageOpacity(progress: progress))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
@@ -361,19 +484,23 @@ private struct HomeSheetCard: View {
     let excerpt: String
     let horizontalPadding: CGFloat
     let hovered: Bool
-    let rotation: Double
-    let baseOffsetY: CGFloat
+    let elevated: CGFloat
     let height: CGFloat
     let open: () -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         var datedDraft = item.draft
         datedDraft.editedAt = item.latestEdit
         let dark = colorScheme == .dark
         let radius: CGFloat = 14
-        let lift: CGFloat = hovered && !reduceMotion ? -12 : 0
+        let elevation = min(max(elevated, 0), 1)
+        let borderBase: CGFloat = hovered ? (dark ? 0.20 : 0.14) : (dark ? 0.11 : 0.08)
+        let borderPeak: CGFloat = dark ? 0.28 : 0.18
+        let shadowBase: CGFloat = hovered ? (dark ? 0.40 : 0.14) : (dark ? 0.24 : 0.075)
+        let shadowPeak: CGFloat = dark ? 0.52 : 0.20
+        let shadowRadiusBase: CGFloat = hovered ? 18 : 10
+        let shadowYBase: CGFloat = hovered ? 8 : 3
 
         return Button(action: open) {
             VStack(alignment: .leading, spacing: 8) {
@@ -422,20 +549,17 @@ private struct HomeSheetCard: View {
             .overlay(PaperEdgeHighlight(cornerRadius: radius))
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color(Paper.ink).opacity(hovered ? (dark ? 0.20 : 0.14) : (dark ? 0.11 : 0.08)), lineWidth: 1)
+                    .strokeBorder(Color(Paper.ink).opacity(borderBase + (borderPeak - borderBase) * elevation), lineWidth: 1)
             )
             .shadow(
-                color: Color(Paper.shadow).opacity(hovered ? (dark ? 0.40 : 0.14) : (dark ? 0.24 : 0.075)),
-                radius: hovered ? 18 : 10,
-                y: hovered ? 8 : 3
+                color: Color(Paper.shadow).opacity(shadowBase + (shadowPeak - shadowBase) * elevation),
+                radius: shadowRadiusBase + (34 - shadowRadiusBase) * elevation,
+                y: shadowYBase + (20 - shadowYBase) * elevation
             )
             .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         }
         .buttonStyle(.plain)
         .background(ConversationPointer())
-        .rotationEffect(.degrees(hovered && !reduceMotion ? rotation * 0.45 : rotation), anchor: .bottom)
-        .offset(y: baseOffsetY + lift)
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82), value: hovered)
         .help(item.draft.path + "\n" + DraftDateFormat.details(datedDraft))
     }
 }
