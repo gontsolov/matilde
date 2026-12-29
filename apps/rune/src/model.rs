@@ -797,7 +797,7 @@ impl State {
         self.assist_menu_open = false;
         self.more_menu_open = false;
         self.toolbar_dimmed = false;
-        self.collapsed_folders.remove(folder);
+        self.reveal_folder(folder);
         self.assist_bind_active();
         self.stash_bind_active();
         self.announce_new_note();
@@ -810,6 +810,37 @@ impl State {
         if !self.collapsed_folders.remove(&key) {
             self.collapsed_folders.insert(key);
         }
+    }
+
+    /// Expand `folder` and every folder it sits in, so its rows are in the sidebar.
+    pub fn reveal_folder(&mut self, folder: &str) {
+        let prefix = |collapsed: &str| {
+            collapsed == folder || folder.strip_prefix(collapsed).is_some_and(|rest| rest.starts_with('/'))
+        };
+        self.collapsed_folders.retain(|collapsed| !prefix(collapsed));
+    }
+
+    /// The folders with a row in the sidebar, in order: the top level first, then every folder
+    /// directly followed by its subfolders. Folders inside a collapsed one are left out.
+    pub fn sidebar_folders(&self) -> Vec<String> {
+        let mut folders: Vec<String> = self
+            .folders
+            .iter()
+            .filter(|folder| {
+                !folder
+                    .match_indices('/')
+                    .any(|(at, _)| self.is_folder_collapsed(&folder[..at]))
+            })
+            .cloned()
+            .collect();
+        // By name part, so "Essays 2" never lands between "Essays" and "Essays/Drafts".
+        folders.sort_by_cached_key(|folder| {
+            folder
+                .split('/')
+                .map(|part| (part.to_lowercase(), part.to_string()))
+                .collect::<Vec<_>>()
+        });
+        folders
     }
 
     pub fn is_folder_collapsed(&self, folder: &str) -> bool {
@@ -919,7 +950,7 @@ impl State {
         for draft_id in moves.keys() {
             self.post_change(Change::Note(draft_id.clone()));
         }
-        self.collapsed_folders.remove(folder);
+        self.reveal_folder(folder);
         self.sidebar_context_menu = None;
         true
     }
@@ -1049,7 +1080,7 @@ impl State {
         self.more_menu_open = false;
         self.sidebar_context_menu = None;
         self.toolbar_dimmed = false;
-        self.collapsed_folders.remove(&folder);
+        self.reveal_folder(&folder);
         self.assist_bind_active();
         self.stash_bind_active();
         self.announce_new_note();

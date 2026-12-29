@@ -1,7 +1,10 @@
 //! Local Markdown images in the writing: standalone `![alt](reference)` lines render inline via
-//! an atomic [`Mark::Pill`](rune::Mark::Pill) whose label is replaced by the decoded picture; the
-//! raw Markdown shows again while the caret is on that line. Missing or unreadable files show a
-//! quiet placeholder chip. Images decode off the UI thread and are cached by reference.
+//! an atomic [`Mark::Pill`](rune::Mark::Pill) whose label is replaced by the decoded picture.
+//! Missing or unreadable files show a quiet placeholder chip. Images decode off the UI thread and
+//! are cached by reference.
+//!
+//! A picture is one object: clicking it, or moving the caret onto its line, selects it whole, and
+//! its Markdown never shows. Only while someone types a reference by hand is that line plain text.
 //!
 //! Pasting or dropping an image re-encodes it to an immutable PNG in `.assets` beside the note
 //! (32 MB and 40 megapixels at most) under a fresh uppercase UUID name, and inserts a relative
@@ -16,8 +19,8 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use rune::{
-    ClipboardContent, ImageLimits, InlineImage, Mark, MarkRange, PillStyle, Pixels, TextEdit, Tx,
-    WakeKey,
+    ClipboardContent, Color, Cx, El, ImageLimits, InlineImage, Key, KeyEvent, Mark, MarkRange,
+    PillStyle, Pixels, TextEdit, TextHighlight, Tx, WakeKey, el,
 };
 
 use crate::exchange::{IMPORT_IMAGE_LIMIT, NoteExport};
@@ -111,6 +114,8 @@ pub struct ImageState {
     next_job: u64,
     main_scan: Option<Scan>,
     comparison_scan: Option<Scan>,
+    /// The reference being typed by hand, which stays plain text until the caret leaves its line.
+    typing: Option<(Pane, String)>,
 }
 
 impl Default for ImageState {
@@ -129,6 +134,7 @@ impl Default for ImageState {
             next_job: 0,
             main_scan: None,
             comparison_scan: None,
+            typing: None,
         }
     }
 }
@@ -238,14 +244,212 @@ fn folder_for(s: &State, pane: Pane) -> String {
     }
 }
 
-/// Whether the caret or selection sits on the image's line, revealing the raw Markdown.
-fn revealed(edit: &TextEdit, line: &Range<usize>) -> bool {
-    if !edit.focused {
+/// The selection in order, start before end.
+fn ordered_selection(edit: &TextEdit) -> Range<usize> {
+    let (a, b) = edit.range();
+    a.min(b)..a.max(b)
+}
+
+/// The caret, when nothing is selected.
+fn caret(edit: &TextEdit) -> Option<usize> {
+    let range = ordered_selection(edit);
+    range.is_empty().then_some(range.start)
+}
+
+/// Whether the image's line shows as plain text because its reference is being typed.
+fn typing(s: &State, pane: Pane, image: &BodyImage) -> bool {
+    s.images.typing.as_ref().is_some_and(|(at, key)| *at == pane && *key == image.key)
+}
+
+/// The body's scan, only while it describes the text as it is now.
+fn current_scan(s: &State, pane: Pane) -> Option<(&Scan, &TextEdit)> {
+    let edit = pane.edit(s)?;
+    let scan = scan_for(s, pane)?;
+    (scan.rev == edit.content_revision() && scan.len == edit.text.len()).then_some((scan, edit))
+}
+
+/// The image that is selected on its own, if any.
+fn selected_image(s: &State, pane: Pane) -> Option<&BodyImage> {
+    let (scan, edit) = current_scan(s, pane)?;
+    let selection = ordered_selection(edit);
+    scan.images.iter().find(|image| image.full == selection && !typing(s, pane, image))
+}
+
+/// Whether exactly one picture is selected in `pane`, and no words.
+pub fn image_selected(s: &State, pane: Pane) -> bool {
+    selected_image(s, pane).is_some()
+}
+
+/// A caret on an image's line selects the image, so the next key acts on the picture and never on
+/// its hidden Markdown.
+fn select_under_caret(s: &mut State, pane: Pane) {
+    let Some((scan, edit)) = current_scan(s, pane) else { return };
+    if edit.is_composing() {
+        return;
+    }
+    let Some(at) = caret(edit) else { return };
+    let on_line = |image: &&BodyImage| image.line.start <= at && at <= image.line.end;
+    let hit = scan.images.iter().find(on_line);
+    let keep_typing = hit.is_some_and(|image| typing(s, pane, image));
+    let select = hit.filter(|_| edit.focused && !keep_typing).map(|image| image.full.clone());
+    if !keep_typing && s.images.typing.as_ref().is_some_and(|(at, _)| *at == pane) {
+        s.images.typing = None;
+    }
+    if let (Some(range), Some(edit)) = (select, pane.edit_mut(s)) {
+        edit.set_selection(range.start, range.end);
+    }
+}
+
+/// A click on a picture or its placeholder selects it.
+pub fn press(s: &mut State, pane: Pane, id: &str, tx: &mut Tx) -> bool {
+    let Some(index) = id.split_once(':').and_then(|(_, index)| index.parse::<usize>().ok()) else {
+        return false;
+    };
+    let Some((scan, edit)) = current_scan(s, pane) else { return false };
+    if edit.is_composing() {
         return false;
     }
-    let (a, b) = edit.range();
-    let (start, end) = if a <= b { (a, b) } else { (b, a) };
-    start <= line.end && end >= line.start
+    let Some(range) = scan.images.get(index).map(|image| image.full.clone()) else { return false };
+    let Some(key) = pane.body_key(s) else { return false };
+    if let Some(edit) = pane.edit_mut(s) {
+        edit.set_selection(range.start, range.end);
+    }
+    tx.focus(key, false);
+    true
+}
+
+/// Keys around pictures: arrows step on and off them, Return writes below, and Backspace or
+/// Delete next to one selects it first instead of running text into its line.
+pub fn handle_key(s: &mut State, pane: Pane, ev: &KeyEvent) -> bool {
+    let Some((scan, edit)) = current_scan(s, pane) else { return false };
+    if scan.images.is_empty() || edit.is_composing() {
+        return false;
+    }
+    let len = edit.text.len();
+    if let Some(line) = selected_image(s, pane).map(|image| image.line.clone()) {
+        let command = ev.mods.cmd || ev.mods.ctrl;
+        if ev.is_command('b') || ev.is_command('i') || (ev.key == Key::Tab && !command) {
+            return true;
+        }
+        if command || ev.mods.alt || (ev.mods.shift && ev.key != Key::Enter) {
+            return false;
+        }
+        let Some(edit) = pane.edit_mut(s) else { return false };
+        match ev.key {
+            Key::Left | Key::Up if line.start > 0 => edit.set_selection(line.start - 1, line.start - 1),
+            Key::Left | Key::Up => {
+                // Nothing is above a picture at the very top; open a line to write on.
+                edit.set_selection(0, 0);
+                edit.insert("\n");
+                edit.set_selection(0, 0);
+            }
+            Key::Right | Key::Down if line.end < len => edit.set_selection(line.end + 1, line.end + 1),
+            Key::Right | Key::Down => {}
+            Key::Enter => {
+                edit.set_selection(line.end, line.end);
+                edit.insert("\n");
+                edit.set_selection(line.end + 1, line.end + 1);
+            }
+            _ => return false,
+        }
+        return true;
+    }
+    let Some(at) = caret(edit) else { return false };
+    let bytes = edit.text.as_bytes();
+    // On an empty line the usual keys remove just that line, which is what is wanted.
+    let empty_line = (at == 0 || bytes[at - 1] == b'\n') && (at == len || bytes[at] == b'\n');
+    let beside = |image: &&BodyImage| match ev.key {
+        Key::Backspace => at > 0 && image.line.end == at - 1,
+        Key::Delete => image.line.start == at + 1,
+        _ => false,
+    };
+    if empty_line {
+        return false;
+    }
+    let Some(range) = scan.images.iter().find(beside).map(|image| image.full.clone()) else {
+        return false;
+    };
+    let Some(edit) = pane.edit_mut(s) else { return false };
+    edit.set_selection(range.start, range.end);
+    true
+}
+
+fn marker_key(pane: Pane, index: usize) -> String {
+    format!("image-selected-{pane:?}-{index}")
+}
+
+/// The pictures inside the selection, by their place in the scan. Placeholders mark themselves.
+fn selected_pictures(s: &State, pane: Pane) -> Vec<(usize, Range<usize>)> {
+    let Some((scan, edit)) = current_scan(s, pane) else { return Vec::new() };
+    let selection = ordered_selection(edit);
+    if !edit.focused || selection.is_empty() {
+        return Vec::new();
+    }
+    scan.images
+        .iter()
+        .enumerate()
+        .filter(|(_, image)| selection.start <= image.full.start && image.full.end <= selection.end)
+        .filter(|(_, image)| s.images.cache.contains_key(&image.key) && !typing(s, pane, image))
+        .map(|(index, image)| (index, image.full.clone()))
+        .collect()
+}
+
+/// Invisible, keyed ranges over the selected pictures, for locating their frames.
+pub fn selection_markers(s: &State, pane: Pane) -> Vec<TextHighlight> {
+    selected_pictures(s, pane)
+        .into_iter()
+        .map(|(index, range)| {
+            TextHighlight::new(range, Color::TRANSPARENT).pad(0.0).key(marker_key(pane, index))
+        })
+        .collect()
+}
+
+/// `stack` (the element keyed `{field}-stack`) with a frame drawn over each selected picture.
+pub fn with_selection_frames(
+    mut stack: El,
+    s: &State,
+    pane: Pane,
+    field: &str,
+    available_width: f32,
+    cx: &Cx<State>,
+    p: Paper,
+) -> El {
+    let Some(origin) = cx.layout(&format!("{field}-stack")) else { return stack };
+    let Some(scan) = scan_for(s, pane) else { return stack };
+    for (index, _) in selected_pictures(s, pane) {
+        let Some(rect) = cx.layout(&marker_key(pane, index)) else { continue };
+        let Some(loaded) = s.images.cache.get(&scan.images[index].key) else { continue };
+        let (width, height) = display_size(loaded, available_width);
+        let y = rect[1] - origin[1];
+        stack = stack.child(
+            el().key(format!("{field}-image-frame-{index}"))
+                .size(width + 2.0 * FRAME_GAP, height + 2.0 * FRAME_GAP)
+                .radius(6.0)
+                .fill(p.accent.alpha(0.10))
+                .border(2.0, p.accent.alpha(0.75))
+                .instant_entrances()
+                .absolute(rect[0] - origin[0] - FRAME_GAP, y - FRAME_GAP),
+        );
+    }
+    stack
+}
+
+/// The body's text selection color. A selected picture has its frame instead, so the line behind it
+/// stays clear.
+pub fn selection_color(s: &State, pane: Pane, p: Paper) -> Color {
+    if image_selected(s, pane) { Color::TRANSPARENT } else { p.accent.alpha(0.20) }
+}
+
+/// How far the selection frame stands off the picture.
+const FRAME_GAP: f32 = 3.0;
+
+/// The size a picture is drawn at in a column `available_width` wide.
+fn display_size(loaded: &LoadedImage, available_width: f32) -> (f32, f32) {
+    let available = if available_width.is_finite() { available_width.max(80.0) } else { MAX_IMAGE_WIDTH };
+    let factor = (available / loaded.width as f32)
+        .min(MAX_IMAGE_HEIGHT / loaded.height as f32)
+        .min(1.0);
+    ((loaded.width as f32 * factor).max(1.0), (loaded.height as f32 * factor).max(1.0))
 }
 
 fn scan_for<'a>(s: &'a State, pane: Pane) -> Option<&'a Scan> {
@@ -353,11 +557,11 @@ fn sync_scans(s: &mut State) -> bool {
 }
 
 /// Marks for one body: image pills for decoded images, quiet placeholder pills for missing ones.
-fn build_marks(s: &State, pane: Pane, edit: &TextEdit) -> Vec<MarkRange> {
+fn build_marks(s: &State, pane: Pane) -> Vec<MarkRange> {
     let Some(scan) = scan_for(s, pane) else { return Vec::new() };
     let mut marks = Vec::new();
     for (index, image) in scan.images.iter().enumerate() {
-        if revealed(edit, &image.line) {
+        if typing(s, pane, image) {
             continue;
         }
         if s.images.cache.contains_key(&image.key) {
@@ -377,12 +581,13 @@ pub fn apply_marks(s: &mut State) {
         if !pane.present(s) {
             continue;
         }
+        select_under_caret(s, pane);
         let marks = {
             let Some(edit) = pane.edit(s) else { continue };
             if edit.is_composing() {
                 continue;
             }
-            build_marks(s, pane, edit)
+            build_marks(s, pane)
         };
         let Some(edit) = pane.edit_mut(s) else { continue };
         if edit.marks() != marks.as_slice() {
@@ -392,13 +597,12 @@ pub fn apply_marks(s: &mut State) {
 }
 
 /// Ranges to conceal so a missing image's placeholder chip shows only its label (the alt text, or
-/// the reference when the alt is empty). Empty for decoded images and for a revealed line.
+/// the reference when the alt is empty). Empty for decoded images and for a line being typed.
 pub fn conceal_ranges(s: &State, pane: Pane) -> Vec<Range<usize>> {
-    let Some(edit) = pane.edit(s) else { return Vec::new() };
     let Some(scan) = scan_for(s, pane) else { return Vec::new() };
     let mut ranges = Vec::new();
     for image in &scan.images {
-        if revealed(edit, &image.line) || s.images.cache.contains_key(&image.key) {
+        if typing(s, pane, image) || s.images.cache.contains_key(&image.key) {
             continue;
         }
         if image.alt.start < image.alt.end {
@@ -415,19 +619,13 @@ pub fn conceal_ranges(s: &State, pane: Pane) -> Vec<Range<usize>> {
 /// The inline images to draw in `pane`: id → [`InlineImage`] sized to the column.
 pub fn inline_images(s: &State, pane: Pane, available_width: f32) -> Rc<HashMap<String, InlineImage>> {
     let mut map = HashMap::new();
-    let Some(edit) = pane.edit(s) else { return Rc::new(map) };
     let Some(scan) = scan_for(s, pane) else { return Rc::new(map) };
-    let available = if available_width.is_finite() { available_width.max(80.0) } else { MAX_IMAGE_WIDTH };
     for (index, image) in scan.images.iter().enumerate() {
-        if revealed(edit, &image.line) {
+        if typing(s, pane, image) {
             continue;
         }
         let Some(loaded) = s.images.cache.get(&image.key) else { continue };
-        let factor = (available / loaded.width as f32)
-            .min(MAX_IMAGE_HEIGHT / loaded.height as f32)
-            .min(1.0);
-        let width = (loaded.width as f32 * factor).max(1.0);
-        let height = (loaded.height as f32 * factor).max(1.0);
+        let (width, height) = display_size(loaded, available_width);
         let inline = InlineImage::new(loaded.pixels.clone(), width, height, 0.0).label(image.alt_text.clone());
         map.insert(format!("image:{index}"), inline);
     }
@@ -435,9 +633,22 @@ pub fn inline_images(s: &State, pane: Pane, available_width: f32) -> Rc<HashMap<
 }
 
 /// The quiet placeholder style for missing images, and the default for anything else.
-pub fn pill_style(p: Paper) -> impl Fn(&str) -> PillStyle + 'static {
+pub fn pill_style(s: &State, pane: Pane, p: Paper) -> impl Fn(&str) -> PillStyle + 'static {
+    let selected = pane
+        .edit(s)
+        .filter(|edit| edit.focused)
+        .and_then(|_| selected_image(s, pane))
+        .and_then(|image| scan_for(s, pane)?.images.iter().position(|other| other.line == image.line))
+        .map(|index| format!("placeholder:{index}"));
     move |id| {
-        if id.starts_with("placeholder:") {
+        if selected.as_deref() == Some(id) {
+            PillStyle::new()
+                .bg(p.accent.alpha(0.10))
+                .fg(p.ink)
+                .ring(p.accent.alpha(0.75), 1.5)
+                .icon(&icons::PHOTO)
+                .radius(6.0)
+        } else if id.starts_with("placeholder:") {
             PillStyle::new().bg(p.ink.alpha(0.05)).fg(p.muted).icon(&icons::PHOTO).radius(6.0)
         } else {
             PillStyle::new()
@@ -524,6 +735,27 @@ pub fn refresh(s: &mut State) -> bool {
     changed |= sync_scans(s);
     apply_marks(s);
     changed
+}
+
+/// Refresh after an edit. A reference that was just completed by hand stays plain text until the
+/// caret leaves it, so typing on is never taken for typing over the picture.
+pub fn edited(s: &mut State) {
+    for pane in [Pane::Main, Pane::Comparison] {
+        let Some(edit) = pane.edit(s) else { continue };
+        let Some(at) = caret(edit).filter(|_| edit.focused) else { continue };
+        let Some(old) = scan_for(s, pane) else { continue };
+        let start = edit.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let end = edit.text[at..].find('\n').map_or(edit.text.len(), |i| at + i);
+        let folder = folder_for(s, pane);
+        let typed = scan_images(&edit.text[start..end], &folder)
+            .pop()
+            .map(|image| image.key)
+            .filter(|key| !old.images.iter().any(|image| image.key == *key));
+        if let Some(key) = typed {
+            s.images.typing = Some((pane, key));
+        }
+    }
+    refresh(s);
 }
 
 fn drain(s: &mut State) -> bool {

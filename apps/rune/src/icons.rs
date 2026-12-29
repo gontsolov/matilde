@@ -265,6 +265,24 @@ tabler!(
 );
 
 tabler!(
+    CHEVRON_RIGHT,
+    "chevron-right",
+    r##"<path d="M9 6l6 6l-6 6" />"##
+);
+
+tabler!(
+    PLUS,
+    "plus",
+    r##"<path d="M12 5l0 14" /><path d="M5 12l14 0" />"##
+);
+
+tabler!(
+    FOLDER_PLUS,
+    "folder-plus",
+    r##"<path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5" /><path d="M16 19h6" /><path d="M19 16v6" />"##
+);
+
+tabler!(
     CHEVRON_DOWN,
     "chevron-down",
     r##"<path d="M6 9l6 6l6 -6" />"##
