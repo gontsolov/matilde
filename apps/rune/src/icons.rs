@@ -58,7 +58,6 @@ tabler!(
     r##"<path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12" /><path d="M4 13h3l3 3h4l3 -3h3" />"##
 );
 
-
 tabler!(
     MESSAGE_EXCLAMATION,
     "message-exclamation",
@@ -90,12 +89,28 @@ tabler!(
 );
 
 tabler!(
+    CLOUD_LOCK,
+    "cloud-lock",
+    r##"<path d="M19 18a3.5 3.5 0 0 0 0 -7h-1c.397 -1.768 -.285 -3.593 -1.788 -4.787c-1.503 -1.193 -3.6 -1.575 -5.5 -1s-3.315 2.019 -3.712 3.787c-2.199 -.088 -4.155 1.326 -4.666 3.373c-.512 2.047 .564 4.154 2.566 5.027" /><path d="M8 16a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1v3a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1l0 -3" /><path d="M10 15v-2a2 2 0 1 1 4 0v2" />"##
+);
+
+tabler!(
+    CHECK,
+    "check",
+    r##"<path d="M5 12l5 5l10 -10" />"##
+);
+
+tabler!(
     CLOSE,
     "x",
     r##"<path d="M18 6l-12 12" /><path d="M6 6l12 12" />"##
 );
 
-
+tabler!(
+    X,
+    "x",
+    r##"<path d="M18 6l-12 12" /><path d="M6 6l12 12" />"##
+);
 
 tabler!(
     MESSAGE_PLUS,
@@ -103,14 +118,40 @@ tabler!(
     r##"<path d="M8 9h8" /><path d="M8 13h6" /><path d="M12.01 18.594l-4.01 2.406v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v5.5" /><path d="M16 19h6" /><path d="M19 16v6" />"##
 );
 
+tabler!(
+    COPY,
+    "copy",
+    r##"<path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666" /><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1" />"##
+);
+
+tabler!(
+    ALERT_CIRCLE,
+    "alert-circle",
+    r##"<path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" /><path d="M12 8v4" /><path d="M12 16h.01" />"##
+);
 
 
 
+tabler!(
+    FILE_EXPORT,
+    "file-export",
+    r##"<path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M11.5 21h-4.5a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v5m-5 6h7m-3 -3l3 3l-3 3" />"##
+);
 
-
+tabler!(
+    FILE_IMPORT,
+    "file-import",
+    r##"<path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M5 13v-8a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2h-5.5m-9.5 -2h7m-3 -3l3 3l-3 3" />"##
+);
 
 tabler!(
     HOURGLASS,
     "hourglass",
     r##"<path d="M6.5 7h11" /><path d="M6.5 17h11" /><path d="M6 20v-2a6 6 0 1 1 12 0v2a1 1 0 0 1 -1 1h-10a1 1 0 0 1 -1 -1" /><path d="M6 4v2a6 6 0 1 0 12 0v-2a1 1 0 0 0 -1 -1h-10a1 1 0 0 0 -1 1" />"##
+);
+
+tabler!(
+    CLOCK,
+    "clock",
+    r##"<path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0" /><path d="M12 7v5l3 2" />"##
 );

@@ -9,13 +9,21 @@ tooling = ["rune/tooling"]
 
 [dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "2a7187b77569ae403e7d8da5bc0d74532243d10c" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "2a7187b77569ae403e7d8da5bc0d74532243d10c", features = ["native-file-dialog"] }
+aes-gcm = "0.10"
+base64 = "0.22"
+flate2 = "1"
+getrandom = "0.3"
+hkdf = "0.12"
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+ureq = "2.12"
 rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"
-sha2 = "0.10"
 uuid = { version = "1.30.0", features = ["v4", "serde"] }
-ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

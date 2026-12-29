@@ -9,23 +9,30 @@ mod branching;
 mod comments;
 mod comparison;
 mod editor_rules;
+mod exchange;
 mod folders;
 mod icons;
 mod markdown;
+mod sessions;
 mod model;
 mod shaders;
 mod stash;
+mod sync;
 mod theme;
 mod trash;
 mod workspace;
 
 use rune::text::FontFace;
 use rune::{
-    App, AppSpec, Color, Curve, Cursor, Cx, Easing, El, Icon, Key, KeyEvent, ScrollFade,
-    ScrollSpec, TextEdit, Titlebar, Transition, Tx, col, el, icon, row, text, text_input,
+    App, AppSpec, Color, Curve, Cursor, Cx, Easing, El, FileDialogOptions, Icon, Key, KeyEvent,
+    ScrollFade, ScrollSpec, TextEdit, Titlebar, Transition, Tx, col, el, icon, row, text,
+    text_input,
 };
 
 use crate::comments::MarginKey;
+use crate::exchange::ExportFormat;
+use crate::sessions::{session_chip, session_overlay, SessionModal};
+use crate::sync::ui::{sync_overlay, SyncStage};
 use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
 use crate::markdown::style_markdown;
@@ -154,8 +161,42 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.assist.history_open {
         root = root.child(assist::history_modal(s, p, dark));
     }
+    if s.sync.stage != SyncStage::Closed {
+        root = root.child(sync_overlay(&s.sync, p, dark));
+    }
+    if s.session.modal != SessionModal::None {
+        root = root.child(session_overlay(&s.session, p, dark));
+    }
+    if let Some(notice) = &s.notice {
+        root = root.child(notice_toast(notice, p, dark));
+    }
 
     root
+}
+
+fn notice_toast(message: &str, p: Paper, dark: bool) -> El {
+    let dim = if dark { Color::srgba_u8(0, 0, 0, 70) } else { Color::srgba_u8(56, 36, 18, 120) };
+    col()
+        .key("notice-toast")
+        .w_full()
+        .h_full()
+        .items_center()
+        .justify_end()
+        .pb(34.0)
+        .absolute(0.0, 0.0)
+        .transition(Transition::opacity())
+        .transition_motion(
+            Curve::tween(0.18, Easing::EASE_OUT),
+            Curve::tween(0.14, Easing::EASE_IN),
+        )
+        .child(
+            el()
+                .px(16.0)
+                .py(9.0)
+                .radius(999.0)
+                .fill(dim)
+                .child(text(message.to_string()).font(ui_font(12.5, 500.0)).color(p.button_ink)),
+        )
 }
 
 fn home_view(s: &State, p: Paper) -> El {
@@ -845,7 +886,17 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
                 .center_y()
                 .justify_between()
                 .window_drag()
-                .child(collapsed_controls)
+                .child(
+                    row()
+                        .center_y()
+                        .gap(6.0)
+                        .child(collapsed_controls)
+                        .child(if s.session.is_active() {
+                            session_chip(&s.session, p, crate::workspace::now_seconds())
+                        } else {
+                            el()
+                        }),
+                )
                 .child(
                     row()
                         .gap(6.0)
@@ -1139,6 +1190,11 @@ enum PaletteTarget {
     ToggleComparison,
     CompareWith(usize),
     ToggleTheme,
+    OpenSync,
+    StartWritingSession,
+    ExportNote(ExportFormat),
+    ImportFiles,
+    ImportFolder,
 }
 
 struct PaletteItem {
@@ -1274,6 +1330,48 @@ fn palette_groups(s: &State) -> PaletteGroups {
         None,
         &icons::SUN_MOON,
     );
+    push_action(
+        PaletteTarget::StartWritingSession,
+        crate::sessions::copy::START_TITLE.to_string(),
+        Some("Focus"),
+        &icons::HOURGLASS,
+    );
+    push_action(
+        PaletteTarget::ExportNote(ExportFormat::Pdf),
+        "Export as PDF".to_string(),
+        Some("Export"),
+        &icons::FILE_EXPORT,
+    );
+    push_action(
+        PaletteTarget::ExportNote(ExportFormat::Word),
+        "Export as Word (.docx)".to_string(),
+        Some("Export"),
+        &icons::FILE_EXPORT,
+    );
+    push_action(
+        PaletteTarget::ExportNote(ExportFormat::Markdown),
+        "Export as Markdown".to_string(),
+        Some("Export"),
+        &icons::FILE_EXPORT,
+    );
+    push_action(
+        PaletteTarget::ImportFiles,
+        "Import Files…".to_string(),
+        Some("Import"),
+        &icons::FILE_IMPORT,
+    );
+    push_action(
+        PaletteTarget::ImportFolder,
+        "Import Folder…".to_string(),
+        Some("Import"),
+        &icons::FILE_IMPORT,
+    );
+    push_action(
+        PaletteTarget::OpenSync,
+        "Sync…".to_string(),
+        Some("End-to-end encrypted"),
+        &icons::CLOUD_LOCK,
+    );
 
     PaletteGroups { notes, actions }
 }
@@ -1365,7 +1463,104 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
             s.theme_override = Some(!s.theme_override.unwrap_or(false));
             s.palette_open = false;
         }
+        PaletteTarget::OpenSync => {
+            s.palette_open = false;
+            s.sync.open();
+        }
+        PaletteTarget::StartWritingSession => {
+            s.palette_open = false;
+            if !s.session.is_active() {
+                s.session.open_setup();
+            }
+        }
+        PaletteTarget::ExportNote(format) => {
+            s.palette_open = false;
+            start_export(s, format, tx);
+        }
+        PaletteTarget::ImportFiles => {
+            s.palette_open = false;
+            start_import_files(tx);
+        }
+        PaletteTarget::ImportFolder => {
+            s.palette_open = false;
+            start_import_folder(tx);
+        }
     }
+}
+
+/// Save dialog + writer for the active note. Never logs note content.
+fn start_export(s: &mut State, format: ExportFormat, tx: &mut Tx) {
+    let Some(note) = s.notes.get(s.active) else {
+        s.set_notice("Open a note to export.");
+        return;
+    };
+    let title = crate::model::note_title_label(&note.title.text);
+    let file_name = crate::exchange::NoteExport::file_name(&title, format);
+    let options = FileDialogOptions {
+        title: format!("Export as {}", format.title()),
+        file_name: Some(file_name),
+        confirm_label: Some("Export".into()),
+        ..FileDialogOptions::default()
+    }
+    .filter(format.title(), &[format.file_extension()]);
+    tx.save_file(options, move |s: &mut State, result, tx| {
+        match result {
+            Ok(Some(path)) => match s.export_active(format) {
+                Some((bytes, _)) => match std::fs::write(&path, bytes) {
+                    Ok(()) => {
+                        let name = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("the note")
+                            .to_string();
+                        s.set_notice(format!("Exported {name}"));
+                    }
+                    Err(error) => s.set_notice(format!("Could not export: {error}")),
+                },
+                None => s.set_notice("There is no active note to export."),
+            },
+            Ok(None) => {}
+            Err(error) => s.set_notice(format!("Export is unavailable: {error}")),
+        }
+        tx.instant();
+    });
+}
+
+fn start_import_files(tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Import notes".into(),
+        confirm_label: Some("Import".into()),
+        ..FileDialogOptions::default()
+    }
+    .filter("Markdown & Text", &["md", "markdown", "mdown", "txt", "text"]);
+    tx.open_files(options, |s: &mut State, result, tx| {
+        match result {
+            Ok(Some(paths)) => {
+                s.import_paths(&paths);
+            }
+            Ok(None) => {}
+            Err(error) => s.set_notice(format!("Import is unavailable: {error}")),
+        }
+        tx.instant();
+    });
+}
+
+fn start_import_folder(tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Import a folder".into(),
+        confirm_label: Some("Import".into()),
+        ..FileDialogOptions::default()
+    };
+    tx.open_folder(options, |s: &mut State, result, tx| {
+        match result {
+            Ok(Some(path)) => {
+                s.import_paths(&[path]);
+            }
+            Ok(None) => {}
+            Err(error) => s.set_notice(format!("Import is unavailable: {error}")),
+        }
+        tx.instant();
+    });
 }
 
 fn palette_overlay(s: &State, p: Paper, dark: bool) -> El {
@@ -1784,6 +1979,122 @@ fn main() {
             }),
             ("settings", |s| {
                 *s = settings_scene();
+            }),
+            ("sync-email", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.stage = SyncStage::Email;
+                s.sync.email = TextEdit::new("anna@example.com");
+            }),
+            ("sync-code", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.stage = SyncStage::Code;
+                s.sync.email = TextEdit::new("anna@example.com");
+                s.sync.code = "12345".into();
+            }),
+            ("sync-key", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.stage = SyncStage::KeyShow;
+                s.sync.key_words = "hawk jelly alone omit illness fee theme recall trouble govern aisle enhance"
+                    .split(' ')
+                    .map(str::to_string)
+                    .collect();
+                s.sync.saved_confirmed = true;
+            }),
+            ("sync-key-enter", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.stage = SyncStage::KeyEnter;
+                s.sync.phrase = TextEdit::new("hawk jelly alone omit ill");
+                s.sync.update_phrase_suggestions();
+            }),
+            ("sync-status", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.stage = SyncStage::Status;
+                s.sync.signed_in = true;
+                s.sync.last_report = Some(crate::sync::engine::SyncReport {
+                    pushed: 3,
+                    applied: 5,
+                    conflicts: 1,
+                    ..Default::default()
+                });
+            }),
+            ("sync-status-dark", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(true);
+                s.sync.stage = SyncStage::Status;
+                s.sync.signed_in = true;
+                s.sync.last_report = Some(crate::sync::engine::SyncReport {
+                    pushed: 0,
+                    applied: 0,
+                    ..Default::default()
+                });
+            }),
+            ("session-setup", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.session.open_setup();
+                s.session.goal = crate::sessions::SessionGoal::Minutes(25);
+            }),
+            ("session-summary", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                let now = crate::workspace::now_seconds();
+                s.session.last_record = Some(crate::sessions::WritingSessionRecord {
+                    id: "s1".into(),
+                    draft_id: "d1".into(),
+                    note_title: "Why I Love Berlin in November".into(),
+                    started_at: now - 1500.0,
+                    ended_at: now,
+                    seconds: 1500,
+                    words_added: 412,
+                    goal: crate::sessions::SessionGoal::Minutes(25),
+                    goal_reached: true,
+                });
+                s.session.modal = SessionModal::Summary;
+            }),
+            ("session-week", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                let now = crate::workspace::now_seconds();
+                let monday = crate::sessions::WritingWeek::interval_containing(now, chrono::Weekday::Mon).0;
+                let sessions = vec![
+                    crate::sessions::WritingSessionRecord {
+                        id: "a".into(), draft_id: "d".into(), note_title: "Letter".into(),
+                        started_at: monday + 9.0 * 3600.0, ended_at: monday + 9.0 * 3600.0 + 1500.0,
+                        seconds: 1500, words_added: 412, goal: crate::sessions::SessionGoal::Minutes(25),
+                        goal_reached: true,
+                    },
+                    crate::sessions::WritingSessionRecord {
+                        id: "b".into(), draft_id: "d".into(), note_title: "Letter".into(),
+                        started_at: monday + 2.0 * 86_400.0 + 10.0 * 3600.0, ended_at: monday + 2.0 * 86_400.0 + 10.0 * 3600.0 + 900.0,
+                        seconds: 900, words_added: 210, goal: crate::sessions::SessionGoal::None,
+                        goal_reached: false,
+                    },
+                ];
+                s.session.week = Some(crate::sessions::WritingWeek::containing(now, &sessions, chrono::Weekday::Mon));
+                s.session.modal = SessionModal::Week;
+            }),
+            ("session-active", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                let now = crate::workspace::now_seconds();
+                s.session.goal = crate::sessions::SessionGoal::Minutes(25);
+                s.session.start(now - 300.0, "draft", "Why I Love Berlin in November", 520);
+                s.session.tick(now, "draft", "Why I Love Berlin in November", 590);
             }),
         ],
         poll: Some(poll_state),
