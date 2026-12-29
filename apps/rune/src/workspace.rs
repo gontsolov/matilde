@@ -1070,11 +1070,10 @@ impl Workspace {
         Ok(current)
     }
 
-    #[allow(dead_code)]
-    pub fn position(&self, draft: &Draft, cursor: i64, scroll: f64) -> Result<()> {
+    pub fn position(&self, draft_id: &str, cursor: i64, scroll: f64) -> Result<()> {
         self.db.execute(
             "UPDATE drafts SET cursor = ?1, scroll = ?2 WHERE id = ?3",
-            params![cursor, scroll, draft.id],
+            params![cursor, scroll, draft_id],
         )?;
         Ok(())
     }
@@ -1452,7 +1451,7 @@ mod tests {
             Some("value")
         );
 
-        workspace.position(&draft, 12, 34.5).unwrap();
+        workspace.position(&draft.id, 12, 34.5).unwrap();
         drop(workspace);
 
         let reopened = Workspace::open(root_dir.path(), store_dir.path()).unwrap();

@@ -117,6 +117,10 @@ impl Ribbons {
         }
     }
 
+    pub fn arriving(&self) -> bool {
+        self.arriving.is_some()
+    }
+
     /// A note with a ribbon opens at it. The text may have changed while it was closed.
     pub fn opening(&mut self, note: &Note) {
         let draft = name(note);

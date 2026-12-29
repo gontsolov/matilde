@@ -710,6 +710,7 @@ fn repaired_wav(mut wav: Vec<u8>) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 mod player {
     use std::ffi::c_void;
     use std::ptr;

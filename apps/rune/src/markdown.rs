@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use rune::{Color, Span};
 
+use crate::divider::Divider;
 use crate::theme::Paper;
 
 /// Heading sizes (pt) matching the Mac app's Newsreader scale below the 31 pt document title.
@@ -19,6 +20,7 @@ pub struct StyledMarkdown {
     pub replacements: Vec<(Range<usize>, String)>,
     pub checkboxes: Vec<Checkbox>,
     pub headings: Vec<Heading>,
+    pub dividers: Vec<Divider>,
     /// Placeholders still to be written.
     pub gaps: Vec<crate::gaps::Gap>,
     lines: Vec<(Range<usize>, Option<Block>)>,
@@ -170,12 +172,8 @@ pub fn style_markdown_with(
             blocks.push((line_start..line_end, Some(Block::Divider)));
             if !line_has_caret {
                 out.replacements
-                    .push((line_start..line_end, "────────────────────────".to_string()));
-                out.spans.push(
-                    Span::new(line_start, line_end)
-                        .size(13.0 * scale)
-                        .color(paper.muted.alpha(0.45)),
-                );
+                    .push((line_start..line_end, "\u{2003}".to_string()));
+                out.dividers.push(Divider { line, range: line_start..line_end, soft: false });
             } else {
                 out.spans
                     .push(Span::new(line_start, line_end).color(paper.muted));
@@ -426,6 +424,11 @@ impl StyledMarkdown {
         for task in &mut self.checkboxes {
             task.soft = ranges.iter().any(|(range, _)| {
                 range.start <= task.marker.start && task.marker.end <= range.end
+            });
+        }
+        for divider in &mut self.dividers {
+            divider.soft = ranges.iter().any(|(range, _)| {
+                range.start <= divider.range.start && divider.range.end <= range.end
             });
         }
     }

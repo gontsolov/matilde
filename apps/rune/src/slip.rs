@@ -41,9 +41,10 @@ const TUCK_MS: f64 = 0.17;
 
 pub const PLACEHOLDER: &str = "Jot it down…";
 pub const HINT: &str = "⌘↩ to keep it";
-/// The default global shortcut, chosen away from Spotlight (⌘Space) and input switching (⌃Space).
-pub const SHORTCUT_ACCEL: &str = "ctrl+alt+space";
-pub const SHORTCUT_LABEL: &str = if cfg!(target_os = "macos") { "⌃⌥Space" } else { "Ctrl+Alt+Space" };
+/// The global shortcut. Every Space chord may already belong to macOS (Spotlight, Finder search,
+/// input sources), which takes the key without telling us it is in use, so this one is a letter.
+pub const SHORTCUT_ACCEL: &str = "ctrl+alt+n";
+pub const SHORTCUT_LABEL: &str = if cfg!(target_os = "macos") { "⌃⌥N" } else { "Ctrl+Alt+N" };
 
 const SLIP_WAKE: rune::WakeKey = rune::WakeKey::new(1);
 const SLIP_CLOSE_WAKE: rune::WakeKey = rune::WakeKey::new(2);

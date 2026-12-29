@@ -9,6 +9,7 @@ mod branching;
 mod checklist;
 mod comments;
 mod comparison;
+mod divider;
 mod editor_rules;
 mod exchange;
 mod feedback;
@@ -27,6 +28,7 @@ mod markdown;
 mod menubar;
 mod palette_match;
 mod pane;
+mod place;
 mod sessions;
 mod keychain;
 mod model;
@@ -1515,6 +1517,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             comments::passage_highlights(s, active_idx, keep.as_ref(), p)
                 .into_iter()
                 .chain(checklist::marker_highlights(&body_key, &styled.checkboxes))
+                .chain(divider::marker_highlights(&body_key, &styled.dividers))
                 .chain(outline::marker_highlights(&body_key, &styled.headings))
                 .chain(gaps::highlights(&body_key, &styled.gaps, p))
                 .chain(versions::marks(s, active_idx))
@@ -1574,6 +1577,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         });
     let body_input =
         gaps::with_pencil(body_input, &body_key, &styled.gaps, s.prefs.body_leading(), cx, p);
+    let body_input = divider::with_rules(body_input, &body_key, &styled.dividers, cx, p);
     let body_input = checklist::with_boxes(
         body_input,
         &body_key,
@@ -1637,10 +1641,11 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .map_or(s.prefs.title_leading(), |rect| rect[3]);
     let has_drafts = s.family_indices(&active_note.family_key()).len() > 1;
     let title_end = 54.0 + if has_drafts { 42.0 } else { 0.0 } + title_height;
-    let canvas_key = format!("canvas-scroll-{}", active_note.id);
+    let canvas_key = place::page_key(active_note.id);
     let heading_tops = outline::tops(&body_key, &styled.headings, "page-group", cx);
     let scroll_tops = heading_tops.clone();
     let scroll_note = active_note.id.to_string();
+    let place_note = active_note.id;
     let scroll_canvas = col()
         .key(canvas_key.clone())
         .w_full()
@@ -1651,6 +1656,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             let progress = ((at.offset[1] - title_end + 28.0) / 28.0).clamp(0.0, 1.0);
             s.title_progress.set(progress);
             let section_changed = outline::scrolled(s, &scroll_note, &scroll_tops, &at);
+            s.place.scrolled(place_note, &at);
             if s.title_scrolled == (progress > 0.0) && !section_changed {
                 tx.live_only();
             } else {
@@ -1884,7 +1890,7 @@ fn title_veil(s: &State, p: Paper) -> El {
 /// The note's title, centred in the top bar once the page's own title has scrolled away.
 /// Pressing it returns to the top of the note.
 fn scrolled_title(s: &State, note: &Note, p: Paper) -> El {
-    let canvas = format!("canvas-scroll-{}", note.id);
+    let canvas = place::page_key(note.id);
     let title = note_title_label(&note.title.text);
     row()
         .key("scrolled-title-row")
@@ -2225,6 +2231,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .key(body_key.clone())
         .text_highlights(
             checklist::marker_highlights(&body_key, &styled.checkboxes)
+                .chain(divider::marker_highlights(&body_key, &styled.dividers))
                 .chain(images::selection_markers(s, Pane::Comparison))
                 .chain(find::highlights(s, Pane::Comparison, p)),
         )
@@ -2280,6 +2287,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
                 false
             }
         });
+    let body_input = divider::with_rules(body_input, &body_key, &styled.dividers, cx, p);
     let body_input = checklist::with_boxes(
         body_input,
         &body_key,
@@ -3463,6 +3471,18 @@ fn paragraphs_scene(dark: bool) -> State {
     state
 }
 
+/// A note in two parts, with a divider between them.
+fn divider_scene(dark: bool) -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.theme_override = Some(dark);
+    state.notes[0].title = rune::TextEdit::new("Morning pages");
+    state.notes[0].body = model::body_edit(
+        "The kettle was on before the light was. I like the kitchen best when nobody has asked it for anything yet.\n---\nLater, the street woke up all at once: a van, two dogs, somebody laughing on the stairs.",
+    );
+    state
+}
+
 /// A longer note in parts, for the outline at the left of the page.
 fn placeholders_scene(dark: bool) -> State {
     let mut state = paragraphs_scene(dark);
@@ -3611,6 +3631,8 @@ fn main() {
             }),
             ("placeholders", |s| *s = placeholders_scene(false)),
             ("placeholders-dark", |s| *s = placeholders_scene(true)),
+            ("divider", |s| *s = divider_scene(false)),
+            ("divider-dark", |s| *s = divider_scene(true)),
             ("ribbon", |s| *s = ribbon_scene(false)),
             ("ribbon-dark", |s| *s = ribbon_scene(true)),
             ("ribbon-home", |s| {

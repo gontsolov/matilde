@@ -285,6 +285,7 @@ pub struct State {
     pub title_progress: rune::Live<f32>,
     pub outline: crate::outline::OutlineState,
     pub gaps: crate::gaps::GapState,
+    pub place: crate::place::Place,
     pub ribbons: crate::ribbon::Ribbons,
     pub proof: crate::proof::ProofState,
     pub comparison: Option<Comparison>,
@@ -508,6 +509,7 @@ impl State {
             title_progress: rune::Live::new(0.0),
             outline: Default::default(),
             gaps: Default::default(),
+            place: Default::default(),
             ribbons: Default::default(),
             proof: crate::proof::ProofState::default(),
             comparison: None,
@@ -568,6 +570,7 @@ impl State {
             title_progress: rune::Live::new(0.0),
             outline: Default::default(),
             gaps: Default::default(),
+            place: Default::default(),
             ribbons: Default::default(),
             proof: crate::proof::ProofState::default(),
             comparison: None,
@@ -742,6 +745,7 @@ impl State {
             if let Some(workspace) = &self.workspace {
                 self.ribbons.load(workspace);
             }
+            self.return_to_place();
             self.ribbons.opening(&self.notes[index]);
             self.versions_bind_active();
             crate::keep_going::ensure_for_active(self);
@@ -1123,6 +1127,7 @@ impl State {
         self.sidebar_context_menu = None;
         self.toolbar_dimmed = false;
         self.reveal_folder(&folder);
+        self.return_to_place();
         self.assist_bind_active();
         self.stash_bind_active();
         self.versions_bind_active();
@@ -1166,6 +1171,7 @@ impl State {
     pub fn flush_active(&mut self) -> bool {
         self.autosave_due = None;
         self.stash_flush();
+        self.keep_place();
         if self.active >= self.notes.len() {
             return false;
         }
@@ -1795,6 +1801,7 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         state.window_title = title;
     }
     state.sync_slash();
+    crate::place::arrive(state, tx);
     crate::ribbon::arrive(state, tx);
     state.versions_bind_active();
     if let Some(result) = state.feedback.poll() {
