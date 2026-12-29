@@ -16,6 +16,7 @@ mod folders;
 mod icons;
 mod library;
 mod markdown;
+mod menubar;
 mod sessions;
 mod model;
 mod prefs;
@@ -52,7 +53,7 @@ use crate::theme::{
 };
 use crate::trash::should_trash_on_shortcut;
 
-fn open_palette(s: &mut State) {
+pub(crate) fn open_palette(s: &mut State) {
     s.palette_open = true;
     s.palette_query = TextEdit::new("");
     s.palette_selection = 0;
@@ -2181,7 +2182,7 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
 }
 
 /// Save dialog + writer for the active note. Never logs note content.
-fn start_export(s: &mut State, format: ExportFormat, tx: &mut Tx) {
+pub(crate) fn start_export(s: &mut State, format: ExportFormat, tx: &mut Tx) {
     let Some(note) = s.notes.get(s.active) else {
         s.set_notice("Open a note to export.");
         return;
@@ -2218,7 +2219,7 @@ fn start_export(s: &mut State, format: ExportFormat, tx: &mut Tx) {
     });
 }
 
-fn start_import_files(tx: &mut Tx) {
+pub(crate) fn start_import_files(tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Import notes".into(),
         confirm_label: Some("Import".into()),
@@ -2237,7 +2238,7 @@ fn start_import_files(tx: &mut Tx) {
     });
 }
 
-fn start_import_folder(tx: &mut Tx) {
+pub(crate) fn start_import_folder(tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Import a folder".into(),
         confirm_label: Some("Import".into()),
@@ -2535,13 +2536,14 @@ fn window_app(key: &str, spec: AppSpec<State>) -> App<State> {
         .on_quit(flush_on_exit)
         .add_static_font_with(NEWSREADER_ROMAN, FontFace::new())
         .add_static_font_with(NEWSREADER_ITALIC, FontFace::new());
+    let app = menubar::install(app);
     windows::register(key, Some(app.handle()));
     app
 }
 
 /// Open another window, on Home or on a note. A note is only ever open in one window: one that
 /// is open elsewhere comes to the front, and one that is open here moves to the new window.
-fn open_window(s: &mut State, index: Option<usize>) {
+pub(crate) fn open_window(s: &mut State, index: Option<usize>) {
     let draft_id = index.and_then(|index| s.notes.get(index)).map(|note| note.draft_id.clone());
     if let Some(id) = &draft_id {
         if id.is_empty() || s.focus_note_elsewhere(id) {
