@@ -9,11 +9,13 @@ use chrono::{DateTime, Datelike, Local, TimeZone};
 use rune::{TextEdit, Tx, WakeKey};
 
 use crate::assist::AssistRuntime;
+use crate::feedback::{FeedbackResult, FeedbackState, SAVED_NOTICE, SENT_NOTICE};
 use crate::comments::{UserComment, seed_sample_comments};
 use crate::comparison::Comparison;
 use crate::assist::WritingReview;
 use crate::exchange::{self, ExportDocument, ExportFormat, ExportOptions, NoteExport, PageSize};
 use crate::sessions::{SessionController, WritingWeek, word_count};
+use crate::slash::SlashState;
 use crate::stash::StashState;
 use crate::sync::ui::SyncManager;
 use crate::workspace::{Draft, ScanResult, Workspace, WorkspaceError, now_seconds, unix_seconds};
@@ -31,6 +33,7 @@ const ASSIST_WAKE: WakeKey = WakeKey::new(5);
 const STASH_WAKE: WakeKey = WakeKey::new(6);
 const SYNC_WAKE: WakeKey = WakeKey::new(7);
 const SESSION_WAKE: WakeKey = WakeKey::new(8);
+const FEEDBACK_WAKE: WakeKey = WakeKey::new(9);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -254,6 +257,8 @@ pub struct State {
     pub next_label_refresh: f64,
     pub sync: SyncManager,
     pub session: SessionController,
+    pub slash: SlashState,
+    pub feedback: FeedbackState,
     pub notice: Option<String>,
     pub notice_until: f64,
 }
@@ -444,6 +449,8 @@ impl State {
             next_label_refresh: 0.0,
             sync: SyncManager::default(),
             session: SessionController::default(),
+            slash: SlashState::default(),
+            feedback: FeedbackState::default(),
             notice: None,
             notice_until: 0.0,
         }
@@ -479,6 +486,8 @@ impl State {
             next_label_refresh: 0.0,
             sync: SyncManager::default(),
             session: SessionController::default(),
+            slash: SlashState::default(),
+            feedback: FeedbackState::default(),
             notice: None,
             notice_until: 0.0,
         }
@@ -1152,6 +1161,20 @@ impl State {
         Some(summary)
     }
 
+    /// Open the feedback dialog from the sidebar, the command palette or a shortcut.
+    pub fn open_feedback(&mut self) {
+        self.palette_open = false;
+        self.assist_menu_open = false;
+        self.more_menu_open = false;
+        self.feedback.present();
+    }
+
+    /// Re-derive the slash menu state from the active body's text and caret.
+    pub fn sync_slash(&mut self) {
+        let body = self.notes.get(self.active).map(|note| &note.body);
+        self.slash.sync(body);
+    }
+
     pub fn set_notice(&mut self, message: impl Into<String>) {
         self.notice = Some(message.into());
         self.notice_until = now_seconds() + 5.0;
@@ -1283,6 +1306,24 @@ fn newest_first(left: &Note, right: &Note) -> std::cmp::Ordering {
 /// and refreshes relative timestamps. Returns true when visible state changed.
 pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut redraw = false;
+    state.sync_slash();
+    if let Some(result) = state.feedback.poll() {
+        redraw = true;
+        match result {
+            FeedbackResult::Sent => {
+                state.feedback.finish_sent();
+                state.set_notice(SENT_NOTICE);
+            }
+            FeedbackResult::Saved => {
+                state.feedback.finish_sent();
+                state.set_notice(SAVED_NOTICE);
+            }
+            FeedbackResult::Failed(error) => state.feedback.fail(error),
+        }
+    }
+    if state.feedback.busy {
+        tx.wake_at_key(FEEDBACK_WAKE, now + 0.12);
+    }
     if let Some(due) = state.observe_edits_at(now) {
         tx.wake_at_key(AUTOSAVE_WAKE, due);
     }

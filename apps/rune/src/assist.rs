@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use rune::{El, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{Align, Cx, El, Icon, Side, TextEdit, Tx, col, el, icon, row, text, text_input};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -24,6 +24,8 @@ use crate::comments::{
 };
 use crate::icons;
 use crate::model::{State, relative_time};
+use crate::shaders;
+use crate::ui;
 use crate::theme::{Paper, serif, ui_font};
 use crate::workspace::{Workspace, now_seconds};
 
@@ -3348,9 +3350,11 @@ pub fn history_modal(s: &State, p: Paper, dark: bool) -> El {
     })
 }
 
-/// A small floating selection action shown directly above the body when text is selected.
-pub fn selection_actions(s: &State, note_index: usize, p: Paper) -> Option<El> {
-    let note = s.notes.get(note_index)?;
+/// One compact floating pill ("Ask Matilde | Comment") anchored just above the selected text.
+/// Attach it at the root: it is positioned from the selection's window rectangle, never
+/// inserted into the writing column, so the text never shifts.
+pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
+    let note = s.notes.get(s.active)?;
     if !note.body.focused {
         return None;
     }
@@ -3358,66 +3362,69 @@ pub fn selection_actions(s: &State, note_index: usize, p: Paper) -> Option<El> {
     if focus == anchor {
         return None;
     }
+    let body_key = format!("body-{}", note.id);
+    // Reading the selection bounds tracks the selection, so the pill follows it frame by frame.
+    let bounds = cx.field_selection_bounds(&body_key)?;
     let range = anchor.min(focus)..anchor.max(focus);
     let ask_range = range.clone();
     let comment_range = range;
+
+    fn action(
+        label: &str,
+        glyph: &'static Icon,
+        p: Paper,
+        on_press: impl Fn(&mut State, &mut Tx) + 'static,
+    ) -> El {
+        row()
+            .h(28.0)
+            .px(11.0)
+            .gap(6.0)
+            .center_y()
+            .radius(ui::RADIUS_PILL)
+            .hover(p.ink.alpha(0.06))
+            .press_scale(0.97)
+            .motion(crate::theme::BUTTON_MOTION)
+            .cursor(rune::Cursor::Pointer)
+            .label(label)
+            .help(label)
+            .on_press(on_press)
+            .child(icon(glyph, 14.0).color(p.muted.alpha(0.85)))
+            .child(
+                text(label.to_string())
+                    .font(ui_font(12.0, 500.0))
+                    .color(p.ink),
+            )
+    }
+
+    let ask = action("Ask Matilde", &icons::SPARKLES, p, move |s: &mut State, tx: &mut Tx| {
+        if let Some(id) = s.begin_selection_thread(ask_range.clone()) {
+            s.focus_composer(tx, id);
+        }
+    });
+    let comment = action("Comment", &icons::MESSAGE_PLUS, p, move |s: &mut State, tx: &mut Tx| {
+        if let Some(id) = s.add_private_comment_range(comment_range.clone()) {
+            s.focus_comment_entry(tx, id);
+        }
+    });
+
     Some(
         row()
-            .w_full()
-            .justify_end()
-            .gap(6.0)
-            .child(
-                el()
-                    .px(9.0)
-                    .py(4.0)
-                    .radius(8.0)
-                    .fill(p.frost_fill)
-                    .border(1.0, p.hairline)
-                    .hover(p.ink.alpha(0.06))
-                    .cursor(rune::Cursor::Pointer)
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        if let Some(id) = s.begin_selection_thread(ask_range.clone()) {
-                            s.focus_composer(tx, id);
-                        }
-                    })
-                    .child(
-                        row()
-                            .gap(5.0)
-                            .center_y()
-                            .child(icon(&icons::SPARKLES, 14.0).color(p.accent))
-                            .child(
-                                text("Ask Matilde")
-                                    .font(ui_font(11.5, 500.0))
-                                    .color(p.ink)
-,                            ),
-                    ),
-            )
-            .child(
-                el()
-                    .px(9.0)
-                    .py(4.0)
-                    .radius(8.0)
-                    .fill(p.frost_fill)
-                    .border(1.0, p.hairline)
-                    .hover(p.ink.alpha(0.06))
-                    .cursor(rune::Cursor::Pointer)
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        if let Some(id) = s.add_private_comment_range(comment_range.clone()) {
-                            s.focus_comment_entry(tx, id);
-                        }
-                    })
-                    .child(
-                        row()
-                            .gap(5.0)
-                            .center_y()
-                            .child(icon(&icons::MESSAGE_PLUS, 14.0).color(p.yellow_rule))
-                            .child(
-                                text("Comment")
-                                    .font(ui_font(11.5, 500.0))
-                                    .color(p.ink)
-,                            ),
-                    ),
-            ),
+            .key("selection-pill")
+            .h(30.0)
+            .radius(ui::RADIUS_PILL)
+            .fill(p.frost_fill)
+            .backdrop_blur(shaders::frosted_blur())
+            .border(1.0, p.hairline)
+            .shadow(1.0, 3.0, p.shadow.alpha(0.20))
+            .shadow(8.0, 22.0, p.shadow.alpha(0.22))
+            .center_y()
+            .clip_rounded(ui::RADIUS_PILL)
+            .child(ask)
+            .child(el().w(1.0).h(16.0).fill(p.hairline))
+            .child(comment)
+            .anchored_rect(bounds, Side::Top, Align::Center, 6.0)
+            .anchored_in(format!("paper-stage-{}", note.id))
+            .anchored_margin(8.0),
     )
 }
 

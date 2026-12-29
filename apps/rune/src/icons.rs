@@ -173,3 +173,75 @@ tabler!(
     "moon",
     r##"<path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />"##
 );
+
+tabler!(
+    MESSAGE_2,
+    "message-2",
+    r##"<path d="M8 9h8" /><path d="M8 13h6" /><path d="M9 18h-3a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-3l-3 3l-3 -3" />"##
+);
+
+tabler!(
+    LIST,
+    "list",
+    r##"<path d="M9 6l11 0" /><path d="M9 12l11 0" /><path d="M9 18l11 0" /><path d="M5 6l0 .01" /><path d="M5 12l0 .01" /><path d="M5 18l0 .01" />"##
+);
+
+tabler!(
+    LIST_NUMBERS,
+    "list-numbers",
+    r##"<path d="M11 6h9" /><path d="M11 12h9" /><path d="M12 18h8" /><path d="M4 16a2 2 0 1 1 4 0c0 .591 -.5 1 -1 1.5l-3 2.5h4" /><path d="M6 10v-6l-2 2" />"##
+);
+
+tabler!(
+    CHECKBOX,
+    "checkbox",
+    r##"<path d="M9 11l3 3l8 -8" /><path d="M20 12v6a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h9" />"##
+);
+
+tabler!(
+    QUOTE,
+    "quote",
+    r##"<path d="M10 11h-4a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h3a1 1 0 0 1 1 1v6c0 2.667 -1.333 4.333 -4 5" /><path d="M19 11h-4a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h3a1 1 0 0 1 1 1v6c0 2.667 -1.333 4.333 -4 5" />"##
+);
+
+tabler!(
+    MINUS,
+    "minus",
+    r##"<path d="M5 12l14 0" />"##
+);
+
+tabler!(
+    BRACES,
+    "braces",
+    r##"<path d="M7 4a2 2 0 0 0 -2 2v3a2 3 0 0 1 -2 3a2 3 0 0 1 2 3v3a2 2 0 0 0 2 2" /><path d="M17 4a2 2 0 0 1 2 2v3a2 3 0 0 0 2 3a2 3 0 0 0 -2 3v3a2 2 0 0 1 -2 2" />"##
+);
+
+tabler!(
+    BOLD,
+    "bold",
+    r##"<path d="M7 5h6a3.5 3.5 0 0 1 0 7h-6l0 -7" /><path d="M13 12h1a3.5 3.5 0 0 1 0 7h-7v-7" />"##
+);
+
+tabler!(
+    ITALIC,
+    "italic",
+    r##"<path d="M11 5l6 0" /><path d="M7 19l6 0" /><path d="M14 5l-4 14" />"##
+);
+
+tabler!(
+    CODE,
+    "code",
+    r##"<path d="M7 8l-4 4l4 4" /><path d="M17 8l4 4l-4 4" /><path d="M14 4l-4 16" />"##
+);
+
+tabler!(
+    LINK,
+    "link",
+    r##"<path d="M9 15l6 -6" /><path d="M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464" /><path d="M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463" />"##
+);
+
+tabler!(
+    PHOTO,
+    "photo",
+    r##"<path d="M15 8h.01" /><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12" /><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5" /><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3" />"##
+);

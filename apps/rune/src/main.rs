@@ -10,16 +10,19 @@ mod comments;
 mod comparison;
 mod editor_rules;
 mod exchange;
+mod feedback;
 mod folders;
 mod icons;
 mod markdown;
 mod sessions;
 mod model;
 mod shaders;
+mod slash;
 mod stash;
 mod sync;
 mod theme;
 mod trash;
+mod ui;
 mod workspace;
 
 use rune::text::FontFace;
@@ -101,7 +104,7 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
     }
-    if ev.is_command('\\') && s.screen == Screen::Editor {
+    if ev.is_command('\\') {
         s.sidebar_open = !s.sidebar_open;
         return true;
     }
@@ -114,6 +117,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
+        if s.feedback.open {
+            s.feedback.dismiss();
+            return true;
+        }
         if s.assist_menu_open || s.more_menu_open {
             s.assist_menu_open = false;
             s.more_menu_open = false;
@@ -157,6 +164,23 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_key_preview(handle_global_key)
         .child(content);
 
+    // Floating editor chrome: the selection pill and slash menu are overlay layers anchored to
+    // the live caret/selection rectangles in window points, so they never shift the writing.
+    let modal_open = s.palette_open
+        || s.feedback.open
+        || s.assist.settings.open
+        || s.assist.history_open
+        || s.sync.stage != SyncStage::Closed
+        || s.session.modal != SessionModal::None;
+    if !modal_open && s.screen == Screen::Editor && !s.notes.is_empty() {
+        if let Some(pill) = assist::selection_pill(s, cx, p) {
+            root = root.child(pill);
+        }
+        if let Some(menu) = slash::floating_menu(s, cx, p) {
+            root = root.child(menu);
+        }
+    }
+
     if s.palette_open {
         root = root.child(palette_overlay(s, p, dark));
     }
@@ -171,6 +195,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.session.modal != SessionModal::None {
         root = root.child(session_overlay(&s.session, p, dark));
+    }
+    if s.feedback.open {
+        root = root.child(feedback::feedback_modal(s, p, dark));
     }
     if let Some(notice) = &s.notice {
         root = root.child(notice_toast(notice, p, dark));
@@ -206,6 +233,42 @@ fn notice_toast(message: &str, p: Paper, dark: bool) -> El {
 
 fn home_view(s: &State, p: Paper) -> El {
     let drag_bar = el().key("home-drag").w_full().h(42.0).window_drag();
+    let collapsed_controls = if s.sidebar_open {
+        row()
+    } else {
+        row()
+            .key("home-collapsed-controls")
+            .gap(2.0)
+            .child(icon_button(
+                &icons::SEARCH,
+                "Search · ⌘K",
+                30.0,
+                18.0,
+                p,
+                |s, _tx| open_palette(s),
+            ))
+            .child(icon_button(
+                &icons::SIDEBAR,
+                "Show sidebar · ⌘\\",
+                30.0,
+                18.0,
+                p,
+                |s, _tx| s.sidebar_open = true,
+            ))
+    };
+    let top_controls = if s.sidebar_open {
+        el()
+    } else {
+        el()
+            .key("home-top-controls")
+            .w_full()
+            .h(42.0)
+            .pl(78.0)
+            .pr(16.0)
+            .center_y()
+            .absolute(0.0, 0.0)
+            .child(collapsed_controls)
+    };
 
     let date = text("Tuesday, December 29")
         .font(ui_font(12.5, 500.0).tracking(0.4))
@@ -319,9 +382,10 @@ fn home_view(s: &State, p: Paper) -> El {
     // flush with the window so the cards rise cleanly out of it.
     let fan_wrap = el().w_full().h(300.0).clip_y().child(fan.w_full());
 
-    col()
-        .key("home-screen")
-        .w_full()
+    let stage = col()
+        .key("home-stage")
+        .grow(1.0)
+        .min_w(0.0)
         .h_full()
         .child(shaders::paper_surface(
             "home-paper",
@@ -332,6 +396,16 @@ fn home_view(s: &State, p: Paper) -> El {
         .child(drag_bar)
         .child(hero)
         .child(fan_wrap)
+        .child(top_controls);
+
+    // The same outer shell and sidebar key as the editor so switching between Home and a note
+    // leaves the sidebar steady in place.
+    row()
+        .key("workspace-shell")
+        .w_full()
+        .h_full()
+        .child(sidebar_view(s, p))
+        .child(stage)
 }
 
 /// Strip Markdown syntax symbols for a clean card preview excerpt.
@@ -352,8 +426,27 @@ fn editor_view(s: &State, p: Paper) -> El {
     let active_idx = s.active.min(s.notes.len().saturating_sub(1));
     let active_note = &s.notes[active_idx];
 
-    // Collapsible Linear-style sidebar (smooth zero-bounce spring)
-    let active_family = active_note.family_key();
+    let sidebar = sidebar_view(s, p);
+
+    let mut screen = row()
+        .key("workspace-shell")
+        .w_full()
+        .h_full()
+        .child(sidebar)
+        .child(paper_stage(s, active_idx, active_note, p));
+
+    if s.comparison.is_some() {
+        screen = screen.child(comparison_pane(s, p));
+    }
+    screen
+}
+
+fn sidebar_view(s: &State, p: Paper) -> El {
+    let active_family = s
+        .notes
+        .get(s.active)
+        .map(|note| note.family_key())
+        .unwrap_or_default();
     let sidebar_w = if s.sidebar_open { 252.0 } else { 0.0 };
     let mut sidebar_list = col().w_full().gap(2.0).px(8.0).pt(4.0).pb(16.0);
     sidebar_list = sidebar_list.child(sidebar_home_row(s.screen == Screen::Home, p));
@@ -399,7 +492,7 @@ fn editor_view(s: &State, p: Paper) -> El {
                 main_index,
                 note,
                 count,
-                note.family_key() == active_family,
+                s.screen == Screen::Editor && note.family_key() == active_family,
                 p,
             ));
         }
@@ -431,6 +524,44 @@ fn editor_view(s: &State, p: Paper) -> El {
         ));
 
     let dark = p.preset == shaders::PaperPreset::Sumi;
+    let settings_button = row()
+        .key("sidebar-settings")
+        .h(28.0)
+        .px(7.0)
+        .gap(6.0)
+        .center_y()
+        .radius(7.0)
+        .hover(p.ink.alpha(0.06))
+        .press_scale(0.97)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .label("Settings")
+        .help("Settings")
+        .on_press(|s: &mut State, _tx: &mut Tx| s.open_settings())
+        .child(icon(&icons::SETTINGS, 15.0).color(p.muted.alpha(0.85)))
+        .child(
+            text("Settings")
+                .font(ui_font(12.0, 500.0))
+                .color(p.muted),
+        );
+    let feedback_button = el()
+        .key("sidebar-feedback")
+        .h(28.0)
+        .px(7.0)
+        .center_y()
+        .radius(7.0)
+        .hover(p.ink.alpha(0.06))
+        .press_scale(0.97)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .label("Send Feedback…")
+        .help("Send Feedback…")
+        .on_press(|s: &mut State, _tx: &mut Tx| s.open_feedback())
+        .child(
+            text("Feedback")
+                .font(ui_font(12.0, 500.0))
+                .color(p.muted),
+        );
     let sidebar_footer = row()
         .key("sidebar-footer")
         .w_full()
@@ -441,23 +572,11 @@ fn editor_view(s: &State, p: Paper) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline.alpha(0.75))
         .child(
             row()
-                .key("sidebar-settings")
-                .h(28.0)
-                .px(7.0)
-                .gap(6.0)
+                .key("sidebar-left-actions")
                 .center_y()
-                .radius(7.0)
-                .hover(p.ink.alpha(0.06))
-                .press_scale(0.97)
-                .motion(BUTTON_MOTION)
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State, _tx: &mut Tx| s.open_settings())
-                .child(icon(&icons::SETTINGS, 15.0).color(p.muted.alpha(0.85)))
-                .child(
-                    text("Settings")
-                        .font(ui_font(12.0, 500.0))
-                        .color(p.muted),
-                ),
+                .gap(2.0)
+                .child(settings_button)
+                .child(feedback_button),
         )
         .child(
             row()
@@ -507,17 +626,7 @@ fn editor_view(s: &State, p: Paper) -> El {
         )
         .child(sidebar_footer);
 
-    let mut screen = row()
-        .key("editor-screen")
-        .w_full()
-        .h_full()
-        .child(sidebar)
-        .child(paper_stage(s, active_idx, active_note, p));
-
-    if s.comparison.is_some() {
-        screen = screen.child(comparison_pane(s, p));
-    }
-    screen
+    sidebar
 }
 
 fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
@@ -873,7 +982,14 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
             }
         })
         .on_edit(move |s: &mut State| &mut s.notes[active_idx].body)
-        .on_input_key(move |s: &mut State, ev, _tx| {
+        .on_input_key(move |s: &mut State, ev, tx| {
+            // The slash menu owns Up/Down/Return/Escape while it is open.
+            if slash::handle_key(&mut s.slash, &mut s.notes[active_idx].body, ev) {
+                if matches!(ev.key, Key::Up | Key::Down) {
+                    tx.scroll_into_view(format!("slash-row-{}", s.slash.selection));
+                }
+                return true;
+            }
             handle_editor_key(&mut s.notes[active_idx].body, ev)
         });
 
@@ -888,9 +1004,6 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         .child(goal_row);
     if let Some(banner) = assist::error_banner(s, p) {
         writing_column = writing_column.child(banner);
-    }
-    if let Some(actions) = assist::selection_actions(s, active_idx, p) {
-        writing_column = writing_column.child(actions);
     }
     writing_column = writing_column
         .child(el().w_full().h(6.0))
@@ -1173,47 +1286,6 @@ fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
         )
 }
 
-fn menu_item(
-    label: &str,
-    hint: &str,
-    destructive: bool,
-    p: Paper,
-    on_press: impl Fn(&mut State, &mut Tx) + 'static,
-) -> El {
-    let mut item = row()
-        .w_full()
-        .px(10.0)
-        .py(6.5)
-        .radius(6.0)
-        .center_y()
-        .justify_between()
-        .gap(12.0)
-        .hover(p.ink.alpha(0.06))
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            s.assist_menu_open = false;
-            s.more_menu_open = false;
-            on_press(s, tx);
-        })
-        .child(
-            text(label)
-                .font(ui_font(12.5, 500.0))
-                .color(if destructive { p.accent } else { p.ink }),
-        );
-    if !hint.is_empty() {
-        item = item.child(
-            text(hint)
-                .font(ui_font(11.0, 500.0))
-                .color(p.muted.alpha(0.75)),
-        );
-    }
-    item
-}
-
-fn menu_divider(p: Paper) -> El {
-    el().w_full().h(1.0).my(3.0).fill(p.hairline)
-}
-
 fn assist_menu_popover(s: &State, p: Paper) -> El {
     let review_label = if s.assist.is_running() {
         "Cancel Review"
@@ -1225,27 +1297,19 @@ fn assist_menu_popover(s: &State, p: Paper) -> El {
     } else {
         "On"
     };
-    let card = col()
+    let card = ui::popover_card(216.0, p)
         .key("assist-menu-card")
-        .w(216.0)
-        .padding(5.0)
-        .gap(1.0)
-        .radius(10.0)
-        .fill(p.frost_fill)
-        .backdrop_blur(shaders::frosted_blur())
-        .border(1.0, p.hairline)
-        .shadow(8.0, 22.0, p.shadow.alpha(0.55))
-        .child(menu_item(review_label, "", false, p, |s, _tx| {
+        .child(ui::menu_row(review_label, "", false, p, |s, _tx| {
             s.toggle_review();
         }))
-        .child(menu_item("Auto-review", auto_hint, false, p, |s, _tx| {
+        .child(ui::menu_row("Auto-review", auto_hint, false, p, |s, _tx| {
             s.toggle_automatic_pause();
         }))
-        .child(menu_item("Review History", "", false, p, |s, _tx| {
+        .child(ui::menu_row("Review History", "", false, p, |s, _tx| {
             s.assist.history_open = true;
         }))
-        .child(menu_divider(p))
-        .child(menu_item("Ask Matilde Settings", "", false, p, |s, _tx| {
+        .child(ui::menu_divider(p))
+        .child(ui::menu_row("Ask Matilde Settings", "", false, p, |s, _tx| {
             s.open_settings();
         }));
     top_menu_shell("assist-menu-shell", 84.0, card)
@@ -1263,50 +1327,42 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
     } else {
         "Close Comparison"
     };
-    let card = col()
+    let card = ui::popover_card(224.0, p)
         .key("more-menu-card")
-        .w(224.0)
-        .padding(5.0)
-        .gap(1.0)
-        .radius(10.0)
-        .fill(p.frost_fill)
-        .backdrop_blur(shaders::frosted_blur())
-        .border(1.0, p.hairline)
-        .shadow(8.0, 22.0, p.shadow.alpha(0.55))
-        .child(menu_item("Add Comment", "⇧⌘K", false, p, |s, tx| {
+        .child(ui::menu_row("Add Comment", "⇧⌘K", false, p, |s, tx| {
             s.add_comment_shortcut(tx);
         }))
-        .child(menu_item(session_label, "", false, p, move |s, tx| {
+        .child(ui::menu_row(session_label, "", false, p, move |s, tx| {
             if session_active {
                 s.end_writing_session(tx);
             } else {
                 s.session.open_setup();
             }
         }))
-        .child(menu_item("Your Week", "", false, p, |s, _tx| {
+        .child(ui::menu_row("Your Week", "", false, p, |s, _tx| {
             s.open_writing_week();
         }))
-        .child(menu_item(compare_title, "", false, p, |s, _tx| {
+        .child(ui::menu_row(compare_title, "", false, p, |s, _tx| {
             s.toggle_comparison();
         }))
-        .child(menu_divider(p))
-        .child(menu_item("Export as PDF", "", false, p, |s, tx| {
+        .child(ui::menu_divider(p))
+        .child(ui::menu_row("Export as PDF", "", false, p, |s, tx| {
             start_export(s, ExportFormat::Pdf, tx);
         }))
-        .child(menu_item("Export as Word (.docx)", "", false, p, |s, tx| {
+        .child(ui::menu_row("Export as Word (.docx)", "", false, p, |s, tx| {
             start_export(s, ExportFormat::Word, tx);
         }))
-        .child(menu_item("Export as Markdown", "", false, p, |s, tx| {
+        .child(ui::menu_row("Export as Markdown", "", false, p, |s, tx| {
             start_export(s, ExportFormat::Markdown, tx);
         }))
-        .child(menu_item("Import Files…", "", false, p, |_s, tx| {
+        .child(ui::menu_row("Import Files…", "", false, p, |_s, tx| {
             start_import_files(tx);
         }))
-        .child(menu_item("Import Folder…", "", false, p, |_s, tx| {
+        .child(ui::menu_row("Import Folder…", "", false, p, |_s, tx| {
             start_import_folder(tx);
         }))
-        .child(menu_divider(p))
-        .child(menu_item("Move to Trash", "", true, p, |s, _tx| {
+        .child(ui::menu_divider(p))
+        .child(ui::menu_row("Move to Trash", "", true, p, |s, _tx| {
             s.trash_active();
         }));
     top_menu_shell("more-menu-shell", 16.0, card)
@@ -1461,6 +1517,7 @@ enum PaletteTarget {
     ExportNote(ExportFormat),
     ImportFiles,
     ImportFolder,
+    Feedback,
 }
 
 struct PaletteItem {
@@ -1638,6 +1695,12 @@ fn palette_groups(s: &State) -> PaletteGroups {
         Some("End-to-end encrypted"),
         &icons::CLOUD_LOCK,
     );
+    push_action(
+        PaletteTarget::Feedback,
+        "Send Feedback…".to_string(),
+        Some("Your notes are never included."),
+        &icons::MESSAGE_2,
+    );
 
     PaletteGroups { notes, actions }
 }
@@ -1750,6 +1813,9 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
         PaletteTarget::ImportFolder => {
             s.palette_open = false;
             start_import_folder(tx);
+        }
+        PaletteTarget::Feedback => {
+            s.open_feedback();
         }
     }
 }
@@ -2352,6 +2418,58 @@ fn main() {
                 ];
                 s.session.week = Some(crate::sessions::WritingWeek::containing(now, &sessions, chrono::Weekday::Mon));
                 s.session.modal = SessionModal::Week;
+            }),
+            ("feedback", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(false);
+                s.feedback.present();
+                s.feedback.message = rune::TextEdit::new("The slash menu closed when I pressed Escape.")
+                    .with_return_inserts_newline(true);
+            }),
+            ("feedback-dark", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(true);
+                s.feedback.present();
+            }),
+            ("slash", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(false);
+                let mut body = TextEdit::new("Most people tell you to visit Berlin in June.
+
+/");
+                body.focused = true;
+                body.set_caret(body.text.len());
+                s.notes[0].body = body;
+                s.sync_slash();
+            }),
+            ("slash-dark", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(true);
+                let mut body = TextEdit::new("Most people tell you to visit Berlin in June.
+
+/he");
+                body.focused = true;
+                body.set_caret(body.text.len());
+                s.notes[0].body = body;
+                s.sync_slash();
+            }),
+            ("selection", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(false);
+                let mut body = TextEdit::new("Most people tell you to visit Berlin in June, when the canals smell like sunscreen.").with_return_inserts_newline(true);
+                body.focused = true;
+                body.set_selection(36, 50);
+                s.notes[0].body = body;
             }),
             ("session-active", |s| {
                 *s = State::default();
