@@ -54,6 +54,8 @@ It loads Sparkle, starts the updater, prints the feed URL, user agent and `canCh
 
 ## Beta release
 
+Before each beta, raise `version` in `Config/release.json` and add `changelog/<version>.md` here: a short, friendly entry in the format of the repo's `changelog/README.md`. The update dialog shows it, and signing fails without it.
+
 `.github/workflows/rune-beta.yml` is manual only (`workflow_dispatch`). It runs the Rust tests, builds the bundle, imports the Apple certificate when `APPLE_SIGNING_ENABLED` is `true`, packages and notarises the DMG, signs the appcast with `SPARKLE_PRIVATE_KEY`, and publishes a GitHub **pre-release** on the fixed `rune-beta` tag. It never creates a `v*` tag, never becomes "latest", and does not trigger `release.yml`. Every run replaces `MatildeBeta.dmg`, `appcast.xml` and `SHA256SUMS` on that release; the tag keeps pointing at the commit of the first run.
 
 ### What notarisation needs from the owner

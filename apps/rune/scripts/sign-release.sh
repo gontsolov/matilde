@@ -8,13 +8,13 @@ VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "build/M
 OUT="$PWD/build/releases/$VERSION"
 REPOSITORY=$(python3 -c 'import json;print(json.load(open("Config/release.json"))["repository"])')
 TAG=$(python3 -c 'import json;print(json.load(open("Config/release.json"))["releaseTag"])')
-# Embed the newest friendly changelog entry as the update dialog's release notes, like the Mac
-# release feed. It is the same file the What's New dialog shows.
-python3 - "$OUT/MatildeBeta.html" <<'PY'
+# The update dialog shows this beta's own notes (changelog/<version>.md in apps/rune, same format
+# as the repo's changelog). The website and What's New keep listing full releases only.
+python3 - "$OUT/MatildeBeta.html" "$VERSION" <<'PY'
 import sys
 sys.path.insert(0, "../macos/scripts")
 import changelog
-fields, body = changelog.entries()[0]
+fields, body = changelog.require(sys.argv[2], "changelog")
 open(sys.argv[1], "w", encoding="utf-8").write(changelog.to_html(fields, body))
 PY
 ARGS=(--embed-release-notes --download-url-prefix "https://github.com/$REPOSITORY/releases/download/$TAG/" --maximum-deltas 0 "$OUT")
