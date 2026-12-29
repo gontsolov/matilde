@@ -37,6 +37,7 @@ const CHECKBOX_SPACE: &str = "\u{2003}\u{2005}";
 
 /// Analyze `text` into non-mutating visual spans, concealed syntax ranges, and marker
 /// replacements. `caret` is the active selection `(start, end)` in UTF-8 bytes when focused.
+#[allow(dead_code)]
 pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -> StyledMarkdown {
     style_markdown_with(text, caret, paper, 1.0)
 }

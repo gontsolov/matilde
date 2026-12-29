@@ -117,12 +117,13 @@ impl State {
             self.set_error_notice("Choose a notes folder first.");
             return;
         };
-        if let Err(error) = self.switch_workspace_all(&root) {
+        let root = root;
+        if let Err(error) = self.start_writing_in(&root) {
             self.set_error_notice(error);
         }
     }
 
-    /// Start writing in an explicit folder (used by tests with temp directories).
+    /// Start writing in an explicit folder (shared with tests that use temp directories).
     pub fn start_writing_in(&mut self, root: &Path) -> Result<(), String> {
         self.switch_workspace_all(root)
     }
@@ -164,7 +165,8 @@ impl State {
             .default_root
             .clone()
             .unwrap_or_else(workspace::default_workspace_root);
-        prefs::display_path(&root)
+        let shown = prefs::display_path(&root);
+        shown.strip_prefix("~/").unwrap_or(&shown).to_string()
     }
 }
 
@@ -260,7 +262,8 @@ mod tests {
         assert_eq!(state.screen, Screen::Welcome);
         assert!(state.workspace.is_none());
         assert!(state.notes.is_empty());
-        assert_eq!(state.welcome_folder_label(), prefs::display_path(&state.default_root.clone().unwrap()));
+        let shown = prefs::display_path(&state.default_root.clone().unwrap());
+        assert_eq!(state.welcome_folder_label(), shown.strip_prefix("~/").unwrap_or(&shown));
     }
 
     #[test]

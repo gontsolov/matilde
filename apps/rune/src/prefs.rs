@@ -74,13 +74,6 @@ impl Appearance {
         }
     }
 
-    pub fn from_theme(theme: Option<bool>) -> Self {
-        match theme {
-            None => Appearance::System,
-            Some(false) => Appearance::Light,
-            Some(true) => Appearance::Dark,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -475,8 +468,6 @@ mod tests {
         assert_eq!(Appearance::System.theme_override(), None);
         assert_eq!(Appearance::Light.theme_override(), Some(false));
         assert_eq!(Appearance::Dark.theme_override(), Some(true));
-        assert_eq!(Appearance::from_theme(None), Appearance::System);
-        assert_eq!(Appearance::from_theme(Some(true)), Appearance::Dark);
     }
 
     #[test]

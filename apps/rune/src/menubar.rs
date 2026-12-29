@@ -11,7 +11,6 @@
 use rune::{App, MenuItem, Shortcut, TextEdit, Tx};
 
 use crate::exchange::ExportFormat;
-use crate::library;
 use crate::markdown::{
     leading_indent, parse_blockquote, parse_bullet_list, parse_checklist, parse_heading,
     parse_numbered_list,
@@ -648,6 +647,7 @@ fn toggle_code_block(edit: &mut TextEdit) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library;
     use std::collections::HashSet;
 
     fn find<'a>(items: &'a [MenuItem<State>], id: &str) -> &'a MenuItem<State> {
