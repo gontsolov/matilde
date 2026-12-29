@@ -17,11 +17,13 @@ mod folders;
 mod greeting;
 mod icons;
 mod images;
+mod ink;
 mod library;
 mod links;
 mod margin_links;
 mod markdown;
 mod menubar;
+mod palette_match;
 mod pane;
 mod sessions;
 mod keychain;
@@ -45,7 +47,7 @@ mod workspace;
 use rune::text::FontFace;
 use rune::{
     Align, App, AppSpec, Color, Curve, Cursor, Cx, Easing, El, FileDialogOptions, Icon, Key, LineWidgetHeight,
-    KeyEvent, PointerPress, ScrollFade, ScrollSpec, Side, TextEdit, Titlebar, Transition, Tx, col,
+    KeyEvent, PointerPress, ScrollFade, ScrollSpec, Side, Span, TextEdit, TextHighlight, Titlebar, Transition, Tx, col,
     el, icon, row, text, text_input,
 };
 
@@ -56,8 +58,9 @@ use crate::sync::ui::{sync_overlay, SyncStage};
 use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
 use crate::markdown::{current_paragraphs, style_markdown_with};
+use crate::palette_match::Matched;
 use crate::pane::Pane;
-use crate::model::{Note, Notice, Screen, SidebarContextMenu, State, note_title_label, poll_state, sidebar_goal_label};
+use crate::model::{Note, Notice, Screen, SidebarContextMenu, State, note_title_label, poll_state};
 use crate::theme::{
     BUTTON_MOTION, CARD_MOTION, NEWSREADER_ITALIC, NEWSREADER_ROMAN, Paper, SIDEBAR_MOTION, serif,
     ui_font,
@@ -602,6 +605,41 @@ fn plain_preview(md: &str, max_chars: usize) -> String {
     cleaned.chars().take(max_chars).collect()
 }
 
+/// One line of a note as it reads on the page, without its Markdown marks.
+fn plain_line(line: &str) -> String {
+    let plain = plain_preview(line.trim(), usize::MAX);
+    let plain = plain.trim_start_matches('#').trim();
+    plain.strip_prefix("- ").or_else(|| plain.strip_prefix("+ ")).unwrap_or(plain).to_string()
+}
+
+/// Sidebar subtitle: how the note begins, on one line. Reads only as far as it needs, since
+/// every row asks again while you type.
+fn sidebar_excerpt(md: &str) -> String {
+    const ENOUGH: usize = 90;
+    let mut out = String::new();
+    for line in md.lines() {
+        let line = line.trim();
+        let fence = line.starts_with("```");
+        let divider = line.len() >= 3 && line.chars().all(|c| matches!(c, '-' | '*' | '_' | ' '));
+        if line.is_empty() || fence || divider {
+            continue;
+        }
+        // One paragraph can be the whole note.
+        let start: String = line.chars().take(ENOUGH * 4).collect();
+        let plain: String = plain_line(&start).chars().take(ENOUGH).collect();
+        for word in plain.split_whitespace() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+        if out.chars().count() >= ENOUGH {
+            break;
+        }
+    }
+    if out.is_empty() { "No text yet".into() } else { out }
+}
+
 fn editor_view(s: &State, cx: &Cx<State>, p: Paper) -> El {
     let active_idx = s.active.min(s.notes.len().saturating_sub(1));
     let active_note = &s.notes[active_idx];
@@ -949,7 +987,7 @@ fn sidebar_family_row(
     p: Paper,
 ) -> El {
     let title = note_title_label(&note.title.text);
-    let subtitle = sidebar_goal_label(&note.goal.text);
+    let subtitle = sidebar_excerpt(&note.body.text);
     let mut title_row = row().w_full().center_y().gap(6.0).child(
         text(title)
             .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
@@ -2223,9 +2261,19 @@ enum PaletteTarget {
 struct PaletteItem {
     target: PaletteTarget,
     title: String,
+    /// What the query matched in the title, in bytes.
+    title_match: Option<std::ops::Range<usize>>,
+    /// Where the query matched inside the note, when its title does not contain it.
+    passage: Option<Matched>,
     subtitle: Option<String>,
     trailing: Option<String>,
     icon: &'static Icon,
+}
+
+impl PaletteItem {
+    fn height(&self) -> f32 {
+        if self.passage.is_some() { 52.0 } else { 36.0 }
+    }
 }
 
 struct PaletteGroups {
@@ -2236,6 +2284,10 @@ struct PaletteGroups {
 impl PaletteGroups {
     fn len(&self) -> usize {
         self.notes.len() + self.actions.len()
+    }
+
+    fn height(&self) -> f32 {
+        self.notes.iter().chain(&self.actions).map(PaletteItem::height).sum()
     }
 
     fn target(&self, index: usize) -> Option<PaletteTarget> {
@@ -2256,21 +2308,27 @@ fn palette_groups(s: &State) -> PaletteGroups {
     let mut notes = Vec::new();
     for (index, note) in s.notes.iter().enumerate() {
         let title = note_title_label(&note.title.text);
-        if !query.is_empty() {
-            let haystack =
-                format!("{} {} {}", title, note.goal.text, note.body.text).to_lowercase();
-            if !haystack.contains(&query) {
+        let title_match = palette_match::find(&title, &query);
+        let mut passage = None;
+        if !query.is_empty() && title_match.is_none() {
+            passage = palette_match::passage(&note.body.text, &query, plain_line)
+                .or_else(|| palette_match::excerpt(&note.goal.text, &query));
+            if passage.is_none() {
                 continue;
             }
         }
         notes.push(PaletteItem {
             target: PaletteTarget::Note(index),
             title,
+            title_match,
+            passage,
             subtitle: (!note.folder.is_empty()).then(|| note.folder.clone()),
             trailing: (!note.edited.is_empty()).then(|| note.edited.clone()),
             icon: &icons::FILE_TEXT,
         });
     }
+    // Notes named after the query come before notes that only mention it.
+    notes.sort_by_key(|item| item.passage.is_some());
 
     let mut actions = Vec::new();
     let mut push_action =
@@ -2279,13 +2337,16 @@ fn palette_groups(s: &State) -> PaletteGroups {
                 PaletteTarget::StartWritingSession => "writing session",
                 _ => "",
             };
+            let title_match = palette_match::find(&title, &query);
             if query.is_empty()
-                || title.to_lowercase().contains(&query)
+                || title_match.is_some()
                 || also_known_as.contains(&query)
             {
                 actions.push(PaletteItem {
                     target,
                     title,
+                    title_match,
+                    passage: None,
                     subtitle: None,
                     trailing: trailing.map(str::to_string),
                     icon,
@@ -2743,7 +2804,7 @@ fn palette_overlay(s: &State, p: Paper, dark: bool) -> El {
     let list_height = if total == 0 {
         76.0
     } else {
-        ((section_count as f32 * 26.0) + (total as f32 * 36.0) + 12.0).min(384.0)
+        ((section_count as f32 * 26.0) + groups.height() + 12.0).min(384.0)
     };
 
     let results = if total == 0 {
@@ -2851,10 +2912,14 @@ fn palette_hint(key: &str, label: &str, p: Paper) -> El {
         .child(text(label).font(ui_font(11.0, 400.0)).color(p.muted))
 }
 
+/// The same soft marker Find in Note uses.
+fn palette_mark(range: Option<std::ops::Range<usize>>, p: Paper) -> Option<TextHighlight> {
+    range.map(|range| TextHighlight::new(range, p.accent.alpha(0.17)).pad(1.0).radius(3.0).vpad(0.5))
+}
+
 fn palette_row(item: &PaletteItem, index: usize, selected: bool, p: Paper) -> El {
     let target = item.target.clone();
     let mut labels = row()
-        .grow(1.0)
         .min_w(0.0)
         .gap(8.0)
         .center_y()
@@ -2862,6 +2927,7 @@ fn palette_row(item: &PaletteItem, index: usize, selected: bool, p: Paper) -> El
             text(item.title.clone())
                 .font(ui_font(13.5, 400.0))
                 .color(p.ink)
+                .text_highlights(palette_mark(item.title_match.clone(), p))
                 .truncate(),
         );
     if let Some(subtitle) = item.subtitle.clone() {
@@ -2873,10 +2939,22 @@ fn palette_row(item: &PaletteItem, index: usize, selected: bool, p: Paper) -> El
         );
     }
 
+    let mut words = col().grow(1.0).min_w(0.0).gap(1.0).child(labels.w_full());
+    if let Some(passage) = &item.passage {
+        words = words.child(
+            text(passage.text.clone())
+                .font(ui_font(12.0, 400.0))
+                .color(p.muted)
+                .spans(vec![Span::new(passage.range.start, passage.range.end).color(p.ink)])
+                .text_highlights(palette_mark(Some(passage.range.clone()), p))
+                .truncate(),
+        );
+    }
+
     let mut row = row()
         .key(format!("pal-row-{index}"))
         .w_full()
-        .h(36.0)
+        .h(item.height())
         .px(10.0)
         .gap(10.0)
         .center_y()
@@ -2897,7 +2975,7 @@ fn palette_row(item: &PaletteItem, index: usize, selected: bool, p: Paper) -> El
         })
         .on_press(move |s: &mut State, tx: &mut Tx| run_palette_target(s, tx, target.clone()))
         .child(icon(item.icon, 16.0).color(p.palette_glyph))
-        .child(labels);
+        .child(words);
 
     if let Some(trailing) = item.trailing.clone() {
         row = row.child(
@@ -3174,6 +3252,23 @@ fn paragraphs_scene(dark: bool) -> State {
     state
 }
 
+fn palette_search_scene(query: &str, dark: bool) -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.theme_override = Some(dark);
+    state.palette_open = true;
+    state.palette_query = TextEdit::new(query);
+    state
+}
+
+fn sync_start_scene(dark: bool) -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.theme_override = Some(dark);
+    state.sync.stage = SyncStage::Email;
+    state
+}
+
 fn session_scene(soften: bool) -> State {
     let mut s = State::default();
     s.screen = Screen::Editor;
@@ -3225,6 +3320,12 @@ fn main() {
                 s.palette_open = true;
                 s.theme_override = Some(false);
             }),
+            ("palette-search", |s| *s = palette_search_scene("light", false)),
+            ("palette-search-notes", |s| {
+                *s = palette_search_scene("edit", false);
+                s.notes[2].title = TextEdit::new("Editing by hand");
+            }),
+            ("palette-search-dark", |s| *s = palette_search_scene("light", true)),
             ("folders", |s| {
                 *s = folders_scene();
             }),
@@ -3286,6 +3387,14 @@ fn main() {
                 s.theme_override = Some(false);
                 s.sync.stage = SyncStage::Email;
                 s.sync.email = TextEdit::new("anna@example.com");
+            }),
+            ("sync-start", |s| *s = sync_start_scene(false)),
+            ("sync-start-dark", |s| *s = sync_start_scene(true)),
+            ("sync-code-half", |s| {
+                *s = sync_start_scene(false);
+                s.sync.stage = SyncStage::Code;
+                s.sync.email = TextEdit::new("anna@example.com");
+                s.sync.code = "123".into();
             }),
             ("sync-code", |s| {
                 *s = State::default();
@@ -3681,6 +3790,24 @@ mod surface_tests {
         });
         select(&mut runtime, 1, 1);
         runtime
+    }
+
+    #[test]
+    fn palette_results_show_what_they_matched() {
+        let mut state = palette_search_scene("light", false);
+        state.notes[2].title = TextEdit::new("Light reading");
+        let notes = palette_groups(&state).notes;
+        assert_eq!(notes[0].title, "Light reading");
+        assert_eq!(notes[0].title_match, Some(0..5));
+        assert!(notes[0].passage.is_none());
+        let passage = notes[1].passage.as_ref().unwrap();
+        assert_eq!(&passage.text[passage.range.clone()], "light");
+        assert!(!passage.text.starts_with('#'));
+
+        state.palette_query = TextEdit::new("");
+        for item in palette_groups(&state).notes {
+            assert!(item.title_match.is_none() && item.passage.is_none());
+        }
     }
 
     #[test]
@@ -4254,6 +4381,15 @@ mod surface_tests {
         // Escape closes the dialog again.
         press(&mut runtime, Key::Escape);
         assert!(!runtime.state.whats_new.open);
+    }
+
+    #[test]
+    fn sidebar_rows_show_how_the_note_begins() {
+        assert_eq!(sidebar_excerpt(""), "No text yet");
+        assert_eq!(sidebar_excerpt("\n---\n  \n"), "No text yet");
+        assert_eq!(sidebar_excerpt("![a](b.png)\n\n## The *cold*\nIs   good"), "The cold Is good");
+        assert_eq!(sidebar_excerpt("- [ ] See [é](u)\n- Soup"), "See é Soup");
+        assert!(sidebar_excerpt(&"Über alles. ".repeat(5000)).chars().count() < 200);
     }
 
     #[test]

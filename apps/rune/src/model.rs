@@ -351,16 +351,6 @@ pub fn note_title_label(title: &str) -> String {
     }
 }
 
-/// Sidebar subtitle: the goal collapsed to one line, or "No goal set".
-pub fn sidebar_goal_label(goal: &str) -> String {
-    let goal = goal.trim();
-    if goal.is_empty() {
-        "No goal set".to_string()
-    } else {
-        goal.split_whitespace().collect::<Vec<_>>().join(" ")
-    }
-}
-
 /// Relative edited timestamps matching the macOS app's sidebar format.
 pub fn relative_time(edited_at: Option<f64>, now: f64) -> String {
     let Some(timestamp) = edited_at else {
@@ -1973,15 +1963,9 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_labels_fall_back_when_title_or_goal_is_empty() {
+    fn title_label_falls_back_when_empty() {
         assert_eq!(note_title_label("  "), "Untitled");
         assert_eq!(note_title_label("  My note  "), "My note");
-        assert_eq!(sidebar_goal_label(""), "No goal set");
-        assert_eq!(sidebar_goal_label("  "), "No goal set");
-        assert_eq!(
-            sidebar_goal_label("First line\nsecond   line"),
-            "First line second line"
-        );
     }
 
     #[test]
