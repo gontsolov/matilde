@@ -414,7 +414,7 @@ pub fn stash_panel(s: &State, p: Paper) -> El {
         });
 
     column = column.child(
-        el()
+        col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)

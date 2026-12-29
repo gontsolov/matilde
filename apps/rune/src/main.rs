@@ -1687,13 +1687,14 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
     }
     column = column.child(el().w_full().h(4.0)).child(body_input);
 
-    let scroll = el()
+    let scroll = col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(
             row()
+                .key("comparison-page")
                 .w_full()
                 .justify_center()
                 .items_start()
@@ -2931,6 +2932,43 @@ mod surface_tests {
             assert_eq!(runtime.state.palette_selection, index);
             assert_inside(&runtime, &format!("pal-row-{index}"), "palette-list");
         }
+    }
+
+    #[test]
+    fn long_text_scrolls_in_the_stash_and_the_comparison() {
+        let long = "A line worth keeping.\n".repeat(120);
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.stash.is_open = true;
+            s.stash.text = TextEdit::new(long.clone()).with_return_inserts_newline(true);
+        });
+        assert_scrolls(&mut runtime, "stash-panel", "stash-editor");
+
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[1].body = TextEdit::new(long.clone()).with_return_inserts_newline(true);
+            assert!(s.open_comparison_for(1));
+        });
+        settle(&mut runtime);
+        let scroll = runtime.presented("comparison-page").unwrap().0;
+        assert!(scroll[3] > 1000.0, "the page is only {scroll:?}");
+        assert_scrolls(&mut runtime, "comparison-pane", "comparison-page");
+    }
+
+    fn assert_scrolls(runtime: &mut Runtime<State>, area: &str, content: &str) {
+        settle(runtime);
+        let (area, _) = runtime.presented(area).unwrap();
+        let (x, y) = (area[0] + area[2] / 2.0, area[1] + area[3] / 2.0);
+        runtime.pointer_move(x, y);
+        let start = runtime.presented(content).unwrap().0[1];
+        for dy in [-300.0, 300.0] {
+            runtime.wheel(x, y, dy);
+            settle(runtime);
+            if (runtime.presented(content).unwrap().0[1] - start).abs() > 100.0 {
+                return;
+            }
+        }
+        panic!("{content} did not scroll");
     }
 
     #[test]
