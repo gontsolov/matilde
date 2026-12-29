@@ -709,6 +709,7 @@ impl State {
             self.switcher_open = false;
             self.assist_menu_open = false;
             self.more_menu_open = false;
+        self.session.menu_open = false;
             self.sidebar_context_menu = None;
             self.toolbar_dimmed = false;
             self.assist_bind_active();
@@ -737,6 +738,7 @@ impl State {
         self.switcher_open = false;
         self.assist_menu_open = false;
         self.more_menu_open = false;
+        self.session.menu_open = false;
         self.sidebar_context_menu = None;
         self.toolbar_dimmed = false;
         if let Some(session) = self.session.active.as_mut() {
@@ -796,8 +798,9 @@ impl State {
         self.switcher_open = false;
         self.assist_menu_open = false;
         self.more_menu_open = false;
+        self.session.menu_open = false;
         self.toolbar_dimmed = false;
-        self.collapsed_folders.remove(folder);
+        self.reveal_folder(folder);
         self.assist_bind_active();
         self.stash_bind_active();
         self.announce_new_note();
@@ -810,6 +813,37 @@ impl State {
         if !self.collapsed_folders.remove(&key) {
             self.collapsed_folders.insert(key);
         }
+    }
+
+    /// Expand `folder` and every folder it sits in, so its rows are in the sidebar.
+    pub fn reveal_folder(&mut self, folder: &str) {
+        let prefix = |collapsed: &str| {
+            collapsed == folder || folder.strip_prefix(collapsed).is_some_and(|rest| rest.starts_with('/'))
+        };
+        self.collapsed_folders.retain(|collapsed| !prefix(collapsed));
+    }
+
+    /// The folders with a row in the sidebar, in order: the top level first, then every folder
+    /// directly followed by its subfolders. Folders inside a collapsed one are left out.
+    pub fn sidebar_folders(&self) -> Vec<String> {
+        let mut folders: Vec<String> = self
+            .folders
+            .iter()
+            .filter(|folder| {
+                !folder
+                    .match_indices('/')
+                    .any(|(at, _)| self.is_folder_collapsed(&folder[..at]))
+            })
+            .cloned()
+            .collect();
+        // By name part, so "Essays 2" never lands between "Essays" and "Essays/Drafts".
+        folders.sort_by_cached_key(|folder| {
+            folder
+                .split('/')
+                .map(|part| (part.to_lowercase(), part.to_string()))
+                .collect::<Vec<_>>()
+        });
+        folders
     }
 
     pub fn is_folder_collapsed(&self, folder: &str) -> bool {
@@ -919,7 +953,7 @@ impl State {
         for draft_id in moves.keys() {
             self.post_change(Change::Note(draft_id.clone()));
         }
-        self.collapsed_folders.remove(folder);
+        self.reveal_folder(folder);
         self.sidebar_context_menu = None;
         true
     }
@@ -982,6 +1016,7 @@ impl State {
         self.switcher_open = false;
         self.assist_menu_open = false;
         self.more_menu_open = false;
+        self.session.menu_open = false;
         self.sidebar_context_menu = None;
         self.toolbar_dimmed = false;
         if self.notes.is_empty() {
@@ -1047,9 +1082,10 @@ impl State {
         self.switcher_open = false;
         self.assist_menu_open = false;
         self.more_menu_open = false;
+        self.session.menu_open = false;
         self.sidebar_context_menu = None;
         self.toolbar_dimmed = false;
-        self.collapsed_folders.remove(&folder);
+        self.reveal_folder(&folder);
         self.assist_bind_active();
         self.stash_bind_active();
         self.announce_new_note();
@@ -1169,6 +1205,7 @@ impl State {
             self.toolbar_dimmed = true;
             self.assist_menu_open = false;
             self.more_menu_open = false;
+        self.session.menu_open = false;
             let due = now + AUTOSAVE_DEBOUNCE;
             self.autosave_due = Some(due);
             Some(due)
@@ -1417,26 +1454,46 @@ impl State {
         }
     }
 
-    /// Start a writing session on the open note (word count starts at the current text).
-    pub fn start_writing_session(&mut self, _tx: &mut Tx) {
+    /// Start a focus session on the open note (word count starts at the current text). The
+    /// sidebar and the comments step aside until it ends.
+    pub fn start_writing_session(&mut self, tx: &mut Tx) {
+        self.close_margin();
         self.flush_active();
         let Some(note) = self.notes.get(self.active) else { return };
         let words = word_count(&note.body.text);
         let id = if note.draft_id.is_empty() { format!("note-{}", note.id) } else { note.draft_id.clone() };
         let title = note_title_label(&note.title.text);
+        let body = format!("body-{}", note.id);
         self.session.start(now_seconds(), &id, &title, words);
+        self.session.restore_sidebar = self.sidebar_open;
+        self.sidebar_open = false;
+        self.sidebar_focused = false;
+        tx.focus(body, false);
     }
 
-    /// End the active writing session and keep it in the history when it was real writing.
+    /// Bring back what the focus session set aside, once it is over.
+    fn settle_after_session(&mut self) {
+        if self.session.is_active() {
+            return;
+        }
+        self.session.menu_open = false;
+        self.session.margin_revealed = false;
+        if std::mem::take(&mut self.session.restore_sidebar) {
+            self.sidebar_open = true;
+        }
+    }
+
+    /// End the active focus session and keep it in the history when it was real writing.
     pub fn end_writing_session(&mut self, _tx: &mut Tx) {
         let now = now_seconds();
         if let Some(record) = self.session.finish(now) {
             if let Some(workspace) = self.workspace.as_ref() {
                 if let Err(error) = workspace.save_writing_session(&record) {
-                    eprintln!("Matilde: could not save the writing session: {error}");
+                    eprintln!("Matilde: could not save the focus session: {error}");
                 }
             }
         }
+        self.settle_after_session();
     }
 
     /// Record the open note's word count for the running session; true when the UI changed.
@@ -1452,8 +1509,8 @@ impl State {
             if let Some(workspace) = self.workspace.as_ref() {
                 let _ = workspace.save_writing_session(&record);
             }
-            return true;
         }
+        self.settle_after_session();
         true
     }
 
@@ -1531,6 +1588,7 @@ impl State {
         self.palette_open = false;
         self.assist_menu_open = false;
         self.more_menu_open = false;
+        self.session.menu_open = false;
         self.feedback.present();
     }
 
@@ -1796,7 +1854,7 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at_key(SYNC_WAKE, now + 0.12);
     }
 
-    // Writing session: tick the clock/word tally and keep a once-a-second wake armed.
+    // Focus session: tick the clock/word tally and keep a once-a-second wake armed.
     if state.session.is_active() {
         tx.wake_at_key(SESSION_WAKE, now + 1.0);
         if state.tick_writing_session(now_seconds()) {

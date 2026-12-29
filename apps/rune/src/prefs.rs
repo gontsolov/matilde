@@ -83,6 +83,8 @@ pub struct Preferences {
     pub text_size: f32,
     pub line_spacing: f32,
     pub spellcheck: bool,
+    /// During a focus session, soften every paragraph but the one being written.
+    pub soften_paragraphs: bool,
     /// The chosen notes folder, resolved when it was picked or first opened.
     pub workspace: Option<String>,
 }
@@ -94,6 +96,7 @@ impl Default for Preferences {
             text_size: DEFAULT_TEXT_SIZE,
             line_spacing: DEFAULT_LINE_SPACING,
             spellcheck: DEFAULT_SPELLCHECK,
+            soften_paragraphs: false,
             workspace: None,
         }
     }
@@ -142,6 +145,9 @@ impl Preferences {
             .and_then(|value| value.as_bool())
         {
             prefs.spellcheck = spellcheck;
+        }
+        if let Some(soften) = object.get("softenParagraphs").and_then(|value| value.as_bool()) {
+            prefs.soften_paragraphs = soften;
         }
         if let Some(workspace) = object.get("workspace").and_then(|value| value.as_str()) {
             if !workspace.trim().is_empty() {
@@ -383,6 +389,13 @@ impl State {
         self.post_change(Change::Preferences(self.prefs.clone()));
     }
 
+    /// Keep the choice for the next focus session, in every window.
+    pub fn toggle_soften_paragraphs(&mut self) {
+        self.prefs.soften_paragraphs = !self.prefs.soften_paragraphs;
+        self.save_prefs();
+        self.post_change(Change::Preferences(self.prefs.clone()));
+    }
+
     /// Flip between light and dark paper from a view that knows the currently drawn theme.
     pub fn toggle_appearance(&mut self, dark_now: bool) {
         self.set_appearance(if dark_now { Appearance::Light } else { Appearance::Dark });
@@ -402,6 +415,7 @@ mod tests {
         assert_eq!(prefs.text_size, 19.0);
         assert_eq!(prefs.line_spacing, 9.0);
         assert!(prefs.spellcheck);
+        assert!(!prefs.soften_paragraphs);
         assert_eq!(prefs.appearance, Appearance::System);
         assert_eq!(prefs.workspace, None);
     }
@@ -425,6 +439,7 @@ mod tests {
             text_size: 99.0,
             line_spacing: 0.0,
             spellcheck: false,
+            soften_paragraphs: true,
             workspace: Some("/tmp/notes".into()),
         }
         .sanitized();

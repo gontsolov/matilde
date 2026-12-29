@@ -126,7 +126,7 @@ impl State {
 // Rows and controls
 // ---------------------------------------------------------------------------
 
-fn setting_row(label: &str, control: El, p: Paper) -> El {
+pub(crate) fn setting_row(label: &str, control: El, p: Paper) -> El {
     row()
         .w_full()
         .min_h(36.0)
@@ -207,7 +207,7 @@ fn stepper(
         ))
 }
 
-fn switch(on: bool, label: &'static str, p: Paper, on_press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+pub(crate) fn switch(on: bool, label: &'static str, p: Paper, on_press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     el()
         .key(format!("switch-{}", label))
         .w(36.0)

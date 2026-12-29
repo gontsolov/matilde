@@ -149,11 +149,11 @@ impl State {
         }
         let active_family = self.notes[self.active].family_key();
         let mut rows: Vec<usize> = Vec::new();
-        for folder in &self.folders {
-            if !folder.is_empty() && self.is_folder_collapsed(folder) {
+        for folder in self.sidebar_folders() {
+            if self.is_folder_collapsed(&folder) {
                 continue;
             }
-            for (main, _) in self.families_in_folder(folder) {
+            for (main, _) in self.families_in_folder(&folder) {
                 rows.push(main);
             }
         }
@@ -175,20 +175,21 @@ impl State {
 
     // ---- Folders ----------------------------------------------------------
 
-    /// Create a folder (top level when parent is empty) and show it in the sidebar.
-    pub fn create_folder(&mut self, parent: &str, name: &str) -> std::result::Result<(), String> {
+    /// Create a folder (top level when parent is empty), show it in the sidebar and return its
+    /// path.
+    pub fn create_folder(&mut self, parent: &str, name: &str) -> std::result::Result<String, String> {
         self.flush_active();
         let workspace = self
             .workspace
             .as_ref()
             .ok_or_else(|| "The notes folder is unavailable.".to_string())?;
-        workspace
+        let created = workspace
             .create_folder(name, parent)
             .map_err(|error| error.to_string())?;
         self.refresh_library();
-        self.collapsed_folders.remove(parent);
+        self.reveal_folder(&created);
         self.post_change(Change::Library);
-        Ok(())
+        Ok(created)
     }
 
     /// Rename the last component of a folder and update every contained path.
@@ -316,7 +317,7 @@ impl State {
     }
 
     /// Apply the open library dialog. On error the dialog stays open with one quiet line.
-    pub fn submit_library_dialog(&mut self) {
+    pub fn submit_library_dialog(&mut self, tx: &mut Tx) {
         let Some(dialog) = self.library.dialog.take() else { return };
         match dialog {
             LibraryDialog::RenameNote { draft_id, name, .. } => {
@@ -333,7 +334,11 @@ impl State {
             }
             LibraryDialog::NewFolder { parent, name, .. } => {
                 match self.create_folder(&parent, &name.text) {
-                    Ok(()) => {}
+                    // In a long sidebar the new folder may be out of sight.
+                    Ok(created) => {
+                        self.sidebar_open = true;
+                        tx.scroll_into_view(format!("folder-row-{created}"));
+                    }
                     Err(error) => {
                         self.library.dialog = Some(LibraryDialog::NewFolder {
                             parent,
@@ -610,9 +615,9 @@ pub fn accept_file_import(el: El) -> El {
 // Dialogs and the folder context menu
 // ---------------------------------------------------------------------------
 
-fn dialog_keys(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn dialog_keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Enter && !ev.mods.shift {
-        s.submit_library_dialog();
+        s.submit_library_dialog(tx);
         return true;
     }
     if ev.key == Key::Escape {
@@ -648,17 +653,22 @@ pub fn dialog_overlay(s: &State, p: Paper, dark: bool) -> Option<El> {
         | LibraryDialog::RenameFolder { error, .. } => error.as_deref(),
     };
     let focused = name.focused;
+    let mut card = ui::Dialog::new("library-dialog", title);
+    if let LibraryDialog::NewFolder { parent, .. } = dialog {
+        if !parent.is_empty() {
+            card = card.subtitle(format!("Inside {}", parent.replace('/', " / ")));
+        }
+    }
     Some(
-        ui::Dialog::new("library-dialog", title)
-            .section(ui::field(label_text, None, input, focused, p))
+        card.section(ui::field(label_text, None, input, focused, p))
             .error(error)
             .on_key(dialog_keys)
             .footer(
                 None,
                 vec![
                     ui::ghost_button("Cancel", p, |s: &mut State, _tx| s.close_library_dialog()),
-                    ui::primary_button(action, true, p, |s: &mut State, _tx| {
-                        s.submit_library_dialog()
+                    ui::primary_button(action, true, p, |s: &mut State, tx| {
+                        s.submit_library_dialog(tx)
                     }),
                 ],
             )

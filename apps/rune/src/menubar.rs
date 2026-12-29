@@ -254,7 +254,7 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
     ));
     items.push(menu_item(
         "View",
-        "Start Writing Session",
+        "Focus Session\u{2026}",
         "view-writing-session",
         None,
         writing_session_action,
@@ -424,7 +424,7 @@ fn writing_session_action(s: &mut State, tx: &mut Tx) {
     if s.session.is_active() {
         s.end_writing_session(tx);
     } else if s.screen == Screen::Editor && !s.notes.is_empty() {
-        s.start_writing_session(tx);
+        s.session.open_setup();
     }
 }
 

@@ -2360,6 +2360,8 @@ impl State {
             || self.comparison.is_some()
             || self.assist.automatic_paused
             || self.assist.is_running()
+            // Matilde stays quiet during a focus session until asked.
+            || self.session.is_active()
         {
             return false;
         }
@@ -3116,7 +3118,8 @@ pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
         return None;
     }
     let (anchor, focus) = note.body.range();
-    if focus == anchor {
+    // A selected picture has no words to ask or comment about.
+    if focus == anchor || crate::images::image_selected(s, crate::pane::Pane::Main) {
         return None;
     }
     let body_key = format!("body-{}", note.id);

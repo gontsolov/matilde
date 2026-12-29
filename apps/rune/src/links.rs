@@ -481,9 +481,10 @@ pub fn paste_url_over_selection(s: &mut State, pane: Pane, text: &str) -> bool {
     }
     let (a, b) = edit.range();
     let (start, end) = if a <= b { (a, b) } else { (b, a) };
-    if start == end || end > edit.text.len() {
+    if start == end || end > edit.text.len() || crate::images::image_selected(s, pane) {
         return false;
     }
+    let Some(edit) = pane.edit_mut(s) else { return false };
     if !edit.text.is_char_boundary(start) || !edit.text.is_char_boundary(end) {
         return false;
     }

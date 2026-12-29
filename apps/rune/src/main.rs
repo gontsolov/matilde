@@ -51,11 +51,11 @@ use rune::{
 
 use crate::comments::MarginKey;
 use crate::exchange::ExportFormat;
-use crate::sessions::{session_chip, session_overlay, SessionModal};
+use crate::sessions::{session_menu, session_overlay, session_status, SessionModal};
 use crate::sync::ui::{sync_overlay, SyncStage};
 use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
-use crate::markdown::style_markdown_with;
+use crate::markdown::{current_paragraphs, style_markdown_with};
 use crate::pane::Pane;
 use crate::model::{Note, Notice, Screen, SidebarContextMenu, State, note_title_label, poll_state, sidebar_goal_label};
 use crate::theme::{
@@ -222,9 +222,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             find::close(s, tx);
             return true;
         }
-        if s.assist_menu_open || s.more_menu_open {
+        if s.assist_menu_open || s.more_menu_open || s.session.menu_open {
             s.assist_menu_open = false;
             s.more_menu_open = false;
+            s.session.menu_open = false;
             return true;
         }
         if s.stash.is_open {
@@ -309,7 +310,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(sync_overlay(&s.sync, p, dark));
     }
     if s.session.modal != SessionModal::None {
-        root = root.child(session_overlay(&s.session, p, dark));
+        root = root.child(session_overlay(s, p, dark));
     }
     if s.feedback.open {
         root = root.child(feedback::feedback_modal(s, p, dark));
@@ -629,7 +630,17 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         .map(|note| note.family_key())
         .unwrap_or_default();
     let sidebar_w = if s.sidebar_open { SIDEBAR_WIDTH } else { 0.0 };
-    let mut sidebar_list = col().w_full().gap(2.0).px(8.0).pt(4.0).pb(16.0);
+    let mut sidebar_list = col()
+        .key("sidebar-list")
+        .w_full()
+        .gap(2.0)
+        .px(8.0)
+        .pt(4.0)
+        .pb(16.0)
+        // Right-clicking the empty space below the notes offers the same as "Documents".
+        .on_secondary_press(|s: &mut State, pt: PointerPress, _tx: &mut Tx| {
+            open_folder_menu(s, "", pt)
+        });
     sidebar_list = sidebar_list
         .child(sidebar_nav_row(
             "sb-home",
@@ -653,43 +664,31 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                 tx.instant();
             },
         ));
-    let root_drop = s.library.drop_target.as_deref() == Some("");
-    let mut documents_header = row()
-        .key("folder-row-top")
-        .w_full()
-        .h(30.0)
-        .mt(6.0)
-        .px(8.0)
-        .gap(2.0)
-        .center_y()
-        .radius(6.0)
-        .fill(if root_drop { p.accent.alpha(0.10) } else { Color::TRANSPARENT })
-        .on_secondary_press(|s: &mut State, pt: PointerPress, _tx: &mut Tx| {
-            s.sidebar_context_menu = None;
-            s.sidebar_focused = true;
-            s.library.folder_menu = Some(library::FolderMenu {
-                folder: String::new(),
-                x: pt.x,
-                y: pt.y,
-            });
-        })
-        .child(
-            text("Documents")
-                .font(ui_font(11.0, 600.0))
-                .color(p.muted)
-                .grow(1.0),
-        );
+    let mut documents_header = section_row(
+        "folder-row-top",
+        s.library.drop_target.as_deref() == Some(""),
+        0.0,
+        p,
+    )
+    .on_secondary_press(|s: &mut State, pt: PointerPress, _tx: &mut Tx| open_folder_menu(s, "", pt))
+    .child(section_label("Documents", p).grow(1.0))
+    .child(section_action(
+        &icons::FOLDER_PLUS,
+        "New Folder",
+        p,
+        |s: &mut State, _tx: &mut Tx| s.open_new_folder_dialog(""),
+    ));
     documents_header = library::accept_note_drop(documents_header, "");
     sidebar_list = sidebar_list.child(documents_header);
-    for folder in &s.folders {
-        let is_root = folder.is_empty();
-        let collapsed = !is_root && s.is_folder_collapsed(folder);
-        if !is_root {
+    for folder in &s.sidebar_folders() {
+        let collapsed = s.is_folder_collapsed(folder);
+        if !folder.is_empty() {
             sidebar_list = sidebar_list.child(folder_header(s, folder, collapsed, p));
         }
         if collapsed {
             continue;
         }
+        let indent = folder_indent(folder);
         for (main_index, count) in s.families_in_folder(folder) {
             let note = &s.notes[main_index];
             sidebar_list = sidebar_list.child(sidebar_family_row(
@@ -697,6 +696,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                 note,
                 count,
                 s.screen == Screen::Editor && note.family_key() == active_family,
+                indent,
                 p,
             ));
         }
@@ -821,102 +821,107 @@ fn sidebar_view(s: &State, p: Paper) -> El {
     sidebar
 }
 
-fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
-    let is_root = folder.is_empty();
-    let label = if is_root {
-        "NOTES".to_string()
-    } else {
-        folder.to_uppercase()
-    };
-    let chevron = if collapsed { "▸" } else { "▾" };
-    let toggle_folder = folder.to_string();
-    let hover_folder = folder.to_string();
+/// How far a folder's rows step in: subfolders sit a little to the right of the folder they are in.
+const FOLDER_INDENT: f32 = 12.0;
 
-    let toggle = row()
+fn folder_indent(folder: &str) -> f32 {
+    // Deep trees stop stepping in, so names keep their room.
+    folder.matches('/').count().min(5) as f32 * FOLDER_INDENT
+}
+
+fn open_folder_menu(s: &mut State, folder: &str, at: PointerPress) {
+    s.sidebar_context_menu = None;
+    s.sidebar_focused = true;
+    s.library.folder_menu = Some(library::FolderMenu { folder: folder.to_string(), x: at.x, y: at.y });
+}
+
+/// The one look of every section row in the sidebar, "Documents" and folders alike. Its height is
+/// fixed, so nothing below moves when its controls appear.
+fn section_row(key: impl Into<String>, drop_target: bool, indent: f32, p: Paper) -> El {
+    row()
+        .key(key.into())
+        .w_full()
+        .h(28.0)
+        .mt(6.0)
+        .pl(8.0 + indent)
+        .pr(3.0)
+        .gap(2.0)
+        .center_y()
+        .radius(6.0)
+        .fill(if drop_target { p.accent.alpha(0.10) } else { Color::TRANSPARENT })
+}
+
+fn section_label(name: &str, p: Paper) -> El {
+    text(name.to_string()).font(ui_font(11.0, 600.0)).color(p.muted).min_w(0.0).truncate()
+}
+
+fn section_action(
+    glyph: &'static Icon,
+    label: &str,
+    p: Paper,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    icon_button(glyph, label, 24.0, 15.0, p, on_press)
+}
+
+fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
+    let name = folder.rsplit('/').next().unwrap_or(folder);
+    let hovered = s.hover_folder.as_deref() == Some(folder);
+    let toggled = folder.to_string();
+    let mut toggle = row()
         .key(format!("folder-toggle-{folder}"))
         .grow(1.0)
         .min_w(0.0)
+        .h_full()
         .center_y()
-        .gap(5.0)
+        .gap(3.0)
         .cursor(Cursor::Pointer)
+        .role("button")
+        .label(format!("{name}, {}", if collapsed { "closed" } else { "open" }))
         .on_press(move |s: &mut State| {
             s.sidebar_focused = true;
-            s.toggle_folder(&toggle_folder);
+            s.toggle_folder(&toggled);
         })
-        .child(
-            text(chevron)
-                .font(ui_font(9.5, 500.0))
-                .color(p.muted.alpha(0.65)),
-        )
-        .child(
-            text(label)
-                .font(
-                    ui_font(10.5, if is_root { 600.0 } else { 500.0 }).tracking(if is_root {
-                        0.8
-                    } else {
-                        0.2
-                    }),
-                )
-                .color(p.muted.alpha(0.85))
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        );
+        .child(section_label(name, p));
+    // A closed folder always shows its arrow; an open one only under the pointer.
+    if collapsed || hovered {
+        let glyph = if collapsed { &icons::CHEVRON_RIGHT } else { &icons::CHEVRON_DOWN };
+        toggle = toggle.child(icon(glyph, 12.0).color(p.muted.alpha(0.75)));
+    }
 
-    let drop_highlight = s.library.drop_target.as_deref() == Some(folder);
-    let folder_for_menu = folder.to_string();
-    let mut header = row()
-        .key(format!("folder-row-{folder}"))
-        .w_full()
-        .center_y()
-        .gap(4.0)
-        .px(8.0)
-        .pt(if is_root { 8.0 } else { 10.0 })
-        .pb(4.0)
-        .radius(6.0)
-        .fill(if drop_highlight {
-            p.accent.alpha(0.10)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(p.ink.alpha(0.04))
-        .on_hover_change(move |s: &mut State, inside, _tx| {
-            if inside {
-                s.hover_folder = Some(hover_folder.clone());
-            } else if s.hover_folder.as_deref() == Some(hover_folder.as_str()) {
-                s.hover_folder = None;
-            }
-        })
-        .on_secondary_press(move |s: &mut State, pt: PointerPress, _tx: &mut Tx| {
-            s.sidebar_context_menu = None;
-            s.sidebar_focused = true;
-            s.library.folder_menu = Some(library::FolderMenu {
-                folder: folder_for_menu.clone(),
-                x: pt.x,
-                y: pt.y,
-            });
-        })
-        .child(toggle);
+    let hover_key = folder.to_string();
+    let menu_folder = folder.to_string();
+    let mut header = section_row(
+        format!("folder-row-{folder}"),
+        s.library.drop_target.as_deref() == Some(folder),
+        folder_indent(folder),
+        p,
+    )
+    .on_hover_change(move |s: &mut State, inside, _tx| {
+        if inside {
+            s.hover_folder = Some(hover_key.clone());
+        } else if s.hover_folder.as_deref() == Some(hover_key.as_str()) {
+            s.hover_folder = None;
+        }
+    })
+    .on_secondary_press(move |s: &mut State, pt: PointerPress, _tx: &mut Tx| {
+        open_folder_menu(s, &menu_folder, pt)
+    })
+    .child(toggle);
 
-    if s.hover_folder.as_deref() == Some(folder) {
-        let folder_for_add = folder.to_string();
+    if hovered {
+        let target = folder.to_string();
         header = header.child(
-            el().key(format!("folder-add-{folder}"))
-                .px(5.0)
-                .py(1.0)
-                .radius(5.0)
-                .hover(p.ink.alpha(0.09))
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
+            section_action(
+                &icons::PLUS,
+                &format!("New note in {name}"),
+                p,
+                move |s: &mut State, tx: &mut Tx| {
                     s.sidebar_focused = true;
-                    let folder = folder_for_add.clone();
-                    s.create_note_in_folder(&folder, tx);
-                })
-                .child(
-                    text("+")
-                        .font(ui_font(12.0, 500.0))
-                        .color(p.muted.alpha(0.85)),
-                ),
+                    s.create_note_in_folder(&target, tx);
+                },
+            )
+            .key(format!("folder-add-{folder}")),
         );
     }
     library::accept_note_drop(header, folder)
@@ -927,6 +932,7 @@ fn sidebar_family_row(
     note: &Note,
     branch_count: usize,
     selected: bool,
+    indent: f32,
     p: Paper,
 ) -> El {
     let title = note_title_label(&note.title.text);
@@ -953,7 +959,8 @@ fn sidebar_family_row(
     let row = col()
         .key(format!("sb-note-{}", note.id))
         .w_full()
-        .px(8.0)
+        .pl(8.0 + indent)
+        .pr(8.0)
         .py(6.0)
         .gap(3.0)
         .radius(8.0)
@@ -981,6 +988,7 @@ fn sidebar_family_row(
             s.sidebar_focused = true;
             s.assist_menu_open = false;
             s.more_menu_open = false;
+            s.session.menu_open = false;
             s.switcher_open = false;
             s.library.folder_menu = None;
             s.sidebar_context_menu = Some(SidebarContextMenu {
@@ -1319,6 +1327,12 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     let body_caret = active_note.body.focused.then(|| active_note.body.range());
     let mut styled = style_markdown_with(&active_note.body.text, body_caret, p, s.prefs.scale());
     comments::apply_highlights(&mut styled, s, active_idx, p);
+    // A focus session can soften every paragraph but the one being written.
+    let keep = (s.session.is_active() && s.prefs.soften_paragraphs)
+        .then(|| current_paragraphs(&active_note.body.text, active_note.body.range()));
+    if let Some(keep) = &keep {
+        styled.soften_outside(keep.clone(), active_note.body.text.len(), p.ink);
+    }
     styled
         .conceal
         .extend(images::conceal_ranges(s, Pane::Main));
@@ -1345,18 +1359,19 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .spellcheck(s.spellcheck)
         .spellcheck_skip(spellcheck::skipped(&active_note.body))
         .pill_inline_image(move |id| pill_images.get(id).cloned())
-        .pill_style(images::pill_style(p))
+        .pill_style(images::pill_style(s, Pane::Main, p))
         .pill_copy_text(move |id| pill_copy.get(id).cloned())
         .text_highlights(
-            comments::passage_highlights(s, active_idx, p)
+            comments::passage_highlights(s, active_idx, keep.as_ref(), p)
                 .into_iter()
                 .chain(checklist::marker_highlights(&body_key, &styled.checkboxes))
+                .chain(images::selection_markers(s, Pane::Main))
                 .chain(find::highlights(s, Pane::Main, p)),
         )
         .w_full()
         .min_h(520.0)
         .color(p.ink)
-        .caret(p.accent, p.accent.alpha(0.20))
+        .caret(p.accent, images::selection_color(s, Pane::Main, p))
         .on_focus_change(|s: &mut State, focused, _tx| {
             if focused {
                 s.close_margin();
@@ -1366,9 +1381,12 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .on_edit(move |s: &mut State| &mut s.notes[active_idx].body)
         .on_input_change(|s: &mut State, tx: &mut Tx| {
             find::refresh(s, tx);
-            images::refresh(s);
+            images::edited(s);
         })
         .on_input_selection(|s: &mut State, _tx: &mut Tx| images::apply_marks(s))
+        .on_pill_press(|s: &mut State, id, _press, tx: &mut Tx| {
+            images::press(s, Pane::Main, id, tx)
+        })
         .on_input_press(|s: &mut State, press, tx: &mut Tx| {
             links::press_open_link(s, Pane::Main, press, tx)
         })
@@ -1387,7 +1405,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 }
                 return true;
             }
-            handle_editor_key(&mut s.notes[active_idx].body, ev)
+            images::handle_key(s, Pane::Main, ev)
+                || handle_editor_key(&mut s.notes[active_idx].body, ev)
         })
         .on_pressing_change(|s: &mut State, pressing, tx| {
             if !pressing {
@@ -1403,6 +1422,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         s.prefs.scale(),
         move |s: &mut State| s.notes.get_mut(active_idx).map(|note| &mut note.body),
     );
+    let body_input =
+        images::with_selection_frames(body_input, s, Pane::Main, &body_key, body_avail, cx, p);
 
     let mut writing_column = col()
         .w_full()
@@ -1430,7 +1451,10 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .child(body_input.instant_changes());
 
     let split = s.comparison.is_some();
-    let has_margin = !split && comments::has_margin_items(s, active_idx);
+    // Comments step aside for a focus session until one of them is used.
+    let margin_aside =
+        s.session.is_active() && !s.session.margin_revealed && s.assist.open_margin.is_none();
+    let has_margin = !split && !margin_aside && comments::has_margin_items(s, active_idx);
     let mut page_group = row()
         .key("page-group")
         .w_full()
@@ -1484,7 +1508,10 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             ))
     };
 
-    let dimmed = s.toolbar_dimmed && !s.assist_menu_open && !s.more_menu_open;
+    let dimmed = s.toolbar_dimmed
+        && !s.assist_menu_open
+        && !s.more_menu_open
+        && !s.session.menu_open;
     let base_tint = if dimmed { p.muted.alpha(0.30) } else { p.muted };
     let assist_tint = if s.assist_menu_open || s.assist.is_running() {
         p.accent
@@ -1494,6 +1521,14 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     let stash_tint = if s.stash.is_open { p.accent } else { base_tint };
     let more_tint = if s.more_menu_open { p.accent } else { base_tint };
 
+    // The session's time or words show beside its ring only while they clear the writing.
+    let status_label = cx
+        .layout("editor-top-bar")
+        .zip(cx.layout(&body_key))
+        .is_some_and(|(bar, body)| {
+            body[0] + body[2] + SESSION_STATUS_ROOM <= bar[0] + bar[2]
+        });
+
     let top_actions = row()
         .key("editor-top-actions")
         .gap(4.0)
@@ -1502,6 +1537,11 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             if inside {
                 s.toolbar_dimmed = false;
             }
+        })
+        .child(if s.session.is_active() {
+            session_status(&s.session, status_label, base_tint, if dimmed { 0.45 } else { 1.0 }, p)
+        } else {
+            el()
         })
         .child(quiet_icon_button(
             if s.assist.is_running() {
@@ -1524,10 +1564,11 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             |s, _tx| {
                 s.toolbar_dimmed = false;
                 s.more_menu_open = false;
+                s.session.menu_open = false;
                 s.switcher_open = false;
                 s.assist_menu_open = !s.assist_menu_open;
             },
-        ))
+        ).key("top-ask"))
         .child(quiet_icon_button(
             &icons::INBOX,
             "Stash · ⇧⌘J",
@@ -1538,9 +1579,10 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 s.toolbar_dimmed = false;
                 s.assist_menu_open = false;
                 s.more_menu_open = false;
+                s.session.menu_open = false;
                 s.stash_toggle(tx);
             },
-        ))
+        ).key("top-stash"))
         .child(quiet_icon_button(
             &icons::DOTS,
             "More actions",
@@ -1551,9 +1593,10 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 s.toolbar_dimmed = false;
                 s.assist_menu_open = false;
                 s.switcher_open = false;
+                s.session.menu_open = false;
                 s.more_menu_open = !s.more_menu_open;
             },
-        ));
+        ).key("top-more"));
 
     let top_bar = el()
         .key("editor-top-bar")
@@ -1569,17 +1612,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .center_y()
                 .justify_between()
                 .window_drag()
-                .child(
-                    row()
-                        .center_y()
-                        .gap(6.0)
-                        .child(collapsed_controls)
-                        .child(if s.session.is_active() {
-                            session_chip(&s.session, p, crate::workspace::now_seconds())
-                        } else {
-                            el()
-                        }),
-                )
+                .child(collapsed_controls)
                 .child(top_actions)
                 .absolute(0.0, 0.0),
         )
@@ -1602,6 +1635,9 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .child(top_bar);
     if s.assist_menu_open {
         stage = stage.child(assist_menu_popover(s, p));
+    }
+    if s.session.menu_open && s.session.is_active() {
+        stage = stage.child(top_menu_shell("session-menu-shell", 118.0, session_menu(s, p)));
     }
     if s.more_menu_open {
         stage = stage.child(more_menu_popover(s, compare_label, p));
@@ -1708,6 +1744,10 @@ fn quiet_icon_button(
         .child(icon(glyph, 17.0).color(tint))
 }
 
+/// Room the session's status needs right of the writing: its longest label, the three
+/// controls beside it and their inset.
+const SESSION_STATUS_ROOM: f32 = 276.0;
+
 fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
     ui::floating(el())
         .key(key)
@@ -1717,6 +1757,7 @@ fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
         .on_press(|s: &mut State, _tx: &mut Tx| {
             s.assist_menu_open = false;
             s.more_menu_open = false;
+            s.session.menu_open = false;
         })
         .child(
             row()
@@ -1761,9 +1802,9 @@ fn assist_menu_popover(s: &State, p: Paper) -> El {
 fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
     let session_active = s.session.is_active();
     let session_label = if session_active {
-        "End Writing Session"
+        "End Focus Session"
     } else {
-        "Start Writing Session"
+        sessions::copy::START_TITLE
     };
     let compare_title = if compare_label == "Compare" {
         "Compare Drafts"
@@ -1777,6 +1818,7 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
         }))
         .child(ui::menu_row("Branch Draft", "⇧⌘B", false, p, |s, _tx| {
             s.more_menu_open = false;
+            s.session.menu_open = false;
             s.sidebar_focused = false;
             s.branch_active();
         }))
@@ -1911,6 +1953,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .key(body_key.clone())
         .text_highlights(
             checklist::marker_highlights(&body_key, &styled.checkboxes)
+                .chain(images::selection_markers(s, Pane::Comparison))
                 .chain(find::highlights(s, Pane::Comparison, p)),
         )
         .label("Comparison editor")
@@ -1922,12 +1965,12 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .spellcheck(s.spellcheck)
         .spellcheck_skip(spellcheck::skipped(&comparison.body))
         .pill_inline_image(move |id| pill_images.get(id).cloned())
-        .pill_style(images::pill_style(p))
+        .pill_style(images::pill_style(s, Pane::Comparison, p))
         .pill_copy_text(move |id| pill_copy.get(id).cloned())
         .w_full()
         .min_h(480.0)
         .color(p.ink)
-        .caret(p.accent, p.accent.alpha(0.20))
+        .caret(p.accent, images::selection_color(s, Pane::Comparison, p))
         .on_focus_change(|s: &mut State, focused, _tx| {
             if focused {
                 s.sidebar_focused = false;
@@ -1936,9 +1979,12 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .on_edit(|s: &mut State| &mut s.comparison.as_mut().unwrap().body)
         .on_input_change(|s: &mut State, tx: &mut Tx| {
             find::refresh(s, tx);
-            images::refresh(s);
+            images::edited(s);
         })
         .on_input_selection(|s: &mut State, _tx: &mut Tx| images::apply_marks(s))
+        .on_pill_press(|s: &mut State, id, _press, tx: &mut Tx| {
+            images::press(s, Pane::Comparison, id, tx)
+        })
         .on_input_press(|s: &mut State, press, tx: &mut Tx| {
             links::press_open_link(s, Pane::Comparison, press, tx)
         })
@@ -1950,6 +1996,9 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
             images::on_drop_files(s, Pane::Comparison, paths);
         })
         .on_input_key(|s: &mut State, ev, _tx| {
+            if images::handle_key(s, Pane::Comparison, ev) {
+                return true;
+            }
             if let Some(comparison) = s.comparison.as_mut() {
                 handle_editor_key(&mut comparison.body, ev)
             } else {
@@ -1965,6 +2014,8 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         s.prefs.scale(),
         |s: &mut State| s.comparison.as_mut().map(|comparison| &mut comparison.body),
     );
+    let body_input =
+        images::with_selection_frames(body_input, s, Pane::Comparison, &body_key, body_avail, cx, p);
 
     let mut column = col()
         .w_full()
@@ -2102,7 +2153,14 @@ fn palette_groups(s: &State) -> PaletteGroups {
     let mut actions = Vec::new();
     let mut push_action =
         |target: PaletteTarget, title: String, trailing: Option<&str>, icon: &'static Icon| {
-            if query.is_empty() || title.to_lowercase().contains(&query) {
+            let also_known_as = match target {
+                PaletteTarget::StartWritingSession => "writing session",
+                _ => "",
+            };
+            if query.is_empty()
+                || title.to_lowercase().contains(&query)
+                || also_known_as.contains(&query)
+            {
                 actions.push(PaletteItem {
                     target,
                     title,
@@ -2220,12 +2278,15 @@ fn palette_groups(s: &State) -> PaletteGroups {
         None,
         &icons::SUN_MOON,
     );
-    push_action(
-        PaletteTarget::StartWritingSession,
-        crate::sessions::copy::START_TITLE.to_string(),
-        None,
-        &icons::HOURGLASS,
-    );
+    let session_active = s.session.is_active();
+    if session_active || (s.screen == Screen::Editor && !s.notes.is_empty()) {
+        push_action(
+            PaletteTarget::StartWritingSession,
+            if session_active { "End Focus Session" } else { sessions::copy::START_TITLE }.to_string(),
+            None,
+            &icons::HOURGLASS,
+        );
+    }
     if s.can_share() {
         push_action(
             PaletteTarget::ShareNote,
@@ -2401,7 +2462,9 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
         }
         PaletteTarget::StartWritingSession => {
             s.palette_open = false;
-            if !s.session.is_active() {
+            if s.session.is_active() {
+                s.end_writing_session(tx);
+            } else {
                 s.session.open_setup();
             }
         }
@@ -2875,6 +2938,47 @@ fn folders_scene() -> State {
     state
 }
 
+fn nested_folders_scene() -> State {
+    let mut state = folders_scene();
+    state.folders = vec![
+        String::new(),
+        "Essays".into(),
+        "Essays 2".into(),
+        "Essays/Berlin".into(),
+        "Essays/Berlin/Winter".into(),
+        "Journal".into(),
+    ];
+    state.notes[1].folder = "Essays/Berlin".into();
+    state.notes[2].folder = "Essays/Berlin/Winter".into();
+    state.collapsed_folders.insert("Journal".into());
+    state.hover_folder = Some("Essays/Berlin".into());
+    state
+}
+
+fn image_scene() -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.active = 0;
+    state.theme_override = Some(false);
+    if let Ok(root) = std::env::var("MATILDE_SCENE_WORKSPACE") {
+        let store = std::path::Path::new(&root).join(".store");
+        if let Ok(opened) = crate::workspace::Workspace::open(root.as_ref(), &store) {
+            if let Ok(loaded) = State::loaded(opened) {
+                state = loaded;
+                state.screen = Screen::Editor;
+                state.theme_override = Some(false);
+                let body = &mut state.notes[0].body;
+                if let Some(start) = body.text.find("![") {
+                    let end = body.text[start..].find(char::is_control).map_or(body.text.len(), |i| start + i);
+                    body.set_selection(start, end);
+                    body.focused = true;
+                }
+            }
+        }
+    }
+    state
+}
+
 fn switcher_scene() -> State {
     let mut state = folders_scene();
     state.notes[0].family = "berlin".into();
@@ -2934,6 +3038,22 @@ fn comparison_scene(dark: bool) -> State {
     state
 }
 
+/// A focus session five minutes in, with its sidebar set aside.
+fn session_scene(soften: bool) -> State {
+    let mut s = State::default();
+    s.screen = Screen::Editor;
+    s.theme_override = Some(false);
+    s.sidebar_open = false;
+    s.prefs.soften_paragraphs = soften;
+    let now = crate::workspace::now_seconds();
+    s.session.goal = sessions::SessionGoal::Minutes(25);
+    s.session.start(now - 300.0, "draft", "Why I Love Berlin in November", 520);
+    s.session.tick(now, "draft", "Why I Love Berlin in November", 590);
+    let caret = s.notes[0].body.text.char_indices().nth(200).map_or(0, |(at, _)| at);
+    s.notes[0].body.set_selection(caret, caret);
+    s
+}
+
 fn main() {
     updates::packaging_self_test();
     rune::gpu::register_wgsl_compiler();
@@ -2972,6 +3092,12 @@ fn main() {
             }),
             ("folders", |s| {
                 *s = folders_scene();
+            }),
+            ("folders-nested", |s| {
+                *s = nested_folders_scene();
+            }),
+            ("image-selected", |s| {
+                *s = image_scene();
             }),
             ("switcher", |s| {
                 *s = switcher_scene();
@@ -3178,14 +3304,15 @@ fn main() {
                 body.set_selection(36, 50);
                 s.notes[0].body = body;
             }),
-            ("session-active", |s| {
-                *s = State::default();
-                s.screen = Screen::Editor;
-                s.theme_override = Some(false);
-                let now = crate::workspace::now_seconds();
-                s.session.goal = crate::sessions::SessionGoal::Minutes(25);
-                s.session.start(now - 300.0, "draft", "Why I Love Berlin in November", 520);
-                s.session.tick(now, "draft", "Why I Love Berlin in November", 590);
+            ("session-active", |s| *s = session_scene(false)),
+            ("session-softened", |s| *s = session_scene(true)),
+            ("session-softened-dark", |s| {
+                *s = session_scene(true);
+                s.theme_override = Some(true);
+            }),
+            ("session-menu", |s| {
+                *s = session_scene(false);
+                s.session.menu_open = true;
             }),
         ],
         poll: Some(poll_state),
@@ -3510,6 +3637,86 @@ mod surface_tests {
     }
 
     #[test]
+    fn a_focus_session_sets_the_sidebar_and_comments_aside_until_it_ends() {
+        let mut runtime = editor();
+        let id = runtime.state.add_private_comment_range(20..60).unwrap();
+        *runtime.state.private_comment_editor_mut(id).unwrap() = TextEdit::new("Nice line");
+        runtime.update(|s, _tx| s.close_margin());
+        settle(&mut runtime);
+        let card = format!("margin-private-{id}");
+        assert!(runtime.state.sidebar_open);
+        assert!(runtime.presented(&card).is_some());
+
+        runtime.update(|s, tx| s.start_writing_session(tx));
+        settle(&mut runtime);
+        assert!(!runtime.state.sidebar_open);
+        assert!(runtime.presented(&card).is_none());
+        assert!(runtime.state.notes[0].body.focused, "you can write straight away");
+
+        // Opening the commented passage brings the margin back for the rest of the session.
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let rect = runtime.text_range_rects(&body, 20..60)[0];
+        click_at(&mut runtime, rect[0] + 60.0, rect[1] + rect[3] / 2.0);
+        assert!(runtime.presented(&card).is_some());
+        runtime.update(|s, _tx| s.close_margin());
+        settle(&mut runtime);
+        assert!(runtime.presented(&card).is_some());
+
+        runtime.update(|s, tx| s.end_writing_session(tx));
+        settle(&mut runtime);
+        assert!(runtime.state.sidebar_open);
+        assert!(!runtime.state.session.margin_revealed);
+        assert!(runtime.presented(&card).is_some());
+    }
+
+    #[test]
+    fn the_session_status_sits_clear_of_the_writing_and_its_menu_ends_the_session() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            s.session.goal = sessions::SessionGoal::Minutes(25);
+            s.start_writing_session(tx);
+        });
+        settle(&mut runtime);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let (text, _) = runtime.presented(&body).unwrap();
+        let (status, _) = runtime.presented("session-status").unwrap();
+        assert!(status[0] >= text[0] + text[2], "it covers the writing: {status:?} {text:?}");
+        assert!(status[2] > 80.0, "the time left is written out");
+
+        click_at(&mut runtime, status[0] + 12.0, status[1] + 15.0);
+        assert!(runtime.state.session.menu_open);
+        runtime.update(|s, tx| {
+            handle_global_key(s, &KeyEvent { key: Key::Escape, mods: rune::Mods::NONE }, tx);
+        });
+        settle(&mut runtime);
+        assert!(!runtime.state.session.menu_open);
+        assert!(runtime.state.session.is_active());
+
+        click_at(&mut runtime, status[0] + 12.0, status[1] + 15.0);
+        let (menu, _) = runtime.presented("session-menu-card").unwrap();
+        click_at(&mut runtime, menu[0] + 40.0, menu[1] + menu[3] - 18.0);
+        assert!(!runtime.state.session.is_active());
+        assert!(runtime.state.sidebar_open);
+        assert!(runtime.presented("session-status").is_none());
+    }
+
+    #[test]
+    fn a_reached_goal_brings_the_sidebar_back() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            s.session.goal = sessions::SessionGoal::Words(10);
+            s.start_writing_session(tx);
+        });
+        assert!(!runtime.state.sidebar_open);
+        runtime.state.notes[0].body.text.push_str(&" word".repeat(10));
+        let now = crate::workspace::now_seconds();
+        runtime.state.tick_writing_session(now);
+        assert!(!runtime.state.session.is_active());
+        assert!(runtime.state.sidebar_open);
+        assert_eq!(runtime.state.session.modal, SessionModal::Summary);
+    }
+
+    #[test]
     fn clicking_commented_text_or_its_card_opens_it() {
         let mut runtime = editor();
         let id = runtime.state.add_private_comment_range(20..60).unwrap();
@@ -3686,6 +3893,59 @@ mod surface_tests {
                 .join(format!("{}.md", crate::workspace::WELCOME_TITLE))
                 .exists()
         );
+    }
+
+    #[test]
+    fn folders_are_created_from_the_sidebar_and_rows_never_jump() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("Essays")).unwrap();
+        let state = workspace_state(root.path(), store.path(), "Note.md", "words");
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        settle(&mut runtime);
+
+        click_button(&mut runtime, "folder-row-top", "New Folder");
+        settle(&mut runtime);
+        press_key(&mut runtime, Key::Text("Letters".into()));
+        press_key(&mut runtime, Key::Enter);
+        assert!(root.path().join("Letters").is_dir());
+        assert!(runtime.presented("folder-row-Letters").is_some(), "an empty folder has a row");
+
+        // Subfolders come from the folder's own menu, and sit under it.
+        runtime.update(|s, _tx| s.toggle_folder("Essays"));
+        runtime.update(|s, _tx| s.open_new_folder_dialog("Essays"));
+        settle(&mut runtime);
+        press_key(&mut runtime, Key::Text("Berlin".into()));
+        press_key(&mut runtime, Key::Enter);
+        assert!(root.path().join("Essays/Berlin").is_dir());
+        assert!(runtime.presented("folder-row-Essays/Berlin").is_some(), "its folder opens to show it");
+
+        // Hovering shows the controls without moving anything.
+        let before = runtime.presented("folder-row-Essays/Berlin").unwrap().0;
+        let top = runtime.presented("folder-row-Essays").unwrap().0;
+        let documents = runtime.presented("folder-row-top").unwrap().0;
+        assert_eq!(top[3], documents[3], "one height for every section");
+        runtime.update(|s, _tx| s.hover_folder = Some("Essays".into()));
+        settle(&mut runtime);
+        assert!(runtime.presented("folder-add-Essays").is_some());
+        assert_eq!(runtime.presented("folder-row-Essays").unwrap().0, top);
+        assert_eq!(runtime.presented("folder-row-Essays/Berlin").unwrap().0, before);
+    }
+
+    #[test]
+    fn subfolders_follow_their_folder_and_fold_away_with_it() {
+        let mut state = nested_folders_scene();
+        assert_eq!(
+            state.sidebar_folders(),
+            ["", "Essays", "Essays/Berlin", "Essays/Berlin/Winter", "Essays 2", "Journal"]
+        );
+        state.toggle_folder("Essays");
+        assert_eq!(state.sidebar_folders(), ["", "Essays", "Essays 2", "Journal"]);
+        state.toggle_folder("Essays/Berlin");
+        state.reveal_folder("Essays/Berlin/Winter");
+        assert_eq!(state.sidebar_folders().len(), 6);
+        assert!(state.is_folder_collapsed("Journal"));
     }
 
     #[test]
@@ -4127,7 +4387,7 @@ mod surface_tests {
     }
 
     #[test]
-    fn images_render_inline_and_reveal_their_markdown_under_the_caret() {
+    fn images_render_inline_and_a_click_selects_them_whole() {
         let root = tempfile::tempdir().unwrap();
         let store = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join(".assets")).unwrap();
@@ -4168,24 +4428,108 @@ mod surface_tests {
         let plain_y = plain.text_range_rects(&plain_body, plain_last..plain_last + 4)[0][1];
         assert!(with_image_y - plain_y > 40.0, "image adds {} points", with_image_y - plain_y);
 
-        // Clicking the image line puts the caret on it and shows the raw Markdown again.
+        // A click selects the whole picture and never shows its Markdown.
         let rect = runtime.text_range_rects(&body_key, image_range.clone())[0];
-        click_at(&mut runtime, rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
-        let (a, b) = runtime.state.notes[0].body.range();
-        assert!(a <= b.max(a) && runtime.state.notes[0].body.focused, "clicking the picture focuses the writing");
-        assert!(
-            runtime.state.notes[0].body.marks().is_empty(),
-            "raw Markdown shows under the caret (caret {a:?})"
-        );
-        let revealed = runtime.text_range_rects(&body_key, image_range.clone());
-        assert!(!revealed.is_empty() && revealed[0][3] < 45.0, "revealed line {:?}", revealed);
+        for _ in 0..2 {
+            click_at(&mut runtime, rect[0] + 40.0, rect[1] + rect[3] / 2.0);
+            settle(&mut runtime);
+            let body = &runtime.state.notes[0].body;
+            assert!(body.focused);
+            assert_eq!(body.range(), (image_range.start, image_range.end));
+            assert_eq!(body.marks().len(), 1, "still a picture");
+        }
+        assert!(runtime.text_range_rects(&body_key, image_range.clone())[0][3] >= 55.0);
+        assert!(runtime.presented(&format!("{body_key}-image-frame-0")).is_some(), "selection shows");
+        assert!(runtime.presented("selection-pill").is_none(), "no words to ask about");
 
-        // Moving the caret away brings the image back.
+        // Arrows step off it, and back onto it.
+        press_key(&mut runtime, Key::Down);
+        assert_eq!(runtime.state.notes[0].body.range(), (image_range.end + 1, image_range.end + 1));
+        assert!(runtime.presented(&format!("{body_key}-image-frame-0")).is_none());
+        press_key(&mut runtime, Key::Up);
+        assert_eq!(runtime.state.notes[0].body.range(), (image_range.start, image_range.end));
+        press_key(&mut runtime, Key::Up);
+        assert_eq!(runtime.state.notes[0].body.range(), (image_range.start - 1, image_range.start - 1));
+
+        // Backspace takes the whole picture, and one undo brings it back.
+        press_key(&mut runtime, Key::Down);
+        press_key(&mut runtime, Key::Backspace);
+        assert_eq!(runtime.state.notes[0].body.text, "First line\n\n\n\nLast line\n");
         runtime.update(|s, _tx| {
-            s.notes[0].body.set_selection(0, 0);
+            s.notes[0].body.undo();
+        });
+        wait_images(&mut runtime);
+        assert_eq!(runtime.state.notes[0].body.text, body);
+        assert_eq!(runtime.state.notes[0].body.marks().len(), 1);
+    }
+
+    fn press_key(runtime: &mut Runtime<State>, key: Key) {
+        runtime.key(KeyEvent { key, mods: rune::Mods::NONE });
+        settle(runtime);
+    }
+
+    #[test]
+    fn writing_beside_an_image_never_runs_into_its_markdown() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".assets")).unwrap();
+        fs::write(root.path().join(".assets/pic.png"), demo_png(120, 60)).unwrap();
+        let image = "![Image](.assets/pic.png)";
+        let body = format!("{image}\nAfter");
+        let state = workspace_state(root.path(), store.path(), "Note.md", &body);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, tx| {
+            tx.focus(format!("body-{}", s.notes[0].id), false);
+            s.notes[0].body.focused = true;
+            s.notes[0].body.set_caret(image.len() + 1);
+        });
+        wait_images(&mut runtime);
+
+        // Backspace at the start of the next line selects the picture instead of joining it.
+        press_key(&mut runtime, Key::Backspace);
+        assert_eq!(runtime.state.notes[0].body.text, body);
+        assert_eq!(runtime.state.notes[0].body.range(), (0, image.len()));
+        // Return writes below it.
+        press_key(&mut runtime, Key::Enter);
+        assert_eq!(runtime.state.notes[0].body.text, format!("{image}\n\nAfter"));
+        // On the empty line Backspace removes just the line.
+        press_key(&mut runtime, Key::Backspace);
+        assert_eq!(runtime.state.notes[0].body.text, body);
+        assert_eq!(runtime.state.notes[0].body.range(), (0, image.len()));
+        // Up at the very top opens a line above.
+        press_key(&mut runtime, Key::Up);
+        assert_eq!(runtime.state.notes[0].body.text, format!("\n{body}"));
+        assert_eq!(runtime.state.notes[0].body.range(), (0, 0));
+        assert_eq!(runtime.state.notes[0].body.marks().len(), 1);
+    }
+
+    #[test]
+    fn a_reference_typed_by_hand_turns_into_a_picture_once_the_caret_leaves() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".assets")).unwrap();
+        fs::write(root.path().join(".assets/pic.png"), demo_png(120, 60)).unwrap();
+        let state = workspace_state(root.path(), store.path(), "Note.md", "Top\n![a](.assets/pic.png");
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, tx| {
+            tx.focus(format!("body-{}", s.notes[0].id), false);
+            s.notes[0].body.focused = true;
+            let end = s.notes[0].body.text.len();
+            s.notes[0].body.set_caret(end);
+        });
+        wait_images(&mut runtime);
+        press_key(&mut runtime, Key::Text(")".into()));
+        wait_images(&mut runtime);
+        let end = runtime.state.notes[0].body.text.len();
+        assert_eq!(runtime.state.notes[0].body.range(), (end, end), "the caret stays while typing");
+        assert!(runtime.state.notes[0].body.marks().is_empty());
+        runtime.update(|s, _tx| {
+            s.notes[0].body.set_caret(0);
             images::apply_marks(s);
         });
-        runtime.frame(1.0 / 60.0);
+        wait_images(&mut runtime);
         assert_eq!(runtime.state.notes[0].body.marks().len(), 1);
     }
 

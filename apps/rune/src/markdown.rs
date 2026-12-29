@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use rune::Span;
+use rune::{Color, Span};
 
 use crate::theme::Paper;
 
@@ -30,6 +30,8 @@ pub struct Checkbox {
     /// The byte between the brackets.
     pub mark: usize,
     pub checked: bool,
+    /// Drawn faintly, with the rest of a softened paragraph.
+    pub soft: bool,
 }
 
 /// Blank space shown in place of a checklist marker, wide enough for the box and its gap.
@@ -182,6 +184,7 @@ pub fn style_markdown_with(
                 marker: marker_start..content_start,
                 mark: marker_start + 3,
                 checked,
+                soft: false,
             });
             if content_start < line_end {
                 if checked {
@@ -236,6 +239,63 @@ pub fn style_markdown_with(
     }
 
     out
+}
+
+/// How much of its strength a softened paragraph keeps.
+pub const SOFTENED: f32 = 0.32;
+
+/// The whole paragraphs the selection touches; the text around them can be softened.
+pub fn current_paragraphs(text: &str, selection: (usize, usize)) -> Range<usize> {
+    let boundary = |at: usize| {
+        let mut at = at.min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let (a, b) = (boundary(selection.0.min(selection.1)), boundary(selection.0.max(selection.1)));
+    let start = text[..a].rfind('\n').map_or(0, |at| at + 1);
+    let end = text[b..].find('\n').map_or(text.len(), |at| b + at);
+    start..end
+}
+
+impl StyledMarkdown {
+    /// Fades everything outside keep, for a focus session. Only colours change, so the page
+    /// never reflows.
+    pub fn soften_outside(&mut self, keep: Range<usize>, len: usize, ink: Color) {
+        let fade = |color: Color| color.alpha(color.a * SOFTENED);
+        // Plain text has no span of its own, so the outside starts from softened ink.
+        let mut spans: Vec<Span> = [0..keep.start, keep.end..len]
+            .into_iter()
+            .filter(|range| !range.is_empty())
+            .map(|range| Span::new(range.start, range.end).color(fade(ink)))
+            .collect();
+        for span in self.spans.drain(..) {
+            let (start, end) = (span.start as usize, span.end as usize);
+            for (from, to, soft) in [
+                (start, end.min(keep.start), true),
+                (start.max(keep.start), end.min(keep.end), false),
+                (start.max(keep.end), end, true),
+            ] {
+                if from >= to {
+                    continue;
+                }
+                let mut piece = span.clone();
+                piece.start = from as u32;
+                piece.end = to as u32;
+                if soft {
+                    piece.color = piece.color.map(fade);
+                    piece.bg = piece.bg.map(fade);
+                    piece.underline = piece.underline.map(fade);
+                }
+                spans.push(piece);
+            }
+        }
+        self.spans = spans;
+        for task in &mut self.checkboxes {
+            task.soft = task.marker.end <= keep.start || task.marker.start >= keep.end;
+        }
+    }
 }
 
 /// A standalone image line: `![alt](reference)` with only spaces or tabs after it, matching the
@@ -605,5 +665,40 @@ mod tests {
         // Only the two fence lines are concealed (caret is None).
         assert_eq!(styled.conceal.len(), 2);
         assert!(styled.spans.iter().all(|s| s.mono));
+    }
+
+    #[test]
+    fn softening_keeps_the_current_paragraph_and_never_moves_the_text() {
+        let paper = Paper::of(false);
+        let text = "First *café*\nSecond **bold** line\n- [ ] Task\n";
+        let faded = |styled: &StyledMarkdown, at: usize| {
+            styled
+                .spans
+                .iter()
+                .rev()
+                .find(|span| (span.start as usize..span.end as usize).contains(&at) && span.color.is_some())
+                .and_then(|span| span.color)
+                .is_some_and(|color| color.a < 0.5)
+        };
+        let second = text.find("Second").unwrap();
+        let task = text.find("Task").unwrap();
+
+        let keep = current_paragraphs(text, (second + 3, second + 3));
+        assert_eq!(&text[keep.clone()], "Second **bold** line");
+        let mut styled = style_markdown(text, Some((second, second)), paper);
+        let plain = style_markdown(text, Some((second, second)), paper);
+        styled.soften_outside(keep, text.len(), paper.ink);
+        assert!(faded(&styled, 0) && faded(&styled, task) && !faded(&styled, second));
+        assert_eq!(styled.conceal, plain.conceal);
+        assert!(styled.checkboxes[0].soft);
+
+        // It follows the caret, and a selection keeps every paragraph it touches.
+        let keep = current_paragraphs(text, (task, second));
+        assert_eq!(keep, second..text.len() - 1);
+        // Never outside the text or inside a character.
+        assert_eq!(current_paragraphs(text, (999, 999)), text.len()..text.len());
+        let inside = text.find('é').unwrap() + 1;
+        assert_eq!(current_paragraphs(text, (inside, inside)).start, 0);
+        assert_eq!(current_paragraphs("", (0, 0)), 0..0);
     }
 }

@@ -431,6 +431,7 @@ pub fn menu_row(
     menu_row_base(None, label, hint, destructive, false, p).on_press(move |s: &mut State, tx: &mut Tx| {
         s.assist_menu_open = false;
         s.more_menu_open = false;
+        s.session.menu_open = false;
         on_press(s, tx);
     })
 }

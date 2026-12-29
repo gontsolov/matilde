@@ -1105,6 +1105,7 @@ impl State {
     /// started, so it goes with it.
     pub fn close_margin(&mut self) {
         self.assist.open_thread = None;
+        let was_open = self.assist.open_margin;
         match self.assist.open_margin.take() {
             Some(MarginKey::Private(id)) => {
                 self.persist_private_comment(id);
@@ -1119,6 +1120,16 @@ impl State {
             None => {}
         }
         self.assist.hovered_margin = None;
+        // Using a comment during a focus session brings the margin back until the session ends.
+        if let Some(key) = was_open
+            && self.session.is_active()
+            && self
+                .notes
+                .get(self.active)
+                .is_some_and(|note| margin_items(note).iter().any(|(item, _)| *item == key))
+        {
+            self.session.margin_revealed = true;
+        }
     }
 
     /// Open a card from the margin and put the caret in its composer.
@@ -1201,7 +1212,14 @@ pub fn apply_highlights(
 
 /// The faint tint behind each passage: highlighter yellow for a private comment, the accent for
 /// Ask Matilde. Each one is keyed, which is also how the margin finds the line its card belongs to.
-pub fn passage_highlights(state: &State, note_index: usize, paper: Paper) -> Vec<TextHighlight> {
+///
+/// With keep, the tint fades along with the softened text outside it.
+pub fn passage_highlights(
+    state: &State,
+    note_index: usize,
+    keep: Option<&Range<usize>>,
+    paper: Paper,
+) -> Vec<TextHighlight> {
     passages(state, note_index)
         .into_iter()
         .map(|(key, range, strong)| {
@@ -1209,6 +1227,8 @@ pub fn passage_highlights(state: &State, note_index: usize, paper: Paper) -> Vec
                 MarginKey::Private(_) => if strong { 0.24 } else { 0.13 },
                 MarginKey::Ask(_) => if strong { 0.14 } else { 0.05 },
             };
+            let soft = keep.is_some_and(|keep| range.end <= keep.start || range.start >= keep.end);
+            let alpha = if soft { alpha * crate::markdown::SOFTENED } else { alpha };
             TextHighlight::new(range, passage_color(key, paper).alpha(alpha))
                 .radius(2.0)
                 .key(passage_key(key))
