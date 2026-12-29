@@ -132,13 +132,13 @@ struct SessionToolbarButton: View {
                 SessionProgressLabel()
             } else {
                 Label {
-                    Text("Writing Session")
+                    Text("Focus Session")
                 } icon: {
                     Image("SessionHourglass").resizable().scaledToFit().frame(width: 22, height: 22)
                 }
             }
         }
-        .accessibilityLabel(sessions.isActive ? WritingSessionCopy.endTitle : "Writing session")
+        .accessibilityLabel(sessions.isActive ? WritingSessionCopy.endTitle : "Focus session")
         .confirmationDialog(WritingSessionCopy.endTitle, isPresented: $confirmingEnd, titleVisibility: .hidden) {
             Button(WritingSessionCopy.end) { sessions.end() }
         }

@@ -222,7 +222,7 @@ enum AppCommands {
         AppCommand("goal", .writing, icon: .goal, keywords: "aim purpose flag", title: "Writing Goal…",
                    enabled: { $0.hasActive }) { $0.model.sheet = .goal },
         // UI-32: the same command starts and ends a writing session.
-        AppCommand("writing-session", .writing, icon: .session, keywords: "focus timer write sprint pomodoro words goal quiet",
+        AppCommand("writing-session", .writing, icon: .session, keywords: "writing timer write sprint pomodoro words goal quiet",
                    shortcut: .command("f", shift: true),
                    dynamicTitle: { $0.sessionActive ? WritingSessionCopy.endTitle : WritingSessionCopy.startTitle },
                    enabled: { $0.sessionActive || ($0.hasActive && !$0.boardVisible && !$0.busy) }) { $0.model.session.toggle() },

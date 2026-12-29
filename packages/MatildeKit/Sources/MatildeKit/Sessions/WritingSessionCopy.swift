@@ -1,12 +1,12 @@
 import Foundation
 
-/// Words for writing sessions (UI-32), shared by the Mac and iPhone. Warm and about the
+/// Words for focus sessions (UI-32; “writing session” in the code), shared by the Mac and iPhone. Warm and about the
 /// writing; no streaks, scores or guilt.
 public enum WritingSessionCopy {
-    public static let startTitle = "Start Writing Session…"
-    public static let endTitle = "End Writing Session"
+    public static let startTitle = "Start Focus Session…"
+    public static let endTitle = "End Focus Session"
     public static let weekTitle = "Your Week"
-    public static let setupTitle = "Writing session"
+    public static let setupTitle = "Focus session"
     public static let setupPromise = "The sidebar and comments step aside, and Matilde stays quiet until you ask."
     public static let noGoal = "Just write"
     public static let timeGoal = "Time"
@@ -47,7 +47,7 @@ public enum WritingSessionCopy {
 
     /// Spoken by VoiceOver for the progress ring.
     public static func accessibilityProgress(_ session: WritingSession, at date: Date) -> String {
-        "Writing session, " + progress(session, at: date).replacingOccurrences(of: " · ", with: ", ")
+        "Focus session, " + progress(session, at: date).replacingOccurrences(of: " · ", with: ", ")
     }
 
     // MARK: Summary
