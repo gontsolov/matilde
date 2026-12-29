@@ -233,7 +233,6 @@ impl Dialog {
             .border(1.0, p.hairline)
             .shadow(1.0, 3.0, p.shadow.alpha(if dark { 0.25 } else { 0.08 }))
             .shadow(18.0, 56.0, p.shadow.alpha(if dark { 0.35 } else { 0.16 }))
-            .clip_rounded(RADIUS_XL)
             .padding(SPACE_XL)
             .gap(DIALOG_SECTION_GAP)
             .instant_entrances()
@@ -334,7 +333,8 @@ pub fn floating(layer: El) -> El {
 }
 
 /// The shadow every menu, dropdown and floating bar shares: a tight one that grounds the edge
-/// and a soft one that lifts it off the page.
+/// and a soft one that lifts it off the page. Never put `clip_rounded` on the same element:
+/// Rune clips an element's own shadow away with it.
 pub fn menu_shadow(card: El, p: Paper) -> El {
     let (contact, soft) = p.menu_shadow;
     card.shadow(1.0, 3.0, p.shadow.alpha(contact))
@@ -351,7 +351,6 @@ pub fn popover_card(width: f32, p: Paper) -> El {
         .radius(RADIUS_LG)
         .fill(p.card)
         .border(1.0, p.ink.alpha(0.11))
-        .clip_rounded(RADIUS_LG)
 }
 
 /// Small muted section header inside a menu.

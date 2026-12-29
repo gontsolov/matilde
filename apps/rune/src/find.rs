@@ -379,7 +379,6 @@ pub fn bar(s: &State, p: Paper) -> El {
             .radius(ui::RADIUS_LG)
             .fill(p.card)
             .border(1.0, p.ink.alpha(0.11))
-            .clip_rounded(ui::RADIUS_LG)
             .child(icon(&icons::SEARCH, 14.0).color(p.muted.alpha(0.8)))
             .child(field)
             .child(

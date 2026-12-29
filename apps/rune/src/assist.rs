@@ -3176,7 +3176,6 @@ pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
             .border(1.0, p.ink.alpha(0.11))
             .shadow(3.0, 12.0, p.shadow.alpha(0.11))
             .center_y()
-            .clip_rounded(ui::RADIUS_PILL)
             .child(ask)
             .child(el().w(1.0).h(16.0).fill(p.hairline))
             .child(comment)

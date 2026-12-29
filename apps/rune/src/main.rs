@@ -2628,7 +2628,6 @@ fn palette_overlay(s: &State, p: Paper, dark: bool) -> El {
         .border(1.0, p.ink.alpha(0.11))
         .shadow(1.0, 3.0, contact_shadow)
         .shadow(11.0, 44.0, diffuse_shadow)
-        .clip_rounded(12.0)
         .instant_entrances()
         .child(search)
         .child(palette_rule(p))
