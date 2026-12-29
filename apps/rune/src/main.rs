@@ -974,24 +974,26 @@ fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -
         .child(positioned)
 }
 
-fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El {
+/// The draft switcher above the title; nothing when the note has a single draft.
+fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> Option<El> {
     let family_key = active_note.family_key();
     let members = s.family_indices(&family_key);
-    let count = members.len().max(1);
+    let count = members.len();
+    if count < 2 {
+        return None;
+    }
     let position = members
         .iter()
         .position(|member| *member == active_idx)
         .unwrap_or(0)
         + 1;
     let label = format!("Draft {position} of {count}");
-    let open = s.switcher_open && count > 1;
+    let open = s.switcher_open;
 
     let switcher = el()
         .key("draft-switcher")
-        .px(8.0)
+        // No side padding, so the label starts on the same edge as the title.
         .py(4.0)
-        .radius(6.0)
-        .hover(p.ink.alpha(0.06))
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| {
             if s.notes.len() > 1 {
@@ -1014,46 +1016,12 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
                 ),
         );
 
-    let branch_button = el()
-        .key("draft-branch")
-        .px(if count > 1 { 9.0 } else { 6.0 })
-        .py(4.0)
-        .radius(6.0)
-        .fill(if count > 1 {
-            p.ink.alpha(0.05)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(p.ink.alpha(0.07))
-        .press_scale(0.97)
-        .motion(BUTTON_MOTION)
-        .cursor(Cursor::Pointer)
-        .on_press(|s: &mut State, _tx: &mut Tx| {
-            s.sidebar_focused = false;
-            s.branch_active();
-        })
-        .child(
-            text("Branch")
-                .font(ui_font(12.0, 500.0))
-                .color(if count > 1 {
-                    p.ink.alpha(0.78)
-                } else {
-                    p.muted.alpha(0.68)
-                }),
-        );
-
-    let mut top_row = row().w_full().center_y().gap(6.0);
-    if count > 1 {
-        top_row = top_row.child(switcher);
-    }
-    top_row = top_row.child(branch_button);
-
     let mut controls = col()
         .key("draft-controls")
         .w_full()
         .gap(8.0)
         .pb(4.0)
-        .child(top_row);
+        .child(row().w_full().child(switcher));
 
     if open {
         let mut list = ui::floating(col())
@@ -1106,7 +1074,7 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
         }
         controls = controls.child(list);
     }
-    controls
+    Some(controls)
 }
 
 fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note, p: Paper) -> El {
@@ -1211,10 +1179,14 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         // The page glides aside when the first comment needs the margin, and back when the last
         // one goes. Only the column moves; everything on it stays put while you type.
         .frame_motion(rune::Curve::tween(0.24, rune::Easing::EASE_IN_OUT))
-        .pt(58.0)
+        // Just clear of the floating top bar.
+        .pt(54.0)
         .pb(120.0)
-        .gap(14.0)
-        .child(draft_controls(s, active_idx, active_note, p).instant_changes())
+        .gap(14.0);
+    if let Some(controls) = draft_controls(s, active_idx, active_note, p) {
+        writing_column = writing_column.child(controls.instant_changes());
+    }
+    writing_column = writing_column
         .child(title_input.instant_changes())
         .child(goal_row.instant_changes());
     if let Some(banner) = assist::error_banner(s, p) {
@@ -1566,6 +1538,11 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
         .key("more-menu-card")
         .child(ui::menu_row("Add Comment", "⇧⌘K", false, p, |s, tx| {
             s.add_comment_shortcut(tx);
+        }))
+        .child(ui::menu_row("Branch Draft", "⇧⌘B", false, p, |s, _tx| {
+            s.more_menu_open = false;
+            s.sidebar_focused = false;
+            s.branch_active();
         }))
         .child(ui::menu_row(session_label, "", false, p, move |s, tx| {
             if session_active {
@@ -2940,7 +2917,8 @@ mod surface_tests {
             let gap = word[0] - (hit[0] + 21.0);
             assert!((4.0..=11.0).contains(&gap), "gap to the text is {gap}");
             let middle = hit[1] + hit[3] / 2.0 - (word[1] + word[3] / 2.0);
-            assert!(middle.abs() <= 2.0, "off centre by {middle}");
+            // Newsreader's capitals are centred 1.9 points above the middle of the line.
+            assert!((middle + 1.9).abs() <= 0.6, "off the capitals by {}", middle + 1.9);
         }
         let (hit, _) = runtime.presented(&format!("task-{body}-2")).unwrap();
         click_at(&mut runtime, hit[0] + 13.0, hit[1] + 13.0);
@@ -2965,6 +2943,16 @@ mod surface_tests {
             assert!(card[0] + card[2] <= width - 31.0, "card is cut off in {width}");
             assert!(body[0] + body[2] <= card[0] - 35.0, "text meets the card in {width}");
         }
+    }
+
+    #[test]
+    fn a_single_draft_starts_with_its_title_near_the_top() {
+        let mut runtime = editor();
+        settle(&mut runtime);
+        let title = format!("title-{}", runtime.state.notes[0].id);
+        let (title, _) = runtime.presented(&title).unwrap();
+        assert!((48.0..=60.0).contains(&title[1]), "title starts at {}", title[1]);
+        assert!(runtime.presented("draft-controls").is_none());
     }
 
     #[test]

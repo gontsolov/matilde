@@ -13,8 +13,8 @@ use crate::theme::Paper;
 const BOX_SIZE: f32 = 16.0;
 /// The clickable area is a little larger than the box.
 const HIT_SIZE: f32 = 26.0;
-/// Centres the box on the lowercase letters rather than on the line.
-const BASELINE_NUDGE: f32 = 1.0;
+/// Centres the box on the capitals, which sit above the middle of the line.
+const CAPITALS_NUDGE: f32 = -2.0;
 
 fn marker_key(field: &str, line: usize) -> String {
     format!("task-marker-{field}-{line}")
@@ -63,7 +63,7 @@ pub fn with_boxes(
             continue;
         };
         let x = rect[0] - origin[0] - (HIT_SIZE - BOX_SIZE) / 2.0 + 1.0;
-        let y = rect[1] - origin[1] + (rect[3] - HIT_SIZE) / 2.0 + BASELINE_NUDGE;
+        let y = rect[1] - origin[1] + (rect[3] - HIT_SIZE) / 2.0 + CAPITALS_NUDGE;
         let mark = task.mark;
         let mut face = el()
             .size(BOX_SIZE, BOX_SIZE)
