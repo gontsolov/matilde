@@ -238,6 +238,17 @@ export function renderBlockHTML(block: Block, index: number): string {
   }
 }
 
+/** A quote for display, without its Markdown markers. The anchor itself keeps the exact source. */
+export function displayQuote(quote: string): string {
+  const entities: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;": "&" };
+  const plain = parseBlocks(quote)
+    .map((block) => (block.kind === "code" ? blockText(block) : renderInline(blockText(block)).replace(/<[^>]+>/g, "")))
+    .join("\n")
+    .replace(/&(?:lt|gt|quot|#39|amp);/g, (entity) => entities[entity] ?? entity)
+    .trim();
+  return plain || quote;
+}
+
 // MARK: Anchors
 
 /** Same context length as CommentAnchor.contextLength in MatildeKit. */

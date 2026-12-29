@@ -183,6 +183,7 @@ const syncBase = import.meta.env.PUBLIC_SYNC_BASE ?? "https://sync.matilde.page/
       }
 
       .reader-body {
+        position: relative;
         display: flex;
         flex-direction: column;
       }
@@ -214,6 +215,7 @@ const syncBase = import.meta.env.PUBLIC_SYNC_BASE ?? "https://sync.matilde.page/
           margin-right: 0;
         }
         .reader-row {
+          position: relative;
           align-items: start;
           margin-bottom: 6px;
         }
@@ -221,8 +223,13 @@ const syncBase = import.meta.env.PUBLIC_SYNC_BASE ?? "https://sync.matilde.page/
           margin-top: 18px;
           margin-bottom: 18px;
         }
+        /* Beside the text, never in its flow: a note must not push the next paragraph down. */
         .reader-side {
-          margin-top: 2px;
+          position: absolute;
+          grid-column: 2;
+          left: 0;
+          right: 0;
+          top: 0;
         }
       }
 
