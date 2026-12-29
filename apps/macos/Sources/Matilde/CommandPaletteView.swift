@@ -393,7 +393,6 @@ struct CommandPaletteDimOverlay: View {
 struct CommandPaletteView: View {
     @ObservedObject var controller: CommandPaletteController
     @FocusState private var fieldFocused: Bool
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lastPointer: CGPoint?
 
@@ -412,7 +411,6 @@ struct CommandPaletteView: View {
     }
 
     private var card: some View {
-        let dark = colorScheme == .dark
         let shape = RoundedRectangle(cornerRadius: PaletteLayout.cornerRadius, style: .continuous)
         return VStack(spacing: 0) {
             searchField
@@ -424,11 +422,8 @@ struct CommandPaletteView: View {
         .frame(width: PaletteLayout.width)
         .background(shape.fill(Color(PaletteStyle.surface)))
         .clipShape(shape)
-        .overlay(PaperEdgeHighlight(cornerRadius: PaletteLayout.cornerRadius))
         .overlay(shape.strokeBorder(Color(PaletteStyle.border), lineWidth: 0.75))
-        // A tight contact shadow plus a larger diffuse warm paper shadow, like the slash menu.
-        .shadow(color: Color(Paper.shadow).opacity(dark ? 0.45 : 0.12), radius: 1.5, y: 1)
-        .shadow(color: Color(Paper.shadow).opacity(dark ? 0.5 : 0.20), radius: 22, y: 11)
+        .paperSheet(cornerRadius: PaletteLayout.cornerRadius, elevation: .lifted)
     }
 
     private var rule: some View { Rectangle().fill(Color(PaletteStyle.rule)).frame(height: 1) }

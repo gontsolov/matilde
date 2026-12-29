@@ -1018,6 +1018,7 @@ final class WritingTextView: NSTextView {
             let selection = selectedRange()
             insertText(source.substring(with: range) == " " ? "x" : " ", replacementRange: range)
             setSelectedRange(selection)
+            pulseCheckbox(at: lineRange.location + task.range(at: 1).length)
         } else {
             let prefix = MarkdownStyler.first("^(\\s*)(?:[-*+] |[0-9]+[.)] )?", in: line)!
             let indent = (line as NSString).substring(with: prefix.range(at: 1))
@@ -1061,8 +1062,96 @@ final class WritingTextView: NSTextView {
         if let match = MarkdownStyler.first("^(\\s*)[-*+] \\[([ xX])\\] ", in: line), index == lineRange.location + match.range(at: 1).length {
             let range = NSRange(location: lineRange.location + match.range(at: 2).location, length: 1)
             insertText((string as NSString).substring(with: range) == " " ? "x" : " ", replacementRange: range)
+            pulseCheckbox(at: index)
         }
     }
+
+    // MARK: Marked moments (checkbox halo, rewrite ink soak)
+
+    private var haloDriver: Timer?
+    private var soakDriver: Timer?
+
+    /// A soft warm ink halo around a freshly ticked checkbox, with a quiet trackpad tap.
+    /// Drawn by the layout manager only; the text storage is never touched.
+    func pulseCheckbox(at characterIndex: Int) {
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        PaperSound.play(.checkboxTick)
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        // Never query glyph geometry inside an editing batch (PERF-01).
+        if isStorageEditing {
+            DispatchQueue.main.async { [weak self] in self?.beginCheckboxHalo(at: characterIndex) }
+        } else {
+            beginCheckboxHalo(at: characterIndex)
+        }
+    }
+
+    private func beginCheckboxHalo(at characterIndex: Int) {
+        guard let layout = layoutManager as? WritingLayoutManager else { return }
+        layout.beginHalo(at: characterIndex)
+        invalidateHalo(at: characterIndex)
+        haloDriver?.invalidate()
+        let start = ProcessInfo.processInfo.systemUptime
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            if ProcessInfo.processInfo.systemUptime - start >= WritingLayoutManager.haloDuration {
+                timer.invalidate()
+                self.haloDriver = nil
+                layout.clearHalo()
+                self.invalidateHalo(at: characterIndex)
+            } else {
+                self.invalidateHalo(at: characterIndex)
+            }
+        }
+        haloDriver = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// A brief warm wash behind a freshly accepted rewrite, so the words feel written onto the page.
+    func soakPassage(_ range: NSRange) {
+        guard range.length > 0, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        if isStorageEditing {
+            DispatchQueue.main.async { [weak self] in self?.beginInkSoak(range) }
+        } else {
+            beginInkSoak(range)
+        }
+    }
+
+    private func beginInkSoak(_ range: NSRange) {
+        guard let layout = layoutManager as? WritingLayoutManager else { return }
+        layout.beginSoak(range)
+        invalidateSoak(range)
+        soakDriver?.invalidate()
+        let start = ProcessInfo.processInfo.systemUptime
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            if ProcessInfo.processInfo.systemUptime - start >= WritingLayoutManager.soakDuration {
+                timer.invalidate()
+                self.soakDriver = nil
+                layout.clearSoak()
+                self.invalidateSoak(range)
+            } else {
+                self.invalidateSoak(range)
+            }
+        }
+        soakDriver = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func invalidateHalo(at characterIndex: Int) {
+        guard let layout = layoutManager as? WritingLayoutManager, let rect = layout.checkboxRect(forCharacter: characterIndex) else { return }
+        layout.invalidateDisplay(forCharacterRange: NSRange(location: characterIndex, length: 1))
+        setNeedsDisplay(rect.insetBy(dx: -16, dy: -16).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y))
+    }
+
+    private func invalidateSoak(_ range: NSRange) {
+        guard let layout = layoutManager as? WritingLayoutManager, let container = layout.textContainers.first,
+              NSMaxRange(range) <= (string as NSString).length else { return }
+        let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        let rect = layout.boundingRect(forGlyphRange: glyphs, in: container).insetBy(dx: -18, dy: -14)
+        layout.invalidateDisplay(forCharacterRange: range)
+        setNeedsDisplay(rect.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y))
+    }
+
     func wrap(_ marker: String) {
         let source = string as NSString
         let range = selectedRange(), count = (marker as NSString).length
@@ -1455,6 +1544,104 @@ struct MarkdownEditor: NSViewRepresentable {
 final class WritingLayoutManager: NSLayoutManager {
     var commentRanges: [NSRange] = []
     var activeCommentRange: NSRange?
+
+    // MARK: Marked moments (checkbox halo, rewrite ink soak)
+
+    static let haloDuration: CFTimeInterval = 0.30
+    static let soakDuration: CFTimeInterval = 0.30
+
+    /// Warm ink for the brief checkbox halo and the rewrite soak, adaptive light and dark.
+    static let inkHalo = NSColor(name: NSColor.Name("Matilde.inkHalo")) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(calibratedRed: 0.80, green: 0.64, blue: 0.38, alpha: 1)
+            : NSColor(calibratedRed: 0.74, green: 0.54, blue: 0.28, alpha: 1)
+    }
+    static let inkSoak = NSColor(name: NSColor.Name("Matilde.inkSoak")) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(calibratedRed: 0.80, green: 0.64, blue: 0.38, alpha: 1)
+            : NSColor(calibratedRed: 0.80, green: 0.62, blue: 0.34, alpha: 1)
+    }
+
+    private var haloCharacter: Int?
+    private var haloStart: CFTimeInterval = 0
+    private var soakRange: NSRange?
+    private var soakStart: CFTimeInterval = 0
+
+    func beginHalo(at characterIndex: Int) {
+        haloCharacter = characterIndex
+        haloStart = ProcessInfo.processInfo.systemUptime
+    }
+    func clearHalo() { haloCharacter = nil }
+    func beginSoak(_ range: NSRange) {
+        soakRange = range
+        soakStart = ProcessInfo.processInfo.systemUptime
+    }
+    func clearSoak() { soakRange = nil }
+
+    private func haloAlpha(at now: CFTimeInterval) -> CGFloat {
+        guard haloCharacter != nil else { return 0 }
+        let progress = (now - haloStart) / Self.haloDuration
+        guard progress < 1 else { return 0 }
+        return CGFloat(1 - max(0, progress))
+    }
+
+    private func soakAlpha(at now: CFTimeInterval) -> CGFloat {
+        guard soakRange != nil else { return 0 }
+        let progress = (now - soakStart) / Self.soakDuration
+        guard progress < 1 else { return 0 }
+        return CGFloat(1 - max(0, progress))
+    }
+
+    /// The checkbox glyph box in container coordinates, matching the tick the text view draws.
+    func checkboxRect(forCharacter characterIndex: Int) -> NSRect? {
+        guard let container = textContainers.first, let storage = textStorage,
+              characterIndex >= 0, characterIndex < storage.length else { return nil }
+        let glyph = glyphIndexForCharacter(at: characterIndex)
+        guard glyph < numberOfGlyphs else { return nil }
+        let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let point = location(forGlyphAt: glyph)
+        let bounds = boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        let side = min(bounds.width - 1, 15)
+        guard side > 0 else { return nil }
+        return NSRect(x: bounds.minX + (bounds.width - side) / 2,
+                      y: line.minY + point.y - side + 1,
+                      width: side, height: side)
+    }
+
+    private func drawCheckboxHalo(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        guard let characterIndex = haloCharacter,
+              let rect = checkboxRect(forCharacter: characterIndex),
+              let context = NSGraphicsContext.current?.cgContext else { return }
+        let alpha = haloAlpha(at: ProcessInfo.processInfo.systemUptime)
+        guard alpha > 0.01 else { return }
+        let glyph = glyphIndexForCharacter(at: characterIndex)
+        guard NSIntersectionRange(glyphsToShow, NSRange(location: glyph, length: 1)).length > 0 else { return }
+        let center = CGPoint(x: rect.midX + origin.x, y: rect.midY + origin.y)
+        let inner = max(rect.width, rect.height) * 0.5 + 2
+        let outer = inner + 9 + 3 * (1 - alpha)
+        let color = Self.inkHalo
+        let colors = [
+            color.withAlphaComponent(0.38 * alpha).cgColor,
+            color.withAlphaComponent(0.14 * alpha).cgColor,
+            color.withAlphaComponent(0).cgColor
+        ] as CFArray
+        guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.55, 1]) else { return }
+        context.saveGState()
+        context.drawRadialGradient(gradient, startCenter: center, startRadius: inner * 0.5, endCenter: center, endRadius: outer, options: [])
+        context.restoreGState()
+    }
+
+    private func drawInkSoak(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        guard let range = soakRange, range.length > 0 else { return }
+        let alpha = soakAlpha(at: ProcessInfo.processInfo.systemUptime)
+        guard alpha > 0.01 else { return }
+        let visible = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        guard NSIntersectionRange(range, visible).length > 0 else { return }
+        Self.inkSoak.withAlphaComponent(0.22 * alpha).setFill()
+        for rect in commentHighlightRects(for: range) {
+            NSBezierPath(roundedRect: rect.insetBy(dx: -2, dy: -1.5).offsetBy(dx: origin.x, dy: origin.y), xRadius: 4, yRadius: 4).fill()
+        }
+    }
     func inlineCodeRects(forGlyphRange visible: NSRange) -> [NSRect] {
         guard let storage = textStorage else { return [] }
         var result: [NSRect] = []
@@ -1484,6 +1671,7 @@ final class WritingLayoutManager: NSLayoutManager {
         drawingGlyphs = true
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         drawingGlyphs = false
+        drawCheckboxHalo(forGlyphRange: glyphsToShow, at: origin)
         drawSpellingMarkers(forGlyphRange: glyphsToShow, at: origin)
     }
     override func temporaryAttributes(atCharacterIndex charIndex: Int, effectiveRange effectiveCharRange: NSRangePointer?) -> [NSAttributedString.Key: Any] {
@@ -1545,6 +1733,7 @@ final class WritingLayoutManager: NSLayoutManager {
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        drawInkSoak(forGlyphRange: glyphsToShow, at: origin)
         drawCommentHighlights(forGlyphRange: glyphsToShow, at: origin)
         Paper.codeBackground.setFill()
         for rect in inlineCodeRects(forGlyphRange: glyphsToShow) {

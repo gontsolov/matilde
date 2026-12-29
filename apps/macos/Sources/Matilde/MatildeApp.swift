@@ -655,7 +655,14 @@ struct ContentView: View {
                            onEndSession: { guard model.session.isActive else { return false }; model.session.end(); return true })
     }
     private func writingHeader(_ draft: Draft) -> some View {
-        VStack(spacing: 0) {
+        let isBranch = draft.parent != nil
+        return VStack(spacing: 0) {
+            if isBranch {
+                // A quiet torn top edge marks an alternate draft laid over its source.
+                DeckleEdge(seed: TornEdgeShape.seed(for: draft.id), height: 6)
+                    .padding(.horizontal, 33).padding(.top, WindowChrome.canvasTopInset).padding(.bottom, 6)
+                    .frame(maxWidth: CommentMargin.maximumColumn)
+            }
             VStack(alignment: .leading, spacing: 15) {
                 InlineTitle(model: model, draftID: draft.id) {
                     guard let window = NSApp.keyWindow,
@@ -666,7 +673,7 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             // Match the body's left edge: text inset (28) plus line-fragment padding (5).
-            .padding(.horizontal, 33).padding(.top, WindowChrome.canvasTopInset).padding(.bottom, 10).frame(maxWidth: CommentMargin.maximumColumn)
+            .padding(.horizontal, 33).padding(.top, isBranch ? 4 : WindowChrome.canvasTopInset).padding(.bottom, 10).frame(maxWidth: CommentMargin.maximumColumn)
         }
     }
     private func scrollWritingToTop() {

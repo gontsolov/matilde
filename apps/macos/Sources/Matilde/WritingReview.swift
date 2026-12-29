@@ -24,6 +24,7 @@ extension WritingReviewModel {
         let expected = (editor.string as NSString).replacingCharacters(in: comment.range, with: replacement)
         editor.insertText(replacement, replacementRange: comment.range)
         guard editor.string == expected else { fail("The rewrite could not be applied. Your review is still available."); return }
+        editor.soakPassage(NSRange(location: comment.range.location, length: (replacement as NSString).length))
         setStatus("accepted", runID: runID, commentID: commentID)
         // Track unaffected passages through this accepted native edit.
         invalidate(ReviewInput(title: input.title, goal: input.goal, body: editor.string))
@@ -36,6 +37,8 @@ struct WritingReviewPane: View {
     @ObservedObject var comments: UserCommentStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredComment: UUID?
+    /// The card whose button is currently pressed, so its paper sheet can give with the click.
+    @State private var pressedCard: UUID?
     @State private var anchors: [UUID: CGFloat] = [:]
     /// The same anchors in the editor's document coordinates, which do not change on scrolling.
     @State private var documentAnchors: [UUID: CGFloat] = [:]
@@ -189,7 +192,7 @@ struct WritingReviewPane: View {
                             Text(ThreadTimeline.preview(for: comment) ?? "Ask about this passage…").font(.body).lineSpacing(3).lineLimit(3)
                                 .foregroundStyle(Color(comment.isUnread ? Paper.ink : Paper.muted))
                         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(PaperSheetPressReporter { pressed in reportPress(id, pressed) })
                         .background(ConversationPointer())
                         .accessibilityValue(comment.isUnread ? "Unread" : "")
                 }
@@ -202,7 +205,7 @@ struct WritingReviewPane: View {
                             Text(note.text).font(.body).lineSpacing(3).lineLimit(4)
                                 .foregroundStyle(Color(Paper.ink))
                         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(PaperSheetPressReporter { pressed in reportPress(id, pressed) })
                         .background(ConversationPointer())
                         .accessibilityLabel("Comment: " + note.text)
                 }
@@ -235,8 +238,7 @@ struct WritingReviewPane: View {
                 .transition(.opacity)
             }
         }
-        .overlay(PaperEdgeHighlight(cornerRadius: 10))
-        .shadow(color: Color(Paper.shadow).opacity(isSelected ? 0.13 : hovered ? 0.08 : 0.045), radius: isSelected ? 12 : 7, y: isSelected ? 4 : 2)
+        .paperSheet(cornerRadius: 10, elevation: isSelected ? .lifted : hovered ? .raised : .resting, pressed: pressedCard == id)
         .onHover { inside in hoveredComment = inside ? id : (hoveredComment == id ? nil : hoveredComment) }
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.88), value: isSelected)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
@@ -246,6 +248,10 @@ struct WritingReviewPane: View {
         .background(GeometryReader { card in
             Color.clear.preference(key: ReviewCardHeights.self, value: [id: card.size.height])
         })
+    }
+    private func reportPress(_ id: UUID, _ pressed: Bool) {
+        if pressed { pressedCard = id }
+        else if pressedCard == id { pressedCard = nil }
     }
     private func noteEditor(_ note: UserComment) -> some View {
         let empty = note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -270,6 +276,7 @@ struct WritingReviewPane: View {
     }
     private func openNote(_ note: UserComment) {
         withEditor { $0.revealComment(note.id) }
+        pressedCard = nil
         selected = note.id
         hoveredComment = nil
         DispatchQueue.main.async { if selected == note.id { focusedReply = note.id } }
@@ -495,6 +502,7 @@ struct WritingReviewPane: View {
     }
     private func openConversation(_ run: WritingReview, _ comment: ReviewComment) {
         withEditor { review.locate(runID: run.id, commentID: comment.id, input: model.reviewInput, editor: $0) }
+        pressedCard = nil
         selected = comment.id
         hoveredComment = nil
         DispatchQueue.main.async { if selected == comment.id { focusedReply = comment.id } }

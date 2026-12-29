@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Observation
 import MatildeKit
 
@@ -59,8 +60,11 @@ final class WritingSessionController {
         timer?.invalidate(); timer = nil
         let record = session?.finish(at: Date())
         session = nil; isActive = false
-        if let record, record.isWorthKeeping, let workspace {
-            do { try workspace.saveWritingSession(record) } catch { errorMessage = error.localizedDescription }
+        if let record, record.isWorthKeeping {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if let workspace {
+                do { try workspace.saveWritingSession(record) } catch { errorMessage = error.localizedDescription }
+            }
         }
         reloadWeek()
         summary = record

@@ -8,6 +8,7 @@ enum SettingKeys {
     static let textSize = "writing.textSize"
     static let lineSpacing = "writing.lineSpacing"
     static let spellChecking = "writing.spellChecking"
+    static let paperSounds = "writing.paperSounds"
 }
 
 struct AppSettingsView: View {
@@ -16,6 +17,7 @@ struct AppSettingsView: View {
     @AppStorage(SettingKeys.textSize) private var textSize = 19.0
     @AppStorage(SettingKeys.lineSpacing) private var lineSpacing = 9.0
     @AppStorage(SettingKeys.spellChecking) private var spellChecking = false
+    @AppStorage(SettingKeys.paperSounds) private var paperSounds = false
     @AppStorage("langdock.baseURL") private var langdockURL = "https://api.langdock.com"
     @AppStorage("langdock.region") private var langdockRegion = "eu"
     @AppStorage("langdock.model") private var langdockModel = ""
@@ -64,13 +66,15 @@ struct AppSettingsView: View {
                         Text("\(Int(lineSpacing)) pt").monospacedDigit().frame(width: 44, alignment: .trailing)
                     }
                     Toggle("Check spelling while typing", isOn: $spellChecking)
+                    Toggle("Paper sounds", isOn: $paperSounds)
+                        .help("A quiet tick when you tick a checkbox, a page turn for a new branch or the stash, and a soft chime when a writing session ends.")
                 }
                 Section {
                     Text("A little room to think clearly, follow an idea, and make it yours.")
                         .font(Font(Paper.body(CGFloat(textSize)))).lineSpacing(lineSpacing)
                         .foregroundStyle(Color(Paper.ink)).padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading).background(Color(Paper.background))
-                    Button("Restore Writing Defaults") { textSize = 19; lineSpacing = 9; spellChecking = false }
+                    Button("Restore Writing Defaults") { textSize = 19; lineSpacing = 9; spellChecking = false; paperSounds = false }
                 }
             }.formStyle(.grouped)
                 .tabItem { Label { Text("Writing") } icon: { MatildeIcon.typography.image(size: MatildeIcon.tabSize) } }

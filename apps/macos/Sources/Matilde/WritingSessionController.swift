@@ -112,7 +112,7 @@ final class WritingSessionController: ObservableObject {
             do { try workspace.saveWritingSession(record) } catch { reportError(error.localizedDescription) }
         }
         reloadWeek()
-        if showingSummary, let record { summary = record }
+        if showingSummary, let record { summary = record; PaperSound.play(.sessionComplete) }
         return record
     }
 
@@ -369,9 +369,8 @@ struct SessionSummaryCard: View {
             .padding(.horizontal, 22).padding(.vertical, 18)
             .frame(minWidth: 240)
             .background(Color(Paper.elevated), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(PaperEdgeHighlight(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(Paper.ink).opacity(0.08)))
-            .shadow(color: .black.opacity(0.08), radius: 18, y: 6)
+            .paperSheet(cornerRadius: 12, elevation: .raised)
             .opacity(shown ? 1 : 0)
             .scaleEffect(shown || reduceMotion ? 1 : 0.96)
             .accessibilityElement(children: .contain)

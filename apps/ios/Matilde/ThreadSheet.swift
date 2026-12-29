@@ -9,6 +9,7 @@ struct ThreadSheet: View {
     let runID: UUID
     let commentID: UUID
     @State private var message = ""
+    @State private var accepted = false
     @FocusState private var composing: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -50,6 +51,7 @@ struct ThreadSheet: View {
             }
         }
         .editorSheetPresentation()
+        .sensoryFeedback(.impact(weight: .light), trigger: accepted) { _, new in new }
         .onAppear {
             review.threadOpened(commentID)
             if comment?.messages?.isEmpty ?? true, comment?.suggestion.replacement == nil { composing = true }
@@ -135,7 +137,7 @@ struct ThreadSheet: View {
             if suggestion.isCurrent {
                 Button("Accept") {
                     model.accept(runID: runID, commentID: commentID)
-                    if review.error == nil { dismiss() }
+                    if review.error == nil { accepted = true; dismiss() }
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(!comment.rewriteApplies || !comment.matches(model.text) || review.replyingTo != nil)

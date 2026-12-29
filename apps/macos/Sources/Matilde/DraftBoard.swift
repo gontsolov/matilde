@@ -203,26 +203,28 @@ struct DraftBoard: View {
                 }.allowsHitTesting(false)
                 ForEach(model.boardSheets) { sheet in
                     let rect = model.sheetRect(sheet.id, in: size)
+                    let shape = RoundedRectangle(cornerRadius: BoardPageStyle.cornerRadius, style: .continuous)
                     if rect.intersects(CGRect(origin: .zero, size: size).insetBy(dx: -300, dy: -400)) {
                         Button { selectedID = sheet.id; open(sheet.draft) } label: {
                             BoardPageContent(sheet: sheet, active: sheet.id == model.active?.id)
                                 .frame(width: 260, height: 340)
-                                .background(Color(Paper.elevated), in: RoundedRectangle(cornerRadius: BoardPageStyle.cornerRadius, style: .continuous))
-                                .clipShape(RoundedRectangle(cornerRadius: BoardPageStyle.cornerRadius, style: .continuous))
-                                .overlay(PaperEdgeHighlight(cornerRadius: BoardPageStyle.cornerRadius))
-                                .overlay(RoundedRectangle(cornerRadius: BoardPageStyle.cornerRadius, style: .continuous).strokeBorder(Color(Paper.accent).opacity(selectedID == sheet.id ? 0.65 : 0.12), lineWidth: selectedID == sheet.id ? 2 : 1))
-                                .background(
-                                    RoundedRectangle(cornerRadius: BoardPageStyle.cornerRadius, style: .continuous)
-                                        .fill(Color(Paper.underside))
-                                        .overlay(RoundedRectangle(cornerRadius: BoardPageStyle.cornerRadius, style: .continuous).strokeBorder(Color(Paper.ink).opacity(0.08), lineWidth: 0.75))
-                                        .offset(x: 1.5, y: 1.5)
-                                )
-                                .shadow(color: Color(Paper.shadow).opacity(hoveredID == sheet.id ? 0.24 : 0.15), radius: hoveredID == sheet.id ? 18 : 10, x: 1, y: hoveredID == sheet.id ? 11 : 5)
+                                .background(Color(Paper.elevated), in: shape)
+                                .clipShape(shape)
+                                .overlay(alignment: .top) {
+                                    // Branched sheets carry a quiet deckle top edge.
+                                    if sheet.draft.parent != nil {
+                                        DeckleEdge(seed: TornEdgeShape.seed(for: sheet.draft.id))
+                                            .padding(.horizontal, 12)
+                                            .padding(.top, 3)
+                                    }
+                                }
+                                .overlay(shape.strokeBorder(Color(Paper.accent).opacity(selectedID == sheet.id ? 0.65 : 0.12), lineWidth: selectedID == sheet.id ? 2 : 1))
                                 .scaleEffect(model.boardViewport.zoom, anchor: .topLeading)
                                 .frame(width: rect.width, height: rect.height, alignment: .topLeading)
                                 .offset(y: hoveredID == sheet.id && !reduceMotion ? -4 : 0)
                                 .animation(.easeOut(duration: 0.15), value: hoveredID == sheet.id)
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(PaperSheetButtonStyle(cornerRadius: BoardPageStyle.cornerRadius,
+                                                             elevation: hoveredID == sheet.id ? .lifted : .raised))
                             .background(PagePointer())
                             .onHover { inside in
                                 hoveredID = inside ? sheet.id : (hoveredID == sheet.id ? nil : hoveredID)

@@ -224,3 +224,232 @@ struct PaperEdgeHighlight: View {
             .allowsHitTesting(false)
     }
 }
+
+// MARK: - Tactile paper sheets
+
+/// Shared measurements so every raised sheet reads as the same stock: a 1-point cut-edge
+/// top highlight, a warm underside lip, a single top-left lamplight shadow falling to the
+/// bottom right, and a gentle 1-point press-down give for interactive sheets.
+enum PaperSheetMetrics {
+    /// The cut-edge light catch running along the top of the sheet.
+    static let edgeHighlightWidth: CGFloat = 1
+    /// How far the warm underside lip peeks out behind the sheet (lower right).
+    static let lipOffset = CGSize(width: 1.5, height: 1.5)
+    /// How far an interactive sheet sinks while pressed.
+    static let pressedSink: CGFloat = 1
+    /// The press give eases in and out over this many seconds.
+    static let pressAnimation: Double = 0.12
+}
+
+/// How high a paper sheet sits off the page. Every elevation keeps the same lamplight
+/// direction (top left to bottom right) and tightens its shadow while pressed.
+enum PaperSheetElevation: CaseIterable {
+    case resting
+    case raised
+    case lifted
+
+    var shadowOffset: CGSize {
+        switch self {
+        case .resting: return CGSize(width: 1, height: 4)
+        case .raised: return CGSize(width: 1.5, height: 8)
+        case .lifted: return CGSize(width: 1.5, height: 11)
+        }
+    }
+
+    var shadowRadius: CGFloat {
+        switch self {
+        case .resting: return 9
+        case .raised: return 18
+        case .lifted: return 22
+        }
+    }
+
+    var shadowOpacity: Double {
+        switch self {
+        case .resting: return 0.10
+        case .raised: return 0.18
+        case .lifted: return 0.22
+        }
+    }
+
+    var pressedShadowOffset: CGSize {
+        switch self {
+        case .resting: return CGSize(width: 0.5, height: 2)
+        case .raised: return CGSize(width: 1, height: 3)
+        case .lifted: return CGSize(width: 1, height: 4)
+        }
+    }
+
+    var pressedShadowRadius: CGFloat {
+        switch self {
+        case .resting: return 4
+        case .raised: return 7
+        case .lifted: return 9
+        }
+    }
+
+    var pressedShadowOpacity: Double {
+        switch self {
+        case .resting: return 0.07
+        case .raised: return 0.12
+        case .lifted: return 0.15
+        }
+    }
+}
+
+/// A raised paper sheet: 1-point cut-edge top highlight, warm underside lip, one consistent
+/// top-left lamplight shadow, and a gentle press-down give while pressed.
+struct PaperSheetModifier<S: InsettableShape>: ViewModifier {
+    var shape: S
+    var elevation: PaperSheetElevation
+    var pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let quiet = reduceTransparency || contrast == .increased
+        let offset = pressed ? elevation.pressedShadowOffset : elevation.shadowOffset
+        let radius = pressed ? elevation.pressedShadowRadius : elevation.shadowRadius
+        let opacity = pressed ? elevation.pressedShadowOpacity : elevation.shadowOpacity
+        content
+            .background {
+                if !quiet {
+                    shape.fill(Color(Paper.underside))
+                        .overlay(shape.strokeBorder(Color(Paper.ink).opacity(0.08), lineWidth: 0.75))
+                        .offset(x: PaperSheetMetrics.lipOffset.width, y: PaperSheetMetrics.lipOffset.height)
+                }
+            }
+            .overlay {
+                if !quiet {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color(Paper.highlight), location: 0),
+                                .init(color: Color(Paper.highlight).opacity(0), location: 0.34)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: PaperSheetMetrics.edgeHighlightWidth
+                    )
+                    .allowsHitTesting(false)
+                }
+            }
+            .shadow(color: Color(Paper.shadow).opacity(opacity), radius: radius, x: offset.width, y: offset.height)
+            .offset(y: pressed && !reduceMotion ? PaperSheetMetrics.pressedSink : 0)
+    }
+}
+
+extension View {
+    /// Wraps the view in the shared raised-paper treatment with an explicit shape.
+    func paperSheet<S: InsettableShape>(_ shape: S, elevation: PaperSheetElevation = .resting, pressed: Bool = false) -> some View {
+        modifier(PaperSheetModifier(shape: shape, elevation: elevation, pressed: pressed))
+    }
+
+    /// Wraps the view in the shared raised-paper treatment.
+    func paperSheet(cornerRadius: CGFloat, elevation: PaperSheetElevation = .resting, pressed: Bool = false) -> some View {
+        paperSheet(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), elevation: elevation, pressed: pressed)
+    }
+}
+
+/// A button that is itself a raised paper sheet: it sinks about a point and its shadow
+/// tightens while pressed.
+struct PaperSheetButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat
+    var elevation: PaperSheetElevation = .resting
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .paperSheet(cornerRadius: cornerRadius, elevation: elevation, pressed: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: PaperSheetMetrics.pressAnimation), value: configuration.isPressed)
+    }
+}
+
+/// Reports a nested button press state so the paper sheet around it can give with the click.
+struct PaperSheetPressReporter: ButtonStyle {
+    var onChange: (Bool) -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .onChange(of: configuration.isPressed, initial: true) { _, pressed in onChange(pressed) }
+    }
+}
+
+// MARK: - Torn top edge (deckle)
+
+/// A deterministic, delicate torn-paper edge: the top contour is a run of small fibres and
+/// the sides and bottom are straight. The same seed always draws the same edge.
+struct TornEdgeShape: Shape {
+    var seed: UInt64 = 0
+    /// How far the fibres stray above and below the nominal tear line.
+    var amplitude: CGFloat = 2.2
+    /// Horizontal spacing between fibre samples.
+    var spacing: CGFloat = 4
+
+    /// Deterministic fibre offset in -1...1 for a sample index.
+    static func fibre(_ index: Int, seed: UInt64) -> CGFloat {
+        var value = UInt64(truncatingIfNeeded: index) &* 0x9E37_79B9_7F4A_7C15 &+ seed &* 0xBF58_476D_1CE4_E5B9
+        value ^= value >> 30
+        value = value &* 0xBF58_476D_1CE4_E5B9
+        value ^= value >> 27
+        value = value &* 0x94D0_49BB_1331_11EB
+        value ^= value >> 31
+        return CGFloat(Double(value % 2001) / 1000.0 - 1.0)
+    }
+
+    /// A stable seed from a draft id so its sheet keeps the same tear between launches.
+    static func seed(for id: String) -> UInt64 {
+        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
+        for byte in id.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01B3
+        }
+        return hash
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        guard rect.width > 0, rect.height > 0 else { return path }
+        let amp = max(0, min(amplitude, rect.height / 3))
+        let top = rect.minY + amp
+        let step = max(2, spacing)
+        let count = max(2, Int((rect.width / step).rounded(.up)))
+        path.move(to: CGPoint(x: rect.minX, y: top + amp * 0.3))
+        for index in 1...count {
+            let x = rect.minX + rect.width * CGFloat(index) / CGFloat(count)
+            // Alternating deeper and shallower fibres keep the edge ragged but calm.
+            let fibre = TornEdgeShape.fibre(index, seed: seed) * (index % 2 == 0 ? 1 : 0.55)
+            path.addLine(to: CGPoint(x: x, y: top + fibre * amp))
+        }
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// The quiet torn top edge of a branched sheet: a delicate fibrous hairline with a soft
+/// shadow tucked underneath. Decorative only; ignored by the pointer and VoiceOver.
+struct DeckleEdge: View {
+    var seed: UInt64 = 0
+    var height: CGFloat = 7
+
+    var body: some View {
+        let shape = TornEdgeShape(seed: seed, amplitude: min(2.2, height / 3))
+        ZStack(alignment: .top) {
+            shape
+                .stroke(Color(Paper.shadow).opacity(0.28), lineWidth: 1.4)
+                .blur(radius: 1)
+                .offset(y: 1.4)
+            shape
+                .stroke(Color(Paper.ink).opacity(0.16), lineWidth: 0.5)
+        }
+        .frame(height: height)
+        .frame(maxWidth: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+

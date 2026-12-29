@@ -682,6 +682,7 @@ final class AppModel: ObservableObject {
             var source = active
             source.cursor = cursor; source.scroll = scroll
             let draft = try workspace.branch(source, text: text)
+            PaperSound.play(.branch)
             try refresh(); select(draft, keepingPosition: true)
             guard self.active?.id == draft.id else { return }
             let moment = BranchMoment(sourceTitle: source.title, image: image)
