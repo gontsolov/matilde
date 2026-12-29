@@ -19,6 +19,7 @@ mod icons;
 mod images;
 mod library;
 mod links;
+mod margin_links;
 mod markdown;
 mod menubar;
 mod pane;
@@ -79,6 +80,7 @@ fn modal_open(s: &State) -> bool {
         || s.library.dialog.is_some()
         || s.library.folder_menu.is_some()
         || s.feedback.open
+        || s.share.open
         || s.assist.settings.open
         || s.assist.history_open
         || s.sync.stage != SyncStage::Closed
@@ -212,6 +214,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.feedback.dismiss();
             return true;
         }
+        if s.share.open {
+            s.share.dismiss();
+            return true;
+        }
         if s.find.open {
             find::close(s, tx);
             return true;
@@ -307,6 +313,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.feedback.open {
         root = root.child(feedback::feedback_modal(s, p, dark));
+    }
+    if s.share.open {
+        root = root.child(margin_links::modal(s, p, dark));
     }
     if s.whats_new.open {
         root = root.child(whats_new::modal(s, p, dark));
@@ -1786,6 +1795,9 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
             s.toggle_comparison();
         }))
         .child(ui::menu_divider(p))
+        .child(ui::menu_row(margin_links::MENU_TITLE, "", false, p, |s, _tx| {
+            s.open_share();
+        }))
         .child(ui::menu_row("Export as PDF", "", false, p, |s, tx| {
             start_export(s, ExportFormat::Pdf, tx);
         }))
@@ -2022,6 +2034,7 @@ enum PaletteTarget {
     ToggleTheme,
     OpenSync,
     StartWritingSession,
+    ShareNote,
     ExportNote(ExportFormat),
     ImportFiles,
     ImportFolder,
@@ -2214,6 +2227,14 @@ fn palette_groups(s: &State) -> PaletteGroups {
         None,
         &icons::HOURGLASS,
     );
+    if s.can_share() {
+        push_action(
+            PaletteTarget::ShareNote,
+            margin_links::MENU_TITLE.to_string(),
+            None,
+            &icons::MESSAGE_2,
+        );
+    }
     push_action(
         PaletteTarget::ExportNote(ExportFormat::Pdf),
         "Export as PDF".to_string(),
@@ -2385,6 +2406,7 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
                 s.session.open_setup();
             }
         }
+        PaletteTarget::ShareNote => s.open_share(),
         PaletteTarget::ExportNote(format) => {
             s.palette_open = false;
             start_export(s, format, tx);

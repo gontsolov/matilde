@@ -17,4 +17,4 @@ pub mod wordlist;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
-mod live_tests;
+pub(crate) mod live_tests;

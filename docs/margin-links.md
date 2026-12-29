@@ -34,6 +34,10 @@ Full contract in [server/PROTOCOL.md](../server/PROTOCOL.md) ("Margin links"). T
 - **Check for Notes** fetches the encrypted notes for this draft's links, decrypts them with the stored keys, maps each to a `UserComment` (`MarginLinkComment.userComment(draftID:inDraft:)`, `author` = the reader's name, anchored with `CommentAnchor`) and adds only notes this draft doesn't already have, matching by note id (archived and detached comments count). A note whose passage is gone stays detached until it returns. The margin cards show "From <name>" for notes left by a reader (or an AI tool).
 - Existing OS clipboard privacy: the created URL goes to the pasteboard; nothing else leaves the Mac.
 
+## Rune app (Matilde Beta)
+
+Same format, server routes, link keys and expiry choices, from File ▸ **Share for Feedback…**, the ⌘K palette and the … menu (`apps/rune/src/margin_links.rs`, checked against the shared vectors). The key is saved before the note is uploaded, revoking first brings in notes left since the last check, and both apps can check or revoke links made in the other on the same Mac.
+
 ## Reader page (matilde.page/r)
 
 - `apps/web/src/pages/r.astro` builds `dist/r.html`; `apps/web/worker/index.ts` serves it for `/r` and `/r/<shareId>` (the id and key stay in the URL; nothing is counted or logged). The page is `noindex, nofollow` with `referrer: no-referrer`.

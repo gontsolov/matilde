@@ -21,7 +21,7 @@ use crate::sync::store::WorkspaceSyncStore;
 use crate::sync::ui::{VerifyOutcome, run_recover, run_sync, run_verify};
 use crate::workspace::{Draft, Workspace};
 
-const SERVER: &str = "http://localhost:8787/v1";
+pub(crate) const SERVER: &str = "http://localhost:8787/v1";
 
 struct Device {
     folder: TempDir,
@@ -82,6 +82,15 @@ impl Device {
     fn text(&self, path: &str) -> String {
         fs::read_to_string(self.root().join(path)).unwrap()
     }
+}
+
+/// Settings of a new account, for the live tests of features that use the sync session.
+pub(crate) fn signed_in_settings(folder: &Path) -> PathBuf {
+    let device = Device::new();
+    device.sign_in(&format!("live-{}@example.com", Uuid::new_v4().simple()));
+    let path = folder.join("sync.json");
+    fs::copy(device.settings(), &path).unwrap();
+    path
 }
 
 fn codes(log: &Path, email: &str) -> Vec<String> {

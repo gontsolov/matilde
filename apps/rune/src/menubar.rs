@@ -104,6 +104,13 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
     items.push(menu_item("File", "Rename\u{2026}", "file-rename", None, rename_action));
     items.push(menu_item("File", "Duplicate", "file-duplicate", None, duplicate_action));
     items.push(MenuItem::separator().menu("File"));
+    items.push(menu_item(
+        "File",
+        crate::margin_links::MENU_TITLE,
+        "file-share-feedback",
+        None,
+        share_action,
+    ));
     items.push(menu_item("File", "Import\u{2026}", "file-import", None, import_files_action));
     items.push(menu_item(
         "File",
@@ -423,6 +430,10 @@ fn writing_session_action(s: &mut State, tx: &mut Tx) {
 
 fn week_action(s: &mut State, _tx: &mut Tx) {
     s.open_writing_week();
+}
+
+fn share_action(s: &mut State, _tx: &mut Tx) {
+    s.open_share();
 }
 
 fn feedback_action(s: &mut State, _tx: &mut Tx) {
@@ -752,6 +763,7 @@ mod tests {
             "file-open-in-new-window",
             "file-new-folder",
             "file-import",
+            "file-share-feedback",
             "file-export-pdf",
             "file-rename",
             "file-duplicate",

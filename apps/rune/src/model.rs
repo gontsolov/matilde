@@ -315,6 +315,7 @@ pub struct State {
     pub session: SessionController,
     pub slash: SlashState,
     pub feedback: FeedbackState,
+    pub share: crate::margin_links::ShareState,
     pub whats_new: crate::whats_new::WhatsNewState,
     pub notice: Option<Notice>,
     /// Find in the note: bar state, matches and the current match.
@@ -526,6 +527,7 @@ impl State {
             session: SessionController::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
+            share: crate::margin_links::ShareState::default(),
             whats_new: crate::whats_new::WhatsNewState::default(),
             notice: None,
             find: crate::find::FindState::default(),
@@ -576,6 +578,7 @@ impl State {
             session: SessionController::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
+            share: crate::margin_links::ShareState::default(),
             whats_new: crate::whats_new::WhatsNewState::default(),
             notice: None,
             find: crate::find::FindState::default(),
@@ -1707,6 +1710,9 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if state.feedback.busy {
         tx.wake_at_key(FEEDBACK_WAKE, now + 0.12);
+    }
+    if state.poll_share(now, tx) {
+        redraw = true;
     }
     if crate::find::refresh(state, tx) {
         redraw = true;

@@ -6,11 +6,12 @@
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::margin_links::{SealedNote, Share};
 use crate::sync::crypto::{KeysResponse, PutKeysRequest, validate_id};
 use crate::sync::settings::{SyncSettings, load_settings, save_settings};
 use crate::sync::wire::{
@@ -54,7 +55,11 @@ impl HttpSyncTransport {
         let base_url = settings.base_url();
         Self {
             base_url,
-            agent: ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(15)).build(),
+            agent: ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(15))
+                .timeout_read(Duration::from_secs(60))
+                .timeout_write(Duration::from_secs(60))
+                .build(),
             settings_path,
             settings: Mutex::new(settings),
         }
@@ -288,6 +293,49 @@ impl HttpSyncTransport {
             let _ = self.persist();
         }
         Err(SyncError::Server(error))
+    }
+
+    // MARK: Margin links (`server/src/shares/routes.ts`)
+
+    pub fn shares(&self, draft_id: &str) -> Result<Vec<Share>, SyncError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            shares: Vec<Share>,
+        }
+        if !draft_id.chars().all(|character| character.is_ascii_alphanumeric() || character == '-') {
+            return Err(SyncError::Protocol("draft id"));
+        }
+        let response = self.authed("GET", &format!("/shares?draftId={draft_id}"), None)?;
+        Ok(parse_json::<Listed>(response)?.shares)
+    }
+
+    pub fn create_share(
+        &self,
+        id: &str,
+        draft_id: &str,
+        ciphertext: &str,
+        expires_at: Option<i64>,
+    ) -> Result<Share, SyncError> {
+        let body = json!({
+            "id": id,
+            "draftId": draft_id,
+            "ciphertext": ciphertext,
+            "expiresAt": expires_at,
+        });
+        parse_json(self.authed("POST", "/shares", Some(&body))?)
+    }
+
+    pub fn revoke_share(&self, id: &str) -> Result<(), SyncError> {
+        self.authed("DELETE", &format!("/shares/{id}"), None).map(|_| ())
+    }
+
+    pub fn share_comments(&self, id: &str) -> Result<Vec<SealedNote>, SyncError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            comments: Vec<SealedNote>,
+        }
+        let response = self.authed("GET", &format!("/shares/{id}/comments"), None)?;
+        Ok(parse_json::<Listed>(response)?.comments)
     }
 
     /// `POST /v1/auth/logout` (best effort) and forget this device's session and account key.

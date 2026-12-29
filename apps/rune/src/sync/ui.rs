@@ -54,7 +54,7 @@ pub(crate) enum VerifyOutcome {
 static ACCOUNT: Mutex<()> = Mutex::new(());
 static UNSEEN_RESULT: AtomicBool = AtomicBool::new(false);
 
-fn account_turn() -> MutexGuard<'static, ()> {
+pub(crate) fn account_turn() -> MutexGuard<'static, ()> {
     ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -146,12 +146,11 @@ impl SyncManager {
         self.error = None;
     }
 
-    pub fn write_clipboard_key(&mut self) {
+    pub fn copy_key(&mut self, tx: &mut Tx) {
         if self.key_words.is_empty() {
             return;
         }
-        let code = self.key_words.join(" ");
-        rune::clipboard::clipboard_write_find(&code);
+        tx.copy(self.key_words.join(" "));
         self.copied = true;
     }
 
@@ -794,7 +793,7 @@ fn sync_key_show(dialog: ui::Dialog, s: &SyncManager, p: Paper) -> ui::Dialog {
         .section(grid)
         .section(checkbox)
         .footer(
-            Some(ui::ghost_button(copy_label, p, |s, _tx| s.sync.write_clipboard_key())),
+            Some(ui::ghost_button(copy_label, p, |s, tx| s.sync.copy_key(tx))),
             vec![ui::primary_button(
                 if s.busy { "Starting sync…" } else { "Continue" },
                 s.saved_confirmed && !s.busy,
