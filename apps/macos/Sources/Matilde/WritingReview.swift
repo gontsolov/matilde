@@ -199,6 +199,9 @@ struct WritingReviewPane: View {
                     Button { openNote(note) } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             reviewQuote(note.quote, lines: 2, kind: .note)
+                            if let author = note.author, !author.isEmpty {
+                                Text("From \(author)").font(.caption).foregroundStyle(Color(Paper.muted))
+                            }
                             Text(note.text).font(.body).lineSpacing(3).lineLimit(4)
                                 .foregroundStyle(Color(Paper.ink))
                         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -251,6 +254,9 @@ struct WritingReviewPane: View {
         let empty = note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 12) {
             reviewQuote(note.quote, lines: 3, kind: .note)
+            if let author = note.author, !author.isEmpty {
+                Text("From \(author)").font(.caption).foregroundStyle(Color(Paper.muted))
+            }
             HStack(alignment: .bottom, spacing: 6) {
                 TextField("Add a note…", text: Binding(get: { comments.comments.first { $0.id == note.id }?.text ?? "" },
                                                       set: { comments.update(note.id, text: $0) }), axis: .vertical)

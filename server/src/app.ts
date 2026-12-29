@@ -4,6 +4,7 @@ import type { AccessClaims } from "./auth/tokens";
 import type { Env } from "./env";
 import { feedbackRoutes } from "./feedback/routes";
 import { connectionRoutes } from "./mcp/routes";
+import { publicShareRoutes, shareRoutes } from "./shares/routes";
 import { blobRoutes, syncRoutes } from "./sync/routes";
 import { HttpError } from "./util";
 
@@ -31,6 +32,11 @@ export function createApp(): Hono<AppEnv> {
 
   // Old app builds can be turned away with 426 after a breaking change.
   app.use("/v1/*", async (c, next) => {
+    // The public reader endpoints are called from a browser, not the app; no build header there.
+    if (c.req.path.startsWith("/v1/public/")) {
+      await next();
+      return;
+    }
     const minimum = Number(c.env.MIN_CLIENT_BUILD || 0);
     if (minimum > 0) {
       const build = Number(c.req.header("X-Matilde-Build") ?? 0);
@@ -50,6 +56,8 @@ export function createApp(): Hono<AppEnv> {
   app.route("/v1/blobs", blobRoutes);
   app.route("/v1/feedback", feedbackRoutes);
   app.route("/v1/connections", connectionRoutes);
+  app.route("/v1/shares", shareRoutes);
+  app.route("/v1/public/shares", publicShareRoutes);
 
   app.notFound(() => errorResponse(new HttpError(404, "not_found")));
   app.onError((error) => {

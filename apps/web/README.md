@@ -29,6 +29,11 @@ pnpm run preview    # the built site through the Worker (wrangler dev, http://lo
   It reuses the editor mock-up: each release is a note in the sidebar and opens in the editor pane. Rows are
   `#vX.Y.Z` links and the open release is picked with CSS `:target`, so it works without JavaScript; below
   1024 px the releases stack. Edit the notes in `changelog/`, not here.
+- `/r` and `/r/<shareId>` (`src/pages/r.astro`, built as `dist/r.html` and served by the Worker for both paths) are the
+  reader for shared notes ("Margin Links", [docs/margin-links.md](../../docs/margin-links.md)). The page decrypts the
+  note in the browser with the key in the URL fragment (`src/lib/reader/crypto.ts`), renders it in the paper palette
+  (`src/lib/reader/markdown.ts`, `src/lib/reader/page.ts`), and lets a reader leave a margin note that is encrypted
+  before it is sent. Never indexed (`noindex`). Its tests are `test/reader.test.ts`.
 - Links and contact address are in `src/lib/site.ts`.
 - The page shows no version number, so the build doesn't call GitHub; the button links to `/download`,
   which the Worker redirects to the latest release's `Matilde.dmg`. Once the hero button scrolls out of view, a floating copy

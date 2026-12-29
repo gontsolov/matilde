@@ -6,7 +6,7 @@ The contract between the Matilde apps (Swift client, SYNC-07) and the sync serve
 
 - **Base URL:** `https://sync.matilde.page/v1` (staging: `https://sync-staging.matilde.page/v1`).
 - **Transport:** HTTPS with JSON bodies (`Content-Type: application/json`), except blob bodies (raw bytes) and the WebSocket.
-- **Auth:** `Authorization: Bearer <accessToken>` on everything except `/v1/health`, `/v1/auth/email/*`, `/v1/auth/refresh` and `/v1/feedback` (optional there).
+- **Auth:** `Authorization: Bearer <accessToken>` on everything except `/v1/health`, `/v1/auth/email/*`, `/v1/auth/refresh`, `/v1/feedback` (optional there) and the public margin-link reader endpoints `/v1/public/shares/*`.
 - **App build:** send `X-Matilde-Build: <integer build number>` on every request. If the server's minimum build is higher, every `/v1` request returns `426 upgrade_required`; the app should ask the user to update and stop syncing.
 - **Ids:** all ids (record, blob, device, session, slot) are UUIDs in **lowercase** canonical form. Uppercase is rejected (`400`), because ids are part of the encryption's associated data and must be byte-identical everywhere. Swift: `uuid.uuidString.lowercased()`.
 - **Binary values** in JSON (`ct`, `wrappedKey`, `keyCheck`, `deviceNameCt`) are standard base64 **with** padding.
@@ -256,6 +256,23 @@ In-app feedback ("Send Feedback…") that the server files as an issue in the ow
 - Rate limits: 5 per hour per network (IPv4 /24, hashed), and a global daily cap (`429 rate_limited` with `Retry-After`).
 - Stored payloads are deleted once the issue exists; the bookkeeping row goes after 30 days.
 
+## Margin links
+
+End-to-end encrypted human feedback (ROADMAP UI-33, [docs/margin-links.md](../docs/margin-links.md)). A writer shares a note at `https://matilde.page/r/<shareId>#k=<linkKey>`. The 256-bit link key lives only in the URL fragment and never reaches the server; the server stores the encrypted snapshot in R2 and encrypted reader notes in D1, and never sees a note or a comment.
+
+- Envelope: `version(1)=0x01 | nonce(12) | ciphertext | tag(16)` (AES-256-GCM), unpadded base64url in JSON. Snapshot AAD: `matilde-share-v1:snapshot:<shareId>`. Reader notes use `HKDF-SHA256(linkKey, salt = empty, info = "matilde-share-comment-v1")` as the AES-256-GCM key with AAD `matilde-share-v1:comment:<shareId>:<commentId>`.
+- Share ids are 16 random bytes as 22 canonical unpadded base64url characters (generated on the writer's device, bound into the snapshot's AAD); draft ids are the app's opaque draft ids (letters, digits, `_`, `-`, at most 128 characters).
+- Authenticated (sync access token):
+  - `POST /v1/shares` `{ "id", "draftId", "ciphertext", "expiresAt" }` → `201 { id, draftId, expiresAt, createdAt, revokedAt, expired }`. `expiresAt` is a millisecond timestamp in the future (at most 366 days ahead) or `null`. Snapshot at most 2 MiB decoded, body 3 MiB. `409 conflict` if the id is taken; `429 too_many_shares` above 200 unrevoked links per account. Stored in R2 under `s/<id>`.
+  - `GET /v1/shares[?draftId=…]` → `{ shares: [...] }`, newest first, without revoked links. Links past their expiry stay listed with `expired: true` so their notes can still be read.
+  - `DELETE /v1/shares/:id` → `{ ok: true, id, revokedAt }`. Deletes the snapshot blob at once, so the public link answers `404` from then on. Revoking again keeps the original `revokedAt`. Reader notes stay for the owner.
+  - `GET /v1/shares/:id/comments` → `{ comments: [{ id, ciphertext, createdAt }] }`, oldest first; readable by the owner after expiry or revocation.
+- Public (no auth; CORS for `https://matilde.page`, `OPTIONS` preflight answers `204`; not subject to `X-Matilde-Build`):
+  - `GET /v1/public/shares/:id` → `200 { id, ciphertext, createdAt, expiresAt }` (`Cache-Control: no-store`) while neither revoked nor expired; `404 not_found` otherwise.
+  - `POST /v1/public/shares/:id/comments` `{ "id", "ciphertext" }` → `201 { ok: true, id }`. `id` is the reader's lowercase UUID (also inside the encrypted note). The same id again on the same link answers `200` (idempotent); on another link `409 conflict`. Note at most 16 KiB decoded, body 24 KiB. 30 notes per network per hour (hashed IPv4 /24 or IPv6 /48, `429 rate_limited` with `Retry-After`); 500 notes per link (`429 too_many_comments`).
+- The daily cron deletes the snapshot blob of links that expired or were revoked; rows and reader notes stay.
+
+
 ## Usage stats
 
 There is no public stats endpoint. Aggregate counts for the owner's dashboard come from the `StatsApi` Worker entrypoint over a service binding (RPC), which no HTTP request can reach. See [docs/stats.md](../docs/stats.md).
@@ -276,6 +293,11 @@ There is no public stats endpoint. Aggregate counts for the owner's dashboard co
 | Access token / refresh token lifetime | 15 minutes / 90 days unused |
 | Sign-in code lifetime / attempts | 10 minutes / 5 |
 | Feedback per network per hour / message length / body | 5 / 5000 characters / 32 KiB |
+| Margin link snapshot / request body | 2 MiB / 3 MiB |
+| Margin link reader note / request body | 16 KiB / 24 KiB |
+| Margin link notes per link | 500 |
+| Margin link reader notes per network per hour | 30 |
+| Margin links per account / longest lifetime | 200 / 366 days |
 
 ## Not yet in v1
 

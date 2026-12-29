@@ -1,0 +1,571 @@
+---
+// The reader page for a shared note: https://matilde.page/r/<shareId>#k=<link key>.
+// The note arrives encrypted; the key stays in the URL fragment and the browser decrypts the
+// note and encrypts any reader note locally (src/lib/reader/). Served for /r and /r/<id> by
+// worker/index.ts. Not indexed and never cached.
+import "../styles/global.css";
+
+const syncBase = import.meta.env.PUBLIC_SYNC_BASE ?? "https://sync.matilde.page/v1";
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Shared note · Matilde</title>
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#f9f6ef" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#212222" media="(prefers-color-scheme: dark)" />
+  </head>
+  <body class="reader-page" data-sync-base={syncBase}>
+    <main class="reader-main" id="reader-main" data-state="loading">
+      <div class="reader-status" id="reader-status" role="status" aria-live="polite">
+        <span class="reader-spinner" aria-hidden="true"></span>
+        <p class="reader-status-title" id="reader-status-title">Opening…</p>
+        <p class="reader-status-text" id="reader-status-text" hidden></p>
+      </div>
+
+      <article class="reader-sheet" id="reader-sheet" hidden>
+        <header class="reader-head">
+          <div class="reader-head-text">
+            <h1 class="reader-title" id="reader-title"></h1>
+            <p class="reader-goal" id="reader-goal" hidden>
+              <svg class="reader-goal-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 5a5 5 0 0 1 7 0a5 5 0 0 0 7 0v9a5 5 0 0 1 -7 0a5 5 0 0 0 -7 0v-9z"></path>
+                <path d="M5 21v-7"></path>
+              </svg>
+              <span id="reader-goal-text"></span>
+            </p>
+          </div>
+          <div aria-hidden="true"></div>
+        </header>
+        <div class="reader-body" id="reader-body"></div>
+      </article>
+
+      <div class="reader-picker" id="reader-picker" hidden>
+        <button type="button" class="reader-picker-button" id="reader-picker-button">Leave a note</button>
+      </div>
+    </main>
+
+    <footer class="reader-footer">
+      <p>Encrypted on the sender’s device. Only someone with the link can read it.</p>
+      <p class="reader-footer-credit"><a href="https://matilde.page" rel="noopener">Written in Matilde</a></p>
+    </footer>
+
+    <noscript>
+      <p class="reader-noscript">This note is encrypted. Turn on JavaScript to decrypt it in your browser.</p>
+    </noscript>
+
+    <script>
+      import { initReader } from "../lib/reader/page";
+      initReader();
+    </script>
+
+    <style is:global>
+      .reader-page {
+        --rule-note: rgb(226 173 62 / 0.9);
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        background: var(--paper);
+        color: var(--ink);
+      }
+      @media (prefers-color-scheme: dark) {
+        .reader-page {
+          --rule-note: rgb(214 168 70 / 0.85);
+        }
+      }
+
+      .reader-main {
+        flex: 1;
+        width: 100%;
+        max-width: 1040px;
+        margin: 0 auto;
+        padding: 40px 22px 12px;
+      }
+      @media (min-width: 720px) {
+        .reader-main {
+          padding: 72px 32px 16px;
+        }
+      }
+
+      /* Opening, missing key, expired link */
+      .reader-main[data-state="ready"] .reader-status {
+        display: none;
+      }
+      .reader-status {
+        max-width: 420px;
+        margin: 16vh auto 0;
+        text-align: center;
+        font-family: var(--font-sans);
+      }
+      .reader-status-title {
+        margin: 18px 0 0;
+        font-size: 17px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+      .reader-status-text {
+        margin: 8px 0 0;
+        font-size: 14.5px;
+        line-height: 1.55;
+        color: var(--muted);
+      }
+      .reader-status-text[hidden] {
+        display: none;
+      }
+      .reader-spinner {
+        display: inline-block;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+        border-top-color: var(--accent);
+        animation: reader-spin 0.9s linear infinite;
+      }
+      .reader-main[data-state="error"] .reader-spinner {
+        display: none;
+      }
+      @keyframes reader-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .reader-spinner {
+          animation: none;
+        }
+      }
+
+      /* The sheet */
+      .reader-sheet[hidden] {
+        display: none;
+      }
+      .reader-head {
+        max-width: 660px;
+        margin: 0 auto 26px;
+      }
+      .reader-title {
+        margin: 0;
+        font-family: var(--font-serif);
+        font-size: clamp(30px, 4.6vw, 38px);
+        font-weight: 600;
+        line-height: 1.16;
+        letter-spacing: -0.012em;
+        color: var(--ink);
+        overflow-wrap: anywhere;
+      }
+      .reader-goal {
+        margin: 14px 0 0;
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        font-family: var(--font-serif);
+        font-style: italic;
+        font-size: 18px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      .reader-goal[hidden] {
+        display: none;
+      }
+      .reader-goal-icon {
+        flex: none;
+        width: 15px;
+        height: 15px;
+        margin-top: 5px;
+        color: var(--accent);
+        opacity: 0.85;
+      }
+
+      .reader-body {
+        display: flex;
+        flex-direction: column;
+      }
+      .reader-row {
+        max-width: 660px;
+        width: 100%;
+        margin: 0 auto 10px;
+      }
+      .reader-row.is-rule {
+        margin: 20px auto;
+      }
+      .reader-row.is-heading {
+        margin-top: 12px;
+        margin-bottom: 2px;
+      }
+      .reader-row.is-listItem {
+        margin-bottom: 4px;
+      }
+
+      @media (min-width: 1024px) {
+        .reader-head,
+        .reader-row {
+          display: grid;
+          grid-template-columns: minmax(0, 660px) 244px;
+          column-gap: 48px;
+          justify-content: center;
+          max-width: none;
+          margin-left: 0;
+          margin-right: 0;
+        }
+        .reader-row {
+          align-items: start;
+          margin-bottom: 6px;
+        }
+        .reader-row.is-rule {
+          margin-top: 18px;
+          margin-bottom: 18px;
+        }
+        .reader-side {
+          margin-top: 2px;
+        }
+      }
+
+      .reader-text-cell {
+        min-width: 0;
+        padding: 3px 10px;
+        margin: -3px -10px;
+        border-radius: 9px;
+        transition: background-color 0.25s ease;
+      }
+      .reader-row.has-notes .reader-text-cell {
+        background: color-mix(in srgb, var(--highlight) 55%, transparent);
+      }
+      .reader-side {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        min-width: 0;
+      }
+      .reader-side:empty {
+        display: none;
+      }
+
+      /* Note text */
+      .reader-block {
+        margin: 0;
+        font-family: var(--font-serif);
+        font-size: 19.5px;
+        line-height: 1.68;
+        color: var(--ink);
+        overflow-wrap: anywhere;
+      }
+      p.reader-block {
+        white-space: pre-wrap;
+      }
+      h1.reader-block,
+      h2.reader-block,
+      h3.reader-block,
+      h4.reader-block,
+      h5.reader-block,
+      h6.reader-block {
+        font-weight: 600;
+        line-height: 1.25;
+        letter-spacing: -0.008em;
+      }
+      h1.reader-block {
+        font-size: 27px;
+      }
+      h2.reader-block {
+        font-size: 23px;
+      }
+      h3.reader-block {
+        font-size: 21px;
+      }
+      h4.reader-block,
+      h5.reader-block,
+      h6.reader-block {
+        font-size: 20px;
+      }
+      .reader-block strong {
+        font-weight: 600;
+      }
+      .reader-block em {
+        font-style: italic;
+      }
+      .reader-block a {
+        color: var(--accent);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+      }
+      .reader-block code {
+        font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.86em;
+        padding: 1px 4px;
+        border-radius: 4px;
+        background: color-mix(in srgb, var(--ink) 6%, transparent);
+      }
+      .reader-image {
+        font-style: italic;
+        font-size: 0.92em;
+        color: var(--muted);
+      }
+
+      .reader-quote {
+        padding: 2px 0 2px 16px;
+        border-left: 2px solid color-mix(in srgb, var(--accent) 42%, transparent);
+        color: color-mix(in srgb, var(--ink) 86%, var(--muted));
+      }
+      .reader-quote p {
+        margin: 0 0 8px;
+      }
+      .reader-quote p:last-child {
+        margin-bottom: 0;
+      }
+
+      .reader-code {
+        display: block;
+        font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 14.5px;
+        line-height: 1.6;
+        padding: 12px 14px;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--ink) 5%, transparent);
+        overflow-x: auto;
+        white-space: pre;
+      }
+      .reader-code code {
+        padding: 0;
+        background: none;
+        font-size: inherit;
+      }
+
+      .reader-rule {
+        border: 0;
+        border-top: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+        width: 100%;
+        height: 0;
+        margin: 0;
+      }
+
+      .reader-list-item {
+        display: flex;
+        gap: 10px;
+        align-items: baseline;
+      }
+      .reader-list-content {
+        flex: 1;
+        min-width: 0;
+      }
+      .reader-marker {
+        flex: none;
+        color: color-mix(in srgb, var(--muted) 85%, transparent);
+        font-size: 0.92em;
+        line-height: 1.8;
+      }
+      .reader-marker.ordered {
+        font-family: var(--font-sans);
+        font-size: 14px;
+        font-variant-numeric: tabular-nums;
+        color: var(--muted);
+      }
+      .reader-checkbox {
+        flex: none;
+        width: 14px;
+        height: 14px;
+        margin-top: 0.42em;
+        border: 1.5px solid color-mix(in srgb, var(--accent) 55%, transparent);
+        border-radius: 4px;
+        position: relative;
+      }
+      .reader-checkbox.checked::after {
+        content: "";
+        position: absolute;
+        left: 3.5px;
+        top: 0.5px;
+        width: 4px;
+        height: 8px;
+        border: solid var(--accent);
+        border-width: 0 1.6px 1.6px 0;
+        transform: rotate(42deg);
+      }
+
+      /* Margin notes */
+      .reader-card {
+        font-family: var(--font-sans);
+        font-size: 13.5px;
+        line-height: 1.5;
+        background: var(--card);
+        border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+        border-radius: 10px;
+        padding: 12px 14px;
+        box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 6%, transparent);
+        color: var(--ink);
+      }
+      .reader-card-quote {
+        font-family: var(--font-serif);
+        font-size: 14.5px;
+        line-height: 1.45;
+        color: var(--muted);
+        padding: 2px 0 2px 10px;
+        border-left: 2.5px solid var(--rule-note);
+        display: -webkit-box;
+        -webkit-line-clamp: 4;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+      }
+      .reader-card-meta {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .reader-card-author {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--ink);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .reader-card-sent {
+        flex: none;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      .reader-card-body {
+        margin: 4px 0 0;
+        font-size: 14px;
+        line-height: 1.55;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .reader-composer {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .reader-composer-text,
+      .reader-composer-name {
+        width: 100%;
+        font-family: var(--font-sans);
+        font-size: 13.5px;
+        line-height: 1.5;
+        color: var(--ink);
+        background: color-mix(in srgb, var(--ink) 4%, transparent);
+        border: 1px solid color-mix(in srgb, var(--ink) 11%, transparent);
+        border-radius: 9px;
+        padding: 8px 10px;
+        outline: none;
+        box-sizing: border-box;
+      }
+      .reader-composer-text {
+        resize: vertical;
+        min-height: 78px;
+      }
+      .reader-composer-text::placeholder,
+      .reader-composer-name::placeholder {
+        color: color-mix(in srgb, var(--muted) 85%, transparent);
+      }
+      .reader-composer-text:focus,
+      .reader-composer-name:focus {
+        border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+      }
+      .reader-composer-error {
+        margin: 0;
+        font-size: 12.5px;
+        color: var(--pen);
+      }
+      .reader-composer-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 2px;
+      }
+      .reader-button {
+        font-family: var(--font-sans);
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--ink);
+        background: transparent;
+        border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
+        border-radius: 8px;
+        padding: 6px 13px;
+        cursor: pointer;
+      }
+      .reader-button:hover {
+        border-color: color-mix(in srgb, var(--ink) 30%, transparent);
+      }
+      .reader-button-primary {
+        background: var(--button);
+        color: var(--button-ink);
+        border-color: transparent;
+      }
+      .reader-button-primary:hover {
+        background: var(--button-hover);
+      }
+      .reader-button:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+
+      /* "Leave a note" pill beside a selection */
+      .reader-picker {
+        position: fixed;
+        z-index: 30;
+      }
+      .reader-picker[hidden] {
+        display: none;
+      }
+      .reader-picker-button {
+        font-family: var(--font-sans);
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--button-ink);
+        background: var(--button);
+        border: none;
+        border-radius: 999px;
+        padding: 7px 14px;
+        cursor: pointer;
+        box-shadow: 0 6px 18px color-mix(in srgb, var(--ink) 24%, transparent);
+        white-space: nowrap;
+      }
+      .reader-picker-button:hover {
+        background: var(--button-hover);
+      }
+
+      .reader-footer {
+        padding: 44px 24px 34px;
+        text-align: center;
+        font-family: var(--font-sans);
+        font-size: 12.5px;
+        line-height: 1.6;
+        color: var(--muted);
+      }
+      .reader-footer p {
+        margin: 0;
+      }
+      .reader-footer-credit {
+        margin-top: 5px;
+      }
+      .reader-footer a {
+        color: inherit;
+        text-decoration: none;
+        border-bottom: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
+      }
+      .reader-footer a:hover {
+        color: var(--ink);
+      }
+      .reader-noscript {
+        margin: 0 auto 40px;
+        max-width: 420px;
+        padding: 0 24px;
+        text-align: center;
+        font-family: var(--font-sans);
+        font-size: 14px;
+        color: var(--muted);
+      }
+    </style>
+  </body>
+</html>
+

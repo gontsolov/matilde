@@ -74,6 +74,19 @@ describe("everything else", () => {
     expect(points).toEqual([]);
   });
 
+  it("serves the reader page for /r and /r/<id> without counting", async () => {
+    const { env, points, assets } = fakeEnv();
+    for (const path of ["/r", "/r/EBESExQVFhcYGRobHB0eHw"]) {
+      const res = await handle(new Request(`https://matilde.page${path}`, { headers: { "User-Agent": SAFARI } }), env);
+      expect(await res.text()).toBe("page");
+    }
+    expect(assets).toEqual(["/r", "/r"]);
+    expect(points).toEqual([]);
+    // A bare /r/readers path is not a share and still goes through the assets handler unchanged.
+    await handle(new Request("https://matilde.page/rx", { headers: { "User-Agent": SAFARI } }), env);
+    expect(assets.at(-1)).toBe("/rx");
+  });
+
   it("recognises bots", () => {
     expect(isBot(SAFARI)).toBe(false);
     expect(isBot(null)).toBe(true);

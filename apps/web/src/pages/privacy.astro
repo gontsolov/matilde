@@ -6,7 +6,7 @@ import { CONTACT_EMAIL, FEEDBACK_EMAIL, SOURCE_URL } from "../lib/site";
 // WritingReview.swift, write-info.py, Feedback.swift) and server/ (PROTOCOL.md, migrations, wrangler.jsonc, src/feedback).
 // "AI tools you connect" checked on 2026-11-22 against server/src/mcp and docs/mcp.md.
 // Update this page whenever sync, sign-in or Ask Matilde changes what leaves the Mac.
-const updated = "22 November 2026";
+const updated = "29 December 2026";
 
 const canSee = [
   "Your email address, so you can sign in and get sign-in codes.",
@@ -162,6 +162,19 @@ const cantSee = [
       it at once and deletes the copy of your key the server held for it. It doesn't undo what the tool has already
       read. The server keeps a short record of each connection's activity: when a tool was used and which action it
       took, never what it read or wrote.
+    </p>
+
+    <h2 class="mt-12 text-[24px] font-semibold">Feedback links</h2>
+    <p class="mt-3 text-[17.5px]">
+      Share for Feedback (in the File menu, the ⌘K palette and the document menu) puts an encrypted copy of that one
+      note on the sync server at a private link. The key that decrypts it sits in the link itself, after the #, so it
+      never reaches the server. Anyone you give the link to can read the note in their browser and leave a note in its
+      margin; the server only ever holds encrypted copies of both.
+    </p>
+    <p class="mt-3 text-[17.5px]">
+      The link stops working when it expires (after 7 or 30 days, or whenever you revoke it). Notes left on it stay
+      encrypted on the server and come back to your Mac's margin when you check for them. Like any link, it can be
+      passed on: share it only with people you'd show the note to.
     </p>
 
     <h2 class="mt-12 text-[24px] font-semibold">Feedback</h2>
