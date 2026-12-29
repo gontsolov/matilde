@@ -5,8 +5,8 @@
 use std::rc::Rc;
 
 use rune::{
-    Anim, Color, Cursor, Curve, Cx, Easing, El, ScrollPos, ScrollSource, ScrollSpec, TextHighlight,
-    Tx, col, el, row, text,
+    Anim, Color, Cursor, Curve, Cx, Easing, El, ScrollPos, ScrollSource, ScrollSpec, Spring,
+    TextHighlight, Tx, col, el, row, text,
 };
 
 use crate::markdown::Heading;
@@ -20,7 +20,7 @@ const INSET: f32 = 10.0;
 const RAIL_WIDTH: f32 = 44.0;
 const CARD_WIDTH: f32 = 248.0;
 /// The distance between two lines, and the height of a heading once they are open.
-const PITCH: f32 = 12.0;
+const PITCH: f32 = 9.0;
 const ROW_HEIGHT: f32 = 27.0;
 const PADDING: f32 = 7.0;
 const INDENT: f32 = 13.0;
@@ -30,6 +30,11 @@ const ROW_INSET: f32 = 5.0;
 const LANDING: f32 = 78.0;
 /// A heading counts as reached a little below where it lands.
 const READING: f32 = LANDING + 44.0;
+/// How long the pointer rests on the lines before they open.
+const INTENT: f32 = 0.04;
+/// The card opens with a little give, and closes without any.
+const OPENING: Spring = Spring::new(0.24, 0.16);
+const CLOSING: Spring = Spring::new(0.20, 0.0);
 /// Too little height for the lines to help.
 const MIN_STAGE: f32 = 300.0;
 
@@ -102,16 +107,16 @@ pub fn scrolled(s: &mut State, note: &str, tops: &[f32], at: &ScrollPos) -> bool
 
 fn glide(open: bool) -> Anim {
     // Passing over the lines on the way to the sidebar doesn't open them.
-    let mut anim = Anim::new(Curve::tween(0.22, Easing::EASE_IN_OUT));
-    anim.delay = if open { 0.08 } else { 0.0 };
+    let mut anim = Anim::from(if open { OPENING } else { CLOSING });
+    anim.delay = if open { INTENT } else { 0.0 };
     anim
 }
 
 /// The lines and the headings trade places without being on top of each other: whichever leaves
 /// is gone before the other shows.
 fn trade(open: bool, showing: bool) -> Anim {
-    let mut anim = Anim::new(Curve::tween(if showing { 0.14 } else { 0.08 }, Easing::EASE_OUT));
-    anim.delay = if open { 0.08 } else { 0.0 } + if showing { 0.08 } else { 0.0 };
+    let mut anim = Anim::new(Curve::tween(if showing { 0.12 } else { 0.05 }, Easing::EASE_OUT));
+    anim.delay = if open { INTENT } else { 0.0 } + if showing { 0.04 } else { 0.0 };
     anim
 }
 
@@ -145,9 +150,9 @@ pub fn rail(
         let length = [18.0, 12.0, 8.0, 6.0][depth as usize] + if here { 6.0 } else { 0.0 };
         let line = el()
             .key(format!("outline-line-{index}"))
-            .h(2.0)
-            .radius(1.0)
-            .fill(if here { p.ink.alpha(0.85) } else { p.muted.alpha(0.34) })
+            .h(1.5)
+            .radius(0.75)
+            .fill(if here { p.ink.alpha(0.68) } else { p.muted.alpha(0.26) })
             .animated_width(length, Curve::tween(0.22, Easing::EASE_IN_OUT))
             .opacity(if open { 0.0 } else { 1.0 })
             .opacity_motion(trade(open, !open));
