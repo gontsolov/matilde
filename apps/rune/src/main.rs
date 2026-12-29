@@ -1215,15 +1215,14 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
         .child(row().w_full().child(switcher));
 
     if open {
-        let mut list = ui::floating(col())
+        let mut list = ui::menu_shadow(ui::floating(col()), p)
             .key("draft-switcher-list")
             .w_full()
             .padding(6.0)
             .gap(2.0)
             .radius(10.0)
             .fill(p.card)
-            .border(1.0, p.hairline)
-            .shadow(4.0, 16.0, p.shadow.alpha(0.13));
+            .border(1.0, p.ink.alpha(0.11));
         for member in members {
             let note = &s.notes[member];
             let is_current = member == active_idx;
@@ -1754,7 +1753,7 @@ fn assist_menu_popover(s: &State, p: Paper) -> El {
         }))
         .child(ui::menu_divider(p))
         .child(ui::menu_row("Ask Matilde Settings", "", false, p, |s, _tx| {
-            s.open_settings();
+            s.open_ask_matilde_settings();
         }));
     top_menu_shell("assist-menu-shell", 84.0, card)
 }
@@ -2996,6 +2995,31 @@ fn main() {
             ("settings", |s| {
                 *s = settings_scene();
             }),
+            ("settings-writing", |s| {
+                *s = settings_scene();
+                s.settings.tab = settings::SettingsTab::Writing;
+            }),
+            ("settings-ask", |s| {
+                *s = settings_scene();
+                s.settings.tab = settings::SettingsTab::AskMatilde;
+                s.theme_override = Some(true);
+            }),
+            ("more-menu", |s| {
+                *s = settings_scene();
+                s.assist.settings.open = false;
+                s.more_menu_open = true;
+            }),
+            ("more-menu-dark", |s| {
+                *s = settings_scene();
+                s.assist.settings.open = false;
+                s.more_menu_open = true;
+                s.theme_override = Some(true);
+            }),
+            ("sidebar-menu", |s| {
+                *s = settings_scene();
+                s.assist.settings.open = false;
+                s.sidebar_context_menu = Some(SidebarContextMenu { note_index: 0, x: 80.0, y: 200.0 });
+            }),
             ("sync-email", |s| {
                 *s = State::default();
                 s.screen = Screen::Editor;
@@ -3591,6 +3615,14 @@ mod surface_tests {
         let (rect, opacity) = runtime.presented("settings-panel").unwrap();
         assert_eq!(opacity, 1.0);
         assert!(rect[3] < 760.0, "settings is {} points tall", rect[3]);
+        let tabs_at = runtime.presented("settings-tabs").unwrap().0;
+        click_button(&mut runtime, "settings-panel", "Ask Matilde");
+        settle(&mut runtime);
+        let (rect, _) = runtime.presented("settings-panel").unwrap();
+        assert!(rect[1] + rect[3] < 700.0, "Ask Matilde ends at {}", rect[1] + rect[3]);
+        assert_eq!(runtime.presented("settings-tabs").unwrap().0, tabs_at, "the tabs stay put");
+        click_button(&mut runtime, "settings-panel", "Writing");
+        settle(&mut runtime);
         click_button(&mut runtime, "settings-panel", "Increase text size");
         assert_eq!(runtime.state.settings.text_size, 20.0);
         assert_eq!(runtime.state.prefs.text_size, 19.0, "the draft waits for Save");
@@ -3600,6 +3632,8 @@ mod surface_tests {
             .rect;
         click_at(&mut runtime, switch[0] + switch[2] / 2.0, switch[1] + switch[3] / 2.0);
         assert!(!runtime.state.settings.spellcheck);
+        click_button(&mut runtime, "settings-panel", "General");
+        settle(&mut runtime);
         click_button(&mut runtime, "settings-panel", "Dark");
         assert_eq!(runtime.state.settings.appearance, crate::prefs::Appearance::Dark);
         click_button(&mut runtime, "settings-panel", "Cancel");

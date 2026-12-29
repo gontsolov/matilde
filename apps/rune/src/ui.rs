@@ -146,6 +146,7 @@ pub struct Dialog {
     error: Option<String>,
     footer: Option<El>,
     on_key: Option<KeyHandler>,
+    top: Option<f32>,
 }
 
 impl Dialog {
@@ -160,6 +161,7 @@ impl Dialog {
             error: None,
             footer: None,
             on_key: None,
+            top: None,
         }
     }
 
@@ -168,7 +170,7 @@ impl Dialog {
         self
     }
 
-    /// An explicit dialog width for forms with more than one column of sections.
+    /// An explicit dialog width for a layout of its own.
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
         self
@@ -210,6 +212,12 @@ impl Dialog {
         self
     }
 
+    /// Pin the dialog this far from the top, so it keeps its place while its content changes.
+    pub fn top(mut self, top: f32) -> Self {
+        self.top = Some(top);
+        self
+    }
+
     pub fn on_key(mut self, handler: KeyHandler) -> Self {
         self.on_key = Some(handler);
         self
@@ -247,7 +255,7 @@ impl Dialog {
         if let Some(handler) = self.on_key {
             panel = panel.on_key_preview(handler);
         }
-        backdrop(self.key, None, dark, panel, move |s: &mut State| close(s))
+        backdrop(self.key, self.top, dark, panel, move |s: &mut State| close(s))
     }
 }
 
@@ -325,17 +333,24 @@ pub fn floating(layer: El) -> El {
         .transition_motion(Anim::INSTANT, Curve::tween(0.07, Easing::EASE_OUT))
 }
 
+/// The shadow every menu, dropdown and floating bar shares: a tight one that grounds the edge
+/// and a soft one that lifts it off the page.
+pub fn menu_shadow(card: El, p: Paper) -> El {
+    let (contact, soft) = p.menu_shadow;
+    card.shadow(1.0, 3.0, p.shadow.alpha(contact))
+        .shadow(8.0, 28.0, p.shadow.alpha(soft))
+}
+
 /// Solid paper card for a floating menu (top-bar popovers, context menus, slash menu): LG
-/// corners, hairline border and one soft shadow.
+/// corners, hairline border and the menu shadow.
 pub fn popover_card(width: f32, p: Paper) -> El {
-    floating(col())
+    menu_shadow(floating(col()), p)
         .w(width)
         .padding(POPOVER_INSET)
         .gap(1.0)
         .radius(RADIUS_LG)
         .fill(p.card)
         .border(1.0, p.ink.alpha(0.11))
-        .shadow(4.0, 16.0, p.shadow.alpha(0.13))
         .clip_rounded(RADIUS_LG)
 }
 
@@ -484,6 +499,28 @@ pub fn ghost_button(
         .child(text(label.to_string()).font(button_font()).color(p.muted))
 }
 
+/// Compact outlined button at the end of a settings row.
+pub fn row_button(
+    label: &str,
+    p: Paper,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    el()
+        .h(28.0)
+        .px(SPACE_MD)
+        .center()
+        .radius(RADIUS_MD)
+        .fill(p.ink.alpha(0.055))
+        .border(1.0, p.hairline)
+        .hover(p.ink.alpha(0.10))
+        .press_scale(0.97)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .label(label)
+        .on_press(on_press)
+        .child(text(label.to_string()).font(ui_font(12.5, 500.0)).color(p.ink))
+}
+
 /// Small inline text action beside a field label (Reset to default).
 pub fn link_button(
     label: &str,
@@ -574,6 +611,42 @@ pub fn segmented_control(
         track = track.child(segment);
     }
     track
+}
+
+/// Tabs at the top of a dialog: plain labels, the open one on a soft tint. Lighter than
+/// [`segmented_control`], which is for choosing a value.
+pub fn tab_bar(
+    titles: &[&str],
+    selected: usize,
+    p: Paper,
+    on_select: impl Fn(&mut State, usize) + 'static,
+) -> El {
+    let on_select: Rc<dyn Fn(&mut State, usize)> = Rc::new(on_select);
+    let mut bar = row().w_full().gap(SPACE_XS);
+    for (index, title) in titles.iter().enumerate() {
+        let choose = on_select.clone();
+        let active = index == selected;
+        bar = bar.child(
+            el()
+                .key(format!("tab-{index}"))
+                .h(30.0)
+                .px(SPACE_MD)
+                .center()
+                .radius(RADIUS_MD)
+                .fill(p.ink.alpha(if active { 0.08 } else { 0.0 }))
+                .hover(p.ink.alpha(if active { 0.08 } else { 0.05 }))
+                .motion(BUTTON_MOTION)
+                .cursor(Cursor::Pointer)
+                .label(*title)
+                .on_press(move |s: &mut State, _tx: &mut Tx| choose(s, index))
+                .child(
+                    text((*title).to_string())
+                        .font(button_font())
+                        .color(if active { p.ink } else { p.muted }),
+                ),
+        );
+    }
+    bar
 }
 
 // ---------------------------------------------------------------------------

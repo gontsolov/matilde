@@ -367,7 +367,7 @@ pub fn bar(s: &State, p: Paper) -> El {
         });
 
     ui::floating(
-        row()
+        ui::menu_shadow(row(), p)
             .key("find-bar")
             .pin(None, Some(54.0), Some(22.0), None)
             .w(BAR_WIDTH)
@@ -379,7 +379,6 @@ pub fn bar(s: &State, p: Paper) -> El {
             .radius(ui::RADIUS_LG)
             .fill(p.card)
             .border(1.0, p.ink.alpha(0.11))
-            .shadow(4.0, 16.0, p.shadow.alpha(0.13))
             .clip_rounded(ui::RADIUS_LG)
             .child(icon(&icons::SEARCH, 14.0).color(p.muted.alpha(0.8)))
             .child(field)

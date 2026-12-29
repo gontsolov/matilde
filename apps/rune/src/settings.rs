@@ -1,4 +1,4 @@
-//! The one calm Settings dialog: Writing, Appearance, Notes folder, Ask Matilde and Sync.
+//! The Settings dialog, one small group per tab: General, Writing and Ask Matilde.
 //!
 //! Writing and appearance edits stay in a draft until Save; Ask Matilde's key, model and
 //! guidance keep their existing save path. Every saved preference is written atomically and
@@ -15,8 +15,29 @@ use crate::theme::{BUTTON_MOTION, Paper, serif, ui_font};
 use crate::ui;
 use crate::windows::Change;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Writing,
+    AskMatilde,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 3] = [Self::General, Self::Writing, Self::AskMatilde];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Writing => "Writing",
+            Self::AskMatilde => "Ask Matilde",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsDraft {
+    pub tab: SettingsTab,
     pub appearance: Appearance,
     pub text_size: f32,
     pub line_spacing: f32,
@@ -32,6 +53,7 @@ impl Default for SettingsDraft {
 impl SettingsDraft {
     pub fn from_prefs(prefs: &Preferences) -> Self {
         Self {
+            tab: SettingsTab::default(),
             appearance: prefs.appearance,
             text_size: prefs.text_size,
             line_spacing: prefs.line_spacing,
@@ -64,6 +86,12 @@ impl State {
         }
     }
 
+    /// Settings opened at the Ask Matilde tab, where the key goes.
+    pub fn open_ask_matilde_settings(&mut self) {
+        self.open_settings();
+        self.settings.tab = SettingsTab::AskMatilde;
+    }
+
     /// Keep the dialog's writing and appearance changes, write them and tell the other windows.
     pub fn apply_settings_draft(&mut self) {
         let mut prefs = self.prefs.clone();
@@ -80,6 +108,7 @@ impl State {
     /// could not be saved.
     pub fn save_settings_dialog(&mut self) {
         if !self.save_settings() {
+            self.settings.tab = SettingsTab::AskMatilde;
             return;
         }
         self.apply_settings_draft();
@@ -97,16 +126,10 @@ impl State {
 // Rows and controls
 // ---------------------------------------------------------------------------
 
-fn section_header(title: &str, p: Paper) -> El {
-    text(title.to_string())
-        .font(ui_font(11.5, 600.0).tracking(0.5))
-        .color(p.muted)
-}
-
 fn setting_row(label: &str, control: El, p: Paper) -> El {
     row()
         .w_full()
-        .min_h(28.0)
+        .min_h(36.0)
         .center_y()
         .gap(12.0)
         .child(
@@ -212,8 +235,7 @@ fn writing_section(s: &State, p: Paper) -> El {
     let spelling = s.settings.spellcheck;
     col()
         .w_full()
-        .gap(8.0)
-        .child(section_header("WRITING", p))
+        .gap(ui::SPACE_SM)
         .child(setting_row(
             "Text size",
             stepper(
@@ -250,47 +272,40 @@ fn writing_section(s: &State, p: Paper) -> El {
         ))
 }
 
-fn appearance_section(s: &State, p: Paper) -> El {
+fn general_section(s: &State, p: Paper) -> El {
     let selected = Appearance::ALL
         .iter()
         .position(|appearance| *appearance == s.settings.appearance)
         .unwrap_or(0);
     let titles = Appearance::ALL.map(Appearance::label);
-    let control = ui::segmented_control(&titles, selected, p, |s, index| {
+    let appearance = ui::segmented_control(&titles, selected, p, |s, index| {
         if let Some(appearance) = Appearance::ALL.get(index) {
             s.settings.appearance = *appearance;
         }
     });
-    col()
-        .w_full()
-        .gap(6.0)
-        .child(section_header("APPEARANCE", p))
-        .child(control)
-}
-
-fn notes_folder_section(s: &State, p: Paper) -> El {
-    let change = ui::ghost_button("Change\u{2026}", p, |s, tx| {
-        s.begin_choose_notes_folder(tx);
+    let folder = row()
+        .center_y()
+        .gap(ui::SPACE_MD)
+        .child(
+            text(s.notes_folder_label())
+                .font(ui::modal_subtitle_font())
+                .color(p.muted)
+                .max_w(230.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(ui::row_button("Change\u{2026}", p, |s, tx| s.begin_choose_notes_folder(tx)));
+    let sync = ui::row_button("Open Sync\u{2026}", p, |s, _tx| {
+        s.assist.settings.open = false;
+        s.assist.settings.status = None;
+        s.sync.open();
     });
     col()
         .w_full()
-        .gap(6.0)
-        .child(section_header("NOTES FOLDER", p))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    text(s.notes_folder_label())
-                        .font(ui_font(12.0, 400.0))
-                        .color(p.muted)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(change),
-        )
+        .gap(ui::SPACE_SM)
+        .child(setting_row("Appearance", el().w(230.0).child(appearance), p))
+        .child(setting_row("Notes folder", folder, p))
+        .child(setting_row("Cloud Sync", sync, p))
 }
 
 fn ask_matilde_section(s: &State, p: Paper) -> El {
@@ -326,8 +341,7 @@ fn ask_matilde_section(s: &State, p: Paper) -> El {
     });
     col()
         .w_full()
-        .gap(10.0)
-        .child(section_header("ASK MATILDE", p))
+        .gap(14.0)
         .child(ui::field(
             "Langdock API key",
             None,
@@ -355,52 +369,35 @@ fn ask_matilde_section(s: &State, p: Paper) -> El {
         ))
 }
 
-fn sync_section(p: Paper) -> El {
-    col()
-        .w_full()
-        .gap(6.0)
-        .child(section_header("SYNC", p))
-        .child(setting_row(
-            "Cloud Sync",
-            ui::ghost_button("Open Sync\u{2026}", p, |s, _tx| {
-                s.assist.settings.open = false;
-                s.assist.settings.status = None;
-                s.sync.open();
-            }),
-            p,
-        ))
-}
+/// Distance of the dialog from the top of the window. Pinned, so the tabs stay under the pointer
+/// while the height follows the tab.
+const SETTINGS_TOP: f32 = 96.0;
 
 /// The unified settings dialog, reaching every window's preferences.
 pub fn settings_modal(s: &State, p: Paper, dark: bool) -> El {
-    let settings = &s.assist.settings;
-    let remove_key = s
-        .assist
-        .key_present
+    let tab = s.settings.tab;
+    let remove_key = (tab == SettingsTab::AskMatilde && s.assist.key_present)
         .then(|| ui::ghost_button("Remove key", p, |s: &mut State, _tx| s.remove_api_key()));
-
-    let columns = row()
-        .w_full()
-        .items_start()
-        .gap(18.0)
-        .child(col().grow(1.0).min_w(0.0).child(writing_section(s, p)))
-        .child(
-            col()
-                .w(226.0)
-                .gap(14.0)
-                .child(appearance_section(s, p))
-                .child(notes_folder_section(s, p))
-                .child(sync_section(p)),
-        );
-    let body = col()
-        .w_full()
-        .gap(14.0)
-        .child(columns)
-        .child(ask_matilde_section(s, p));
+    let titles = SettingsTab::ALL.map(SettingsTab::title);
+    let selected = SettingsTab::ALL.iter().position(|other| *other == tab).unwrap_or(0);
+    let tabs = el().key("settings-tabs").w_full().child(ui::tab_bar(
+        &titles,
+        selected,
+        p,
+        |s, index| s.settings.tab = SettingsTab::ALL[index],
+    ));
+    let body = match tab {
+        SettingsTab::General => general_section(s, p),
+        SettingsTab::Writing => writing_section(s, p),
+        SettingsTab::AskMatilde => ask_matilde_section(s, p),
+    };
+    let body = col().key(format!("settings-{}", tab.title())).w_full().child(body);
     ui::Dialog::new("settings", "Settings")
-        .width(600.0)
+        .wide()
+        .top(SETTINGS_TOP)
+        .section(tabs)
         .section(body)
-        .error(settings.status.as_deref())
+        .error(s.assist.settings.status.as_deref())
         .footer(
             remove_key,
             vec![

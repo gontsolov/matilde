@@ -41,6 +41,8 @@ pub struct Paper {
     pub button_ink: Color,
     pub yellow_rule: Color,
     pub shadow: Color,
+    /// Strength of the tight and the soft shadow under menus and dropdowns.
+    pub menu_shadow: (f32, f32),
     pub palette_selection: Color,
     pub palette_rule: Color,
     pub palette_glyph: Color,
@@ -80,6 +82,7 @@ impl Paper {
                 button_ink: Color::srgb_u8(28, 28, 27),
                 yellow_rule: Color::srgb_u8(224, 190, 74),
                 shadow: Color::srgba_u8(0, 0, 0, 110),
+                menu_shadow: (0.30, 0.46),
                 // Palette surface, border, selection and glyph tones from PaperMaterial /
                 // PaletteStyle in the Mac app.
                 palette_selection: Color::srgba_u8(255, 255, 255, 20),
@@ -106,6 +109,7 @@ impl Paper {
                 button_ink: Color::srgb_u8(249, 246, 239),
                 yellow_rule: Color::srgb_u8(216, 174, 48),
                 shadow: Color::srgba_u8(42, 36, 26, 32),
+                menu_shadow: (0.10, 0.20),
                 palette_selection: Color::srgba_u8(0, 0, 0, 15),
                 palette_rule: Color::srgba_u8(0, 0, 0, 18),
                 palette_glyph: Color::srgba_u8(61, 64, 56, 143),
