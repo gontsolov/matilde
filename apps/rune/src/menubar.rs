@@ -69,7 +69,7 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
     let mut items = Vec::new();
 
     // Matilde (the macOS application menu).
-    if crate::updates::available() {
+    if crate::updates::bundled() {
         items.push(action_item(
             "Check for Updates\u{2026}",
             "app-check-updates",

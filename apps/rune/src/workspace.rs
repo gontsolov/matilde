@@ -32,10 +32,10 @@ pub const WELCOME_TEXT: &str = r#"Welcome to Matilde. A little room to think cle
 Branch a draft to explore a different opening, a bolder argument, or a completely different ending. Your original stays yours. Both versions stay editable.
 
 ## Keep the loose bits
-Open Stash from the tray at the top right, or press ⇧⌘J. Add a bullet with an idea you want to try, then tuck it away. Branch this page and open Stash again—your notes come with you. Every draft shares the same stash; nothing extra lands on the canvas.
+Open Stash from the tray at the top right, or press ⇧⌘J. Add a bullet with an idea you want to try, then tuck it away. Branch this page and open Stash again—your notes come with you. Every draft shares the same stash.
 
-## See the bigger picture
-Pinch out or press ⌘0 to see your drafts together on the canvas. Open any page to keep writing.
+## See both at once
+Choose Compare Draft from the View menu to read two versions side by side. Both stay editable.
 
 ## Keep your hands on the words
 Markdown turns into formatting as you write: headings, **bold**, *italics*, lists, and `---` for a quiet break. Use ⌘B and ⌘I for emphasis.
@@ -712,6 +712,17 @@ impl Workspace {
         drafts.sort_by(|left, right| natural_cmp(&left.path, &right.path));
         folders.sort();
         Ok(ScanResult { drafts, folders })
+    }
+
+    /// What is in the folder right now: note paths and folders. Only looks; `scan` also gives
+    /// new files their place in the database.
+    pub fn listing(&self) -> Result<(Vec<String>, Vec<String>)> {
+        let mut paths = Vec::new();
+        let mut folders = vec![String::new()];
+        self.walk(&self.root, &mut paths, &mut folders)?;
+        paths.sort();
+        folders.sort();
+        Ok((paths, folders))
     }
 
     fn walk(

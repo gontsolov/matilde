@@ -308,6 +308,8 @@ pub struct State {
     pub default_root: Option<std::path::PathBuf>,
     pub autosave_due: Option<f64>,
     pub next_external_check: f64,
+    /// A folder listing that differed from the loaded notes at the last check.
+    pub outside_listing: Option<(Vec<String>, Vec<String>)>,
     pub next_label_refresh: f64,
     pub sync: SyncManager,
     pub session: SessionController,
@@ -516,6 +518,7 @@ impl State {
             default_root: None,
             autosave_due: None,
             next_external_check: 0.0,
+            outside_listing: None,
             next_label_refresh: 0.0,
             sync: SyncManager::default(),
             window: String::new(),
@@ -565,6 +568,7 @@ impl State {
             default_root: None,
             autosave_due: None,
             next_external_check: 0.0,
+            outside_listing: None,
             next_label_refresh: 0.0,
             sync: SyncManager::default(),
             window: String::new(),
@@ -1248,6 +1252,41 @@ impl State {
         changed
     }
 
+    /// Pick up notes and folders added, moved or removed outside this app. The same difference
+    /// has to show twice in a row: another app may have written a file but not yet recorded it,
+    /// and registering it in between would give the note a second identity.
+    pub fn check_outside_files(&mut self) -> bool {
+        if !windows::is_lead(&self.window) || self.notes.iter().any(Note::is_dirty) {
+            self.outside_listing = None;
+            return false;
+        }
+        let Some(Ok(listing)) = self.workspace.as_ref().map(Workspace::listing) else {
+            self.outside_listing = None;
+            return false;
+        };
+        let mut paths: Vec<&str> = self
+            .notes
+            .iter()
+            .filter(|note| !note.draft_id.is_empty())
+            .map(|note| note.path.as_str())
+            .collect();
+        paths.sort_unstable();
+        let mut folders: Vec<&str> = self.folders.iter().map(String::as_str).collect();
+        folders.sort_unstable();
+        if listing.0 == paths && listing.1 == folders {
+            self.outside_listing = None;
+            return false;
+        }
+        if self.outside_listing.as_ref() != Some(&listing) {
+            self.outside_listing = Some(listing);
+            return false;
+        }
+        self.outside_listing = None;
+        self.refresh_library();
+        self.post_change(Change::Library);
+        true
+    }
+
     pub fn refresh_edited_labels(&mut self) -> bool {
         let now = now_seconds();
         let mut changed = false;
@@ -1720,6 +1759,9 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         if state.check_external_changes() {
             redraw = true;
         }
+        if state.check_outside_files() {
+            redraw = true;
+        }
         if state.check_comparison_external() {
             redraw = true;
         }
@@ -2038,6 +2080,40 @@ mod tests {
         assert!(!state.check_external_changes());
         assert!(!state.notes[0].is_dirty());
     }
+    #[test]
+    fn files_added_and_removed_outside_appear_after_a_steady_check() {
+        let root = tempdir().unwrap();
+        let store = tempdir().unwrap();
+        let workspace = Workspace::open(root.path(), store.path()).unwrap();
+        workspace.create("Note", "", "", "original").unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        assert!(!state.check_outside_files());
+        let note_id = state.notes[0].draft_id.clone();
+
+        fs::create_dir(root.path().join("Essays")).unwrap();
+        fs::write(root.path().join("Essays/Berlin.md"), "A city").unwrap();
+        assert!(!state.check_outside_files(), "a first sighting only waits");
+        assert_eq!(state.notes.len(), 1);
+        assert!(state.check_outside_files());
+        assert_eq!(state.notes.len(), 2);
+        assert!(state.folders.iter().any(|folder| folder == "Essays"));
+        assert_eq!(state.notes[state.active].draft_id, note_id, "the open note stays open");
+        assert!(!state.check_outside_files());
+
+        // Unsaved words come first; the folder is looked at again once they are saved.
+        fs::remove_file(root.path().join("Essays/Berlin.md")).unwrap();
+        state.notes[state.active].body = TextEdit::new("unsaved words");
+        assert!(!state.check_outside_files());
+        assert!(!state.check_outside_files());
+        assert_eq!(state.notes[state.active].body.text, "unsaved words");
+        assert!(state.flush_active());
+        assert!(!state.check_outside_files());
+        assert!(state.check_outside_files());
+        assert_eq!(state.notes.len(), 1);
+        assert_eq!(state.notes[0].draft_id, note_id);
+        assert!(!state.check_outside_files());
+    }
+
     #[test]
     fn folders_branching_and_moves_work_through_state() {
         let root = tempdir().unwrap();

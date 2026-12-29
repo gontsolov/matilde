@@ -57,6 +57,12 @@ pub fn init() {
     }
 }
 
+/// True inside the bundled app, before the updater has started. The menu bar is built first, so
+/// it asks this rather than `available`.
+pub fn bundled() -> bool {
+    cfg!(target_os = "macos") && sparkle_framework().is_some()
+}
+
 /// True when the updater was started in the bundled app; menu items and palette actions only
 /// appear then.
 pub fn available() -> bool {
