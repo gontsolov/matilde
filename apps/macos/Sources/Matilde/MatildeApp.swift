@@ -135,11 +135,8 @@ struct ContentView: View {
     @State private var boardAmount: CGFloat = 0
     @State private var pinchTarget: CGFloat = 0
     @State private var animatingFlightID: UUID?
-    @State private var homeFlight: HomeFlight?
-    @State private var homeLift: CGFloat = 0
-    @State private var homeFade: CGFloat = 0
-    @State private var homeArrival: CGFloat = 0
-    @State private var homeCanvas: CGSize = .zero
+    @State private var homeDeparture: HomeDeparture?
+    @State private var homeDeparting = false
     var body: some View {
         let sidebarOpen = model.workspace != nil && model.sidebar
         HStack(spacing: 0) {
@@ -219,138 +216,82 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) { folderToTrash = nil }
         } message: { Text(folderTrashMessage) }
     }
-    /// The canvas column: the real editor, or Home. During a Home ↔ editor flight both stay
-    /// mounted so the writing sheet arrives underneath while the chosen card lifts off the desk.
+    /// The canvas column: the real editor, or Home. Mounted directly inside the split pane
+    /// (no outer GeometryReader) so the AppKit editor always receives a valid frame immediately.
     @ViewBuilder private var canvasContent: some View {
-        GeometryReader { geometry in
-            ZStack {
-                if let draft = model.active {
-                    writingSpace(draft)
-                }
-                if model.active == nil || homeFlight != nil {
-                    HomeView(model: model,
-                             flight: homeFlight,
-                             lift: homeLift,
-                             fade: homeFade,
-                             arrival: model.homeReturn,
-                             arrivalProgress: homeArrival,
-                             onOpen: { item, frame, canvas in openHomeCard(item, frame: frame, canvas: canvas) },
-                             onNew: { seed in newNoteFromHome(seed: seed) })
-                        .allowsHitTesting(model.active == nil && homeFlight == nil)
-                        .accessibilityHidden(model.active != nil)
-                }
+        ZStack {
+            if let draft = model.active {
+                writingSpace(draft)
             }
-            .onAppear { homeCanvas = geometry.size }
-            .onChange(of: geometry.size) { _, size in homeCanvas = size }
-            .onChange(of: model.active?.id) { old, new in homeActiveChanged(from: old, to: new) }
-            .onChange(of: model.homeReturn?.id) { _, _ in homeReturned() }
+            if model.active == nil || homeDeparture != nil {
+                HomeView(model: model,
+                         departure: homeDeparture,
+                         departing: homeDeparting,
+                         onOpen: { item in openHomeCard(item) },
+                         onNew: { seed in newNoteFromHome(seed: seed) })
+                    .allowsHitTesting(model.active == nil && homeDeparture == nil)
+                    .accessibilityHidden(model.active != nil)
+            }
         }
+        .onChange(of: model.active?.id) { old, new in homeActiveChanged(from: old, to: new) }
     }
 
-    /// A Home recent-note card lifts straight, enlarges and settles into the writing sheet.
-    private func openHomeCard(_ item: HomeRecentNote, frame: CGRect?, canvas: CGSize) {
+    /// Open a recent-note card with a brief, GPU-only lift and dissolve over the editor.
+    private func openHomeCard(_ item: HomeRecentNote) {
         guard model.active == nil, model.workspace != nil else { return }
-        guard !reduceMotion, canvas.width > 0, canvas.height > 0 else {
-            model.select(item.draft)
-            return
-        }
-        beginHomeDeparture(cardID: item.id, frame: frame, canvas: canvas)
+        if !reduceMotion { beginHomeDeparture(cardID: item.id) }
         model.select(item.draft)
     }
 
     /// New note, type on the desk, or the window's New document button while Home is showing.
     private func newNoteFromHome(seed: String?) {
         guard model.active == nil, model.workspace != nil, model.boardFlight == nil else { return }
-        let animated = !reduceMotion && homeCanvas.width > 0 && homeCanvas.height > 0
-        if animated { beginHomeDeparture(cardID: nil, frame: nil, canvas: homeCanvas) }
+        let animated = !reduceMotion
+        if animated { beginHomeDeparture(cardID: nil) }
         model.newDocument(seedingTitle: seed)
-        if animated, model.active == nil, let id = homeFlight?.id { finishHomeDeparture(id) }
+        if animated, model.active == nil, let id = homeDeparture?.id { finishHomeDeparture(id) }
     }
 
-    private func beginHomeDeparture(cardID: String?, frame: CGRect?, canvas: CGSize) {
-        let departure = HomeFlight(cardID: cardID, cardFrame: frame, canvas: canvas)
-        homeFlight = departure
-        homeLift = 0
-        homeFade = 0
-        model.homeReturn = nil
+    private func beginHomeDeparture(cardID: String?) {
+        let departure = HomeDeparture(cardID: cardID)
+        homeDeparture = departure
+        homeDeparting = false
         let id = departure.id
         DispatchQueue.main.async {
-            guard homeFlight?.id == id else { return }
-            withAnimation(HomeChoreography.liftAnimation(reduceMotion: reduceMotion), completionCriteria: .removed) {
-                homeLift = 1
+            guard homeDeparture?.id == id else { return }
+            withAnimation(HomeChoreography.transitionAnimation(reduceMotion: reduceMotion), completionCriteria: .removed) {
+                homeDeparting = true
             } completion: {
                 finishHomeDeparture(id)
             }
-            withAnimation(HomeChoreography.fadeAnimation(reduceMotion: reduceMotion)) {
-                homeFade = 1
-            }
             // Belt and braces if the animation's completion callback is dropped.
-            DispatchQueue.main.asyncAfter(deadline: .now() + HomeChoreography.duration + 0.35) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + HomeChoreography.duration + 0.25) {
                 finishHomeDeparture(id)
             }
         }
     }
 
     private func finishHomeDeparture(_ id: UUID) {
-        guard homeFlight?.id == id else { return }
+        guard homeDeparture?.id == id else { return }
         var transaction = Transaction(); transaction.disablesAnimations = true
         withTransaction(transaction) {
-            homeFlight = nil
-            homeLift = 0
-            homeFade = 0
+            homeDeparture = nil
+            homeDeparting = false
         }
     }
 
     private func homeActiveChanged(from old: String?, to new: String?) {
         if new == nil {
-            // Returning Home: `model.homeReturn` drives the arrival motion.
             var transaction = Transaction(); transaction.disablesAnimations = true
             withTransaction(transaction) {
-                homeFlight = nil
-                homeLift = 0
-                homeFade = 0
+                homeDeparture = nil
+                homeDeparting = false
             }
             return
         }
         // Leaving Home for a note without a card click: ⌘N, the sidebar, or the palette.
-        var transaction = Transaction(); transaction.disablesAnimations = true
-        withTransaction(transaction) { homeArrival = 0 }
-        model.homeReturn = nil
-        if homeFlight == nil, old == nil, !reduceMotion, homeCanvas.width > 0, homeCanvas.height > 0 {
-            beginHomeDeparture(cardID: nil, frame: nil, canvas: homeCanvas)
-        }
-    }
-
-    private func homeReturned() {
-        guard let event = model.homeReturn else { return }
-        guard !reduceMotion, event.image != nil else {
-            model.homeReturn = nil
-            return
-        }
-        if homeArrival != 0 {
-            var transaction = Transaction(); transaction.disablesAnimations = true
-            withTransaction(transaction) { homeArrival = 0 }
-        }
-        let id = event.id
-        DispatchQueue.main.async {
-            guard model.homeReturn?.id == id else { return }
-            withAnimation(HomeChoreography.liftAnimation(reduceMotion: reduceMotion), completionCriteria: .removed) {
-                homeArrival = 1
-            } completion: {
-                finishHomeReturn(id)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + HomeChoreography.duration + 0.35) {
-                finishHomeReturn(id)
-            }
-        }
-    }
-
-    private func finishHomeReturn(_ id: UUID) {
-        guard model.homeReturn?.id == id else { return }
-        var transaction = Transaction(); transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            model.homeReturn = nil
-            homeArrival = 0
+        if homeDeparture == nil, old == nil, !reduceMotion {
+            beginHomeDeparture(cardID: nil)
         }
     }
 

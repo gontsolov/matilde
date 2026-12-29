@@ -102,131 +102,38 @@ final class HomeScreenTests: XCTestCase {
         XCTAssertNil(HomeTyping.seed(fromCharacters: "ab", modifiers: []))
     }
 
-    // MARK: Sheet-to-desk choreography
+    // MARK: Lightweight Home ↔ editor transition
 
-    private let canvas = CGSize(width: 1000, height: 800)
-    private let cardFrame = CGRect(x: 300, y: 500, width: 300, height: 220)
-
-    func testDepartingCardLiftsStraightAndExpandsIntoCanvas() {
-        let start = HomeChoreography.cardTransform(angle: -2.4, baseOffsetY: 14, hovered: false, reduceMotion: false,
-                                                   phase: .departing, lift: 0, fade: 0,
-                                                   cardFrame: cardFrame, canvas: canvas)
-        XCTAssertEqual(start.rotation, -2.4, accuracy: 0.001)
-        XCTAssertEqual(start.scale, 1, accuracy: 0.001)
-        XCTAssertEqual(start.offset.width, 0, accuracy: 0.001)
-        XCTAssertEqual(start.offset.height, 14, accuracy: 0.001)
-        XCTAssertEqual(start.elevation, 0, accuracy: 0.001)
-        XCTAssertEqual(start.opacity, 1, accuracy: 0.001)
-
-        let middle = HomeChoreography.cardTransform(angle: -2.4, baseOffsetY: 14, hovered: false, reduceMotion: false,
-                                                    phase: .departing, lift: 0.5, fade: 0.25,
-                                                    cardFrame: cardFrame, canvas: canvas)
-        XCTAssertEqual(middle.rotation, -1.2, accuracy: 0.001)
-        XCTAssertGreaterThan(middle.scale, 1)
-        XCTAssertLessThan(middle.scale, HomeChoreography.liftScale(cardFrame: cardFrame, canvas: canvas))
-        XCTAssertEqual(middle.elevation, 0.5, accuracy: 0.001)
-        XCTAssertEqual(middle.opacity, 0.75, accuracy: 0.001)
-
-        let end = HomeChoreography.cardTransform(angle: -2.4, baseOffsetY: 14, hovered: false, reduceMotion: false,
-                                                 phase: .departing, lift: 1, fade: 1,
-                                                 cardFrame: cardFrame, canvas: canvas)
-        XCTAssertEqual(end.rotation, 0, accuracy: 0.001)
-        XCTAssertEqual(end.scale, HomeChoreography.liftScale(cardFrame: cardFrame, canvas: canvas), accuracy: 0.001)
-        XCTAssertGreaterThan(end.scale, 1.5)
-        // The card's centre ends at the canvas centre.
-        XCTAssertEqual(end.offset.width, canvas.width / 2 - cardFrame.midX, accuracy: 0.001)
-        XCTAssertEqual(end.offset.height, canvas.height / 2 - cardFrame.midY, accuracy: 0.001)
-        XCTAssertEqual(end.elevation, 1, accuracy: 0.001)
-        XCTAssertEqual(end.opacity, 0, accuracy: 0.001)
+    func testDepartingCardStraightensAndLiftsSubtly() {
+        let departing = HomeChoreography.cardTransform(angle: -2.4, baseOffsetY: 14, hovered: true, reduceMotion: false, phase: .departing)
+        XCTAssertEqual(departing.rotation, 0, accuracy: 0.001)
+        XCTAssertEqual(departing.scale, HomeChoreography.cardLiftScale, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(departing.scale, 1.05, "keep scale subtle and GPU-cheap")
+        XCTAssertLessThan(departing.offsetY, 14)
     }
 
-    func testDepartingCardStartsFromItsHoverPose() {
-        let start = HomeChoreography.cardTransform(angle: -2.4, baseOffsetY: 14, hovered: true, reduceMotion: false,
-                                                   phase: .departing, lift: 0, fade: 0,
-                                                   cardFrame: cardFrame, canvas: canvas)
-        let resting = HomeChoreography.cardTransform(angle: -2.4, baseOffsetY: 14, hovered: true, reduceMotion: false,
-                                                     phase: .resting, lift: 0, fade: 0,
-                                                     cardFrame: cardFrame, canvas: canvas)
-        // No jump when the click starts the flight from the hovered card.
-        XCTAssertEqual(start.rotation, resting.rotation, accuracy: 0.001)
-        XCTAssertEqual(start.offset.height, resting.offset.height, accuracy: 0.001)
-        XCTAssertLessThan(start.rotation, 0, "hovered tilt is calmer than the resting fan angle")
+    func testSiblingCardsDropSoftly() {
+        let resting = HomeChoreography.cardTransform(angle: 2.4, baseOffsetY: 14, hovered: false, reduceMotion: false, phase: .resting)
+        let sibling = HomeChoreography.cardTransform(angle: 2.4, baseOffsetY: 14, hovered: false, reduceMotion: false, phase: .sibling)
+        XCTAssertEqual(sibling.rotation, resting.rotation, accuracy: 0.001)
+        XCTAssertEqual(sibling.scale, 1, accuracy: 0.001)
+        XCTAssertEqual(sibling.offsetY, resting.offsetY + HomeChoreography.siblingDropOffset, accuracy: 0.001)
     }
 
-    func testDepartingCardWithoutAFrameOnlyStraightensAndFades() {
-        let end = HomeChoreography.cardTransform(angle: 2.4, baseOffsetY: 14, hovered: false, reduceMotion: true,
-                                                 phase: .departing, lift: 1, fade: 1,
-                                                 cardFrame: nil, canvas: canvas)
-        XCTAssertEqual(end.rotation, 0, accuracy: 0.001)
-        XCTAssertEqual(end.scale, 1, accuracy: 0.001)
-        XCTAssertEqual(end.offset, CGSize(width: 0, height: 14))
-        XCTAssertEqual(HomeChoreography.liftScale(cardFrame: nil, canvas: canvas), 1)
-        XCTAssertEqual(HomeChoreography.liftScale(cardFrame: .zero, canvas: canvas), 1)
+    func testRestingCardRespectsReduceMotion() {
+        let resting = HomeChoreography.cardTransform(angle: -2.4, baseOffsetY: 14, hovered: false, reduceMotion: true, phase: .resting)
+        let calmHover = HomeChoreography.cardTransform(angle: -2.4, baseOffsetY: 14, hovered: true, reduceMotion: true, phase: .resting)
+        XCTAssertEqual(calmHover, resting)
     }
 
-    func testSiblingCardsDropAwayAndFade() {
-        let resting = HomeChoreography.cardTransform(angle: 2.4, baseOffsetY: 14, hovered: false, reduceMotion: false,
-                                                     phase: .resting, lift: 0, fade: 0,
-                                                     cardFrame: cardFrame, canvas: canvas)
-        XCTAssertEqual(resting.rotation, 2.4, accuracy: 0.001)
-        XCTAssertEqual(resting.offset.height, 14, accuracy: 0.001)
-        XCTAssertEqual(resting.opacity, 1, accuracy: 0.001)
-
-        let dropping = HomeChoreography.cardTransform(angle: 2.4, baseOffsetY: 14, hovered: false, reduceMotion: false,
-                                                      phase: .sibling, lift: 1, fade: 1,
-                                                      cardFrame: cardFrame, canvas: canvas)
-        XCTAssertEqual(dropping.rotation, 2.4, accuracy: 0.001)
-        XCTAssertEqual(dropping.scale, 1, accuracy: 0.001)
-        XCTAssertEqual(dropping.offset.width, 0, accuracy: 0.001)
-        XCTAssertEqual(dropping.offset.height, 14 + HomeChoreography.siblingDrop, accuracy: 0.001)
-        XCTAssertEqual(dropping.elevation, 0, accuracy: 0.001)
-        XCTAssertEqual(dropping.opacity, 0, accuracy: 0.001)
-    }
-
-    func testRestingCardKeepsFanPoseAndCalmsHover() {
-        let resting = HomeChoreography.cardTransform(angle: -2.4, baseOffsetY: 14, hovered: false, reduceMotion: true,
-                                                     phase: .resting, lift: 0, fade: 0,
-                                                     cardFrame: cardFrame, canvas: canvas)
-        XCTAssertEqual(resting.rotation, -2.4, accuracy: 0.001)
-        XCTAssertEqual(resting.offset.height, 14, accuracy: 0.001)
-        XCTAssertEqual(resting.scale, 1, accuracy: 0.001)
-        XCTAssertEqual(resting.opacity, 1, accuracy: 0.001)
-
-        // Reduce Motion never lifts or tilts a card further.
-        let calmHover = HomeChoreography.cardTransform(angle: -2.4, baseOffsetY: 14, hovered: true, reduceMotion: true,
-                                                       phase: .resting, lift: 0, fade: 0,
-                                                       cardFrame: cardFrame, canvas: canvas)
-        XCTAssertEqual(calmHover.rotation, -2.4, accuracy: 0.001)
-        XCTAssertEqual(calmHover.offset.height, 14, accuracy: 0.001)
-    }
-
-    func testGreetingDropsAndFadesDuringDeparture() {
-        XCTAssertEqual(HomeChoreography.headerOffset(lift: 0), 0)
-        XCTAssertEqual(HomeChoreography.headerOffset(lift: 1), HomeChoreography.greetingDrop)
-        XCTAssertEqual(HomeChoreography.headerOpacity(fade: 0), 1)
-        XCTAssertEqual(HomeChoreography.headerOpacity(fade: 1), 0)
-    }
-
-    func testHomeChoreographyTimingMatchesBoardFlight() {
-        // A crisp, tactile transition in the board flight's range; no motion for Reduce Motion.
-        XCTAssertGreaterThanOrEqual(HomeChoreography.duration, 0.28)
-        XCTAssertLessThanOrEqual(HomeChoreography.duration, 0.34)
-        XCTAssertNil(HomeChoreography.liftAnimation(reduceMotion: true))
-        XCTAssertNil(HomeChoreography.fadeAnimation(reduceMotion: true))
-        XCTAssertNotNil(HomeChoreography.liftAnimation(reduceMotion: false))
-        XCTAssertNotNil(HomeChoreography.fadeAnimation(reduceMotion: false))
-        XCTAssertLessThan(HomeChoreography.fadeDelay, HomeChoreography.duration)
-    }
-
-    func testArrivalSettlesHomeAndDissolvesThePage() {
-        XCTAssertEqual(HomeChoreography.arrivalOffset(progress: 0), 16)
-        XCTAssertEqual(HomeChoreography.arrivalOffset(progress: 1), 0)
-        XCTAssertEqual(HomeChoreography.arrivalPageOpacity(progress: 0), 1)
-        XCTAssertEqual(HomeChoreography.arrivalPageOpacity(progress: 1), 0)
-        XCTAssertEqual(HomeChoreography.arrivalPageScale(progress: 0), 1, accuracy: 0.0001)
-        XCTAssertLessThan(HomeChoreography.arrivalPageScale(progress: 1), 1)
-        // Values clamp so clamped progress never overshoots.
-        XCTAssertEqual(HomeChoreography.arrivalOffset(progress: -1), 16)
-        XCTAssertEqual(HomeChoreography.arrivalPageOpacity(progress: 2), 0)
+    func testTransitionTimingIsShortAndRespectsReduceMotion() {
+        XCTAssertGreaterThanOrEqual(HomeChoreography.duration, 0.14)
+        XCTAssertLessThanOrEqual(HomeChoreography.duration, 0.22)
+        XCTAssertNil(HomeChoreography.transitionAnimation(reduceMotion: true))
+        XCTAssertNotNil(HomeChoreography.transitionAnimation(reduceMotion: false))
+        XCTAssertEqual(HomeChoreography.headerOffset(departing: false), 0)
+        XCTAssertEqual(HomeChoreography.headerOffset(departing: true), HomeChoreography.headerDropOffset)
+        XCTAssertEqual(HomeChoreography.homeArrivalOffset(settled: false), HomeChoreography.arrivalOffset)
+        XCTAssertEqual(HomeChoreography.homeArrivalOffset(settled: true), 0)
     }
 }

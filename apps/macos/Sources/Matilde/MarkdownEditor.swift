@@ -544,7 +544,7 @@ final class WritingTextView: NSTextView {
             imageLayoutWidth = bounds.width
             styleImages()
         }
-        if let scrollingHeader {
+        if let scrollingHeader, bounds.width > 0, bounds.width.isFinite, window != nil {
             scrollingHeader.measure(at: bounds.width)
             scrollingHeader.frame.size.width = bounds.width
             let height = scrollingHeader.fittingSize.height

@@ -46,8 +46,6 @@ final class AppModel: ObservableObject {
     @Published var focusTitleID: String?
     /// When set, focusing the inline title leaves the caret at the end of its text (type on the desk).
     @Published var seedTitleCaretID: String?
-    /// The page the editor just left, kept for the Home return transition.
-    @Published var homeReturn: HomeReturn?
     @Published var branchMoment: BranchMoment?
     @Published var isBranching = false
     var capturePage: (() -> NSImage?)?
@@ -152,7 +150,6 @@ final class AppModel: ObservableObject {
         restoresPositionID = nil
         active = nil; text = ""; savedText = ""
         boardVisible = false; boardSheets = []; boardFlight = nil; editorReadyID = nil
-        homeReturn = nil
         try loadHeader()
         cursor = 0; scroll = 0
         comparisonFraction = Double(try newWorkspace.state("comparisonFraction") ?? "") ?? 0.5
@@ -200,8 +197,6 @@ final class AppModel: ObservableObject {
     }
     func showHome() {
         guard workspace != nil, active != nil || boardVisible || comparison != nil else { return }
-        let leaving = active
-        let snapshot = capturePage?()
         session.capture()
         pendingBranchID = nil
         attempt {
@@ -218,14 +213,12 @@ final class AppModel: ObservableObject {
             active = nil; text = ""; savedText = ""
             try loadHeader()
             cursor = 0; scroll = 0; status = "Saved"
-            homeReturn = leaving.map { HomeReturn(draftID: $0.id, family: $0.family, image: snapshot) }
         }
     }
     func select(_ draft: Draft, keepingPosition: Bool = false) {
         guard draft.id != active?.id else { return }
         session.capture()
         pendingBranchID = nil
-        homeReturn = nil
         seedTitleCaretID = nil
         attempt {
             try flush()

@@ -1,115 +1,59 @@
 import SwiftUI
 import AppKit
 
-/// Home ↔ writing-sheet choreography: the recent-note card that lifts off the desk into the
-/// editor, the Home surface settling back on return, and the first typed character on Home.
+/// Lightweight, GPU-only Home ↔ editor transitions and type-on-the-desk input handling.
 enum HomeChoreography {
-    /// Named coordinate space of the Home surface, shared by the fan layout and its flight.
-    static let space = "Matilde.HomeCanvas"
-    /// Same crisp curve as the board flight into a draft: quick lift, gentle settle.
-    static let duration: TimeInterval = 0.32
-    static let fadeDuration: TimeInterval = 0.16
-    static let fadeDelay: TimeInterval = 0.14
-    /// How far the greeting and sibling cards drop while a card leaves Home.
-    static let greetingDrop: CGFloat = 18
-    static let siblingDrop: CGFloat = 30
+    /// Short, crisp transition so switching between Home and a note stays immediate.
+    static let duration: TimeInterval = 0.18
+    static let cardLiftOffset: CGFloat = -18
+    static let cardLiftScale: CGFloat = 1.03
+    static let siblingDropOffset: CGFloat = 14
+    static let headerDropOffset: CGFloat = 10
+    static let arrivalOffset: CGFloat = 10
 
-    static func liftAnimation(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .timingCurve(0.2, 0.65, 0.25, 1, duration: duration)
+    static func transitionAnimation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .easeOut(duration: duration)
     }
 
-    static func fadeAnimation(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .easeIn(duration: fadeDuration).delay(fadeDelay)
+    /// Resting: gently tilted in the fan, lifting slightly on hover. Departing: the clicked card
+    /// straightens and lifts slightly with a subtle GPU-only scale. Sibling: drops away softly.
+    static func cardTransform(angle: Double, baseOffsetY: CGFloat, hovered: Bool, reduceMotion: Bool,
+                              phase: HomeCardPhase) -> HomeCardTransform {
+        let hoverLift: CGFloat = hovered && !reduceMotion ? 1 : 0
+        let restingRotation = angle * (hoverLift > 0 ? 0.45 : 1)
+        let restingOffsetY = baseOffsetY - 12 * hoverLift
+        switch phase {
+        case .resting:
+            return HomeCardTransform(rotation: restingRotation, scale: 1, offsetY: restingOffsetY)
+        case .sibling:
+            return HomeCardTransform(rotation: restingRotation, scale: 1, offsetY: restingOffsetY + siblingDropOffset)
+        case .departing:
+            return HomeCardTransform(rotation: 0, scale: cardLiftScale, offsetY: restingOffsetY + cardLiftOffset)
+        }
     }
 
-    /// How much the departing card enlarges: wide enough to read as the sheet it becomes.
-    static func liftScale(cardFrame: CGRect?, canvas: CGSize) -> CGFloat {
-        guard let cardFrame, cardFrame.width > 0, canvas.width > 0, canvas.height > 0 else { return 1 }
-        let cover = min(max(canvas.width / cardFrame.width, canvas.height / cardFrame.height), 4.5)
-        return max(1, cover * 0.82)
-    }
+    static func headerOffset(departing: Bool) -> CGFloat { departing ? headerDropOffset : 0 }
+    static func homeArrivalOffset(settled: Bool) -> CGFloat { settled ? 0 : arrivalOffset }
 }
 
-/// Where a recent-note card sits during the Home ↔ editor choreography.
+/// Where a recent-note card sits during a Home → editor departure.
 enum HomeCardPhase: Equatable {
     case resting
     case departing
     case sibling
 }
 
-/// The visible pose of one Home recent card.
+/// Lightweight GPU-only pose for a Home recent card.
 struct HomeCardTransform: Equatable {
     var rotation: Double
     var scale: CGFloat
-    var offset: CGSize
-    var elevation: CGFloat
-    var opacity: CGFloat
+    var offsetY: CGFloat
 }
 
-extension HomeChoreography {
-    /// Resting: gently tilted in the fan, lifting a little on hover. Departing: the clicked card
-    /// straightens, enlarges and travels to the centre of the canvas as it fades. Sibling: the
-    /// other cards drop away and fade behind it.
-    static func cardTransform(angle: Double, baseOffsetY: CGFloat, hovered: Bool, reduceMotion: Bool,
-                              phase: HomeCardPhase, lift: CGFloat, fade: CGFloat,
-                              cardFrame: CGRect?, canvas: CGSize) -> HomeCardTransform {
-        let lift = min(max(lift, 0), 1)
-        let fade = min(max(fade, 0), 1)
-        let hoverLift: CGFloat = hovered && !reduceMotion ? 1 : 0
-        let restingRotation = angle * (hoverLift > 0 ? 0.45 : 1)
-        let restingOffsetY = baseOffsetY - 12 * hoverLift
-        switch phase {
-        case .resting:
-            return HomeCardTransform(rotation: restingRotation, scale: 1,
-                                     offset: CGSize(width: 0, height: restingOffsetY),
-                                     elevation: 0, opacity: 1)
-        case .sibling:
-            return HomeCardTransform(rotation: restingRotation, scale: 1,
-                                     offset: CGSize(width: 0, height: restingOffsetY + siblingDrop * lift),
-                                     elevation: 0, opacity: 1 - fade)
-        case .departing:
-            let targetScale = liftScale(cardFrame: cardFrame, canvas: canvas)
-            var offset = CGSize(width: 0, height: restingOffsetY)
-            if let cardFrame, canvas.width > 0, canvas.height > 0 {
-                let dx = canvas.width / 2 - cardFrame.midX
-                let dy = canvas.height / 2 - cardFrame.midY
-                offset.width = dx * lift
-                offset.height = restingOffsetY + (dy - restingOffsetY) * lift
-            }
-            return HomeCardTransform(rotation: restingRotation * (1 - lift),
-                                     scale: 1 + (targetScale - 1) * lift,
-                                     offset: offset,
-                                     elevation: lift,
-                                     opacity: 1 - fade)
-        }
-    }
-
-    /// Greeting and buttons drift down and fade as Home gives way to the writing sheet.
-    static func headerOffset(lift: CGFloat) -> CGFloat { greetingDrop * min(max(lift, 0), 1) }
-    static func headerOpacity(fade: CGFloat) -> Double { Double(1 - min(max(fade, 0), 1)) }
-
-    /// Home settling back in after returning from a note: the surface rises into place while
-    /// the page snapshot left over the editor shrinks and dissolves.
-    static func arrivalOffset(progress: CGFloat) -> CGFloat { 16 * (1 - min(max(progress, 0), 1)) }
-    static func arrivalPageOpacity(progress: CGFloat) -> Double { Double(1 - min(max(progress, 0), 1)) }
-    static func arrivalPageScale(progress: CGFloat) -> CGFloat { 1 - 0.045 * min(max(progress, 0), 1) }
-}
-
-/// One Home → editor flight: the clicked card (when there is one), where it sat on the desk,
-/// and the canvas it expands into.
-struct HomeFlight: Identifiable, Equatable {
+/// Tracks one active Home → editor departure overlay so Home fades out smoothly over the editor.
+struct HomeDeparture: Identifiable, Equatable {
     let id = UUID()
     let cardID: String?
-    let cardFrame: CGRect?
-    let canvas: CGSize
-}
-
-/// The page that just left the editor, kept for the Home return transition.
-struct HomeReturn: Identifiable {
-    let id = UUID()
-    let draftID: String
-    let family: String
-    let image: NSImage?
 }
 
 /// Type on the desk: the first printable key press on Home starts a note titled with it.
@@ -169,17 +113,15 @@ struct HomeTypingMonitor: NSViewRepresentable {
             stop()
             guard let window else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
-                MainActor.assumeIsolated {
-                    guard let self, let window, self.window === window, self.enabled,
-                          event.window === window,
-                          window.attachedSheet == nil,
-                          NSApp.keyWindow === window,
-                          NSApp.modalWindow == nil,
-                          !CommandPaletteController.shared.isOpen else { return event }
-                    guard let seed = HomeTyping.seed(from: event) else { return event }
-                    self.onType?(seed)
-                    return nil
-                }
+                guard let self, let window, self.window === window, self.enabled,
+                      event.window === window,
+                      window.attachedSheet == nil,
+                      NSApp.keyWindow === window,
+                      NSApp.modalWindow == nil,
+                      !CommandPaletteController.shared.isOpen else { return event }
+                guard let seed = HomeTyping.seed(from: event) else { return event }
+                self.onType?(seed)
+                return nil
             }
         }
 
