@@ -257,3 +257,15 @@ tabler!(
     "refresh",
     r##"<path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" /><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" />"##
 );
+
+tabler!(
+    CHEVRON_UP,
+    "chevron-up",
+    r##"<path d="M6 15l6 -6l6 6" />"##
+);
+
+tabler!(
+    CHEVRON_DOWN,
+    "chevron-down",
+    r##"<path d="M6 9l6 6l6 -6" />"##
+);

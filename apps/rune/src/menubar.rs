@@ -26,7 +26,14 @@ fn action_item(
     id: &str,
     action: fn(&mut State, &mut Tx),
 ) -> MenuItem<State> {
-    MenuItem::new(title, action).id(id)
+    // Before a notes folder is chosen, only starting or choosing one makes sense.
+    let on_welcome = matches!(id, "file-choose-folder" | "app-check-updates" | "help-whats-new");
+    MenuItem::with_action(title, move |s: &mut State, tx: &mut Tx| {
+        if on_welcome || s.screen != Screen::Welcome {
+            action(s, tx);
+        }
+    })
+    .id(id)
 }
 
 fn with_shortcut(mut item: MenuItem<State>, value: &str) -> MenuItem<State> {
@@ -62,6 +69,13 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
     let mut items = Vec::new();
 
     // Matilde (the macOS application menu).
+    if crate::updates::available() {
+        items.push(action_item(
+            "Check for Updates\u{2026}",
+            "app-check-updates",
+            check_updates_action,
+        ));
+    }
     items.push(with_shortcut(
         action_item("Settings\u{2026}", "settings", settings_action),
         "cmd+,",
@@ -116,7 +130,17 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
             .shortcut_hint("\u{2318}\u{232b} in sidebar"),
     );
 
-    // Edit is supplied by App::standard_menus: Undo, Redo, Cut, Copy, Paste, Select All.
+    // App::standard_menus supplies Undo, Redo, Cut, Copy, Paste and Select All.
+    items.push(MenuItem::separator().menu("Edit"));
+    items.push(menu_item("Edit", "Find\u{2026}", "edit-find", Some("cmd+f"), find_action));
+    items.push(menu_item("Edit", "Find Next", "edit-find-next", Some("cmd+g"), find_next_action));
+    items.push(menu_item(
+        "Edit",
+        "Find Previous",
+        "edit-find-previous",
+        Some("shift+cmd+g"),
+        find_previous_action,
+    ));
 
     // Format
     let mut headings = Vec::new();
@@ -233,6 +257,7 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
     // Window: Minimize and Close come from App::standard_menus.
 
     // Help
+    items.push(menu_item("Help", "What\u{2019}s New", "help-whats-new", None, whats_new_action));
     items.push(menu_item("Help", "Send Feedback\u{2026}", "help-feedback", None, feedback_action));
 
     items
@@ -241,6 +266,28 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
 // ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
+
+fn check_updates_action(_s: &mut State, _tx: &mut Tx) {
+    crate::updates::check_now();
+}
+
+fn whats_new_action(s: &mut State, _tx: &mut Tx) {
+    s.whats_new.open();
+}
+
+fn find_action(s: &mut State, tx: &mut Tx) {
+    if s.screen == Screen::Editor && !s.notes.is_empty() {
+        crate::find::open(s, tx);
+    }
+}
+
+fn find_next_action(s: &mut State, tx: &mut Tx) {
+    crate::find::step(s, tx, 1);
+}
+
+fn find_previous_action(s: &mut State, tx: &mut Tx) {
+    crate::find::step(s, tx, -1);
+}
 
 fn settings_action(s: &mut State, _tx: &mut Tx) {
     s.open_settings();

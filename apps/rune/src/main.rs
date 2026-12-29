@@ -12,12 +12,16 @@ mod comparison;
 mod editor_rules;
 mod exchange;
 mod feedback;
+mod find;
 mod folders;
 mod greeting;
 mod icons;
+mod images;
 mod library;
+mod links;
 mod markdown;
 mod menubar;
+mod pane;
 mod sessions;
 mod keychain;
 mod model;
@@ -25,6 +29,7 @@ mod prefs;
 mod settings;
 mod shaders;
 mod slash;
+mod spellcheck;
 mod stash;
 mod sync;
 mod theme;
@@ -50,6 +55,7 @@ use crate::sync::ui::{sync_overlay, SyncStage};
 use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
 use crate::markdown::style_markdown_with;
+use crate::pane::Pane;
 use crate::model::{Note, Notice, Screen, SidebarContextMenu, State, note_title_label, poll_state, sidebar_goal_label};
 use crate::theme::{
     BUTTON_MOTION, CARD_MOTION, NEWSREADER_ITALIC, NEWSREADER_ROMAN, Paper, SIDEBAR_MOTION, serif,
@@ -68,6 +74,7 @@ pub(crate) fn open_palette(s: &mut State) {
 /// Whether a dialog, the palette or a context menu covers the page.
 fn modal_open(s: &State) -> bool {
     s.palette_open
+        || s.links.editor.is_some()
         || s.sidebar_context_menu.is_some()
         || s.library.dialog.is_some()
         || s.library.folder_menu.is_some()
@@ -86,9 +93,33 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // The link dialog is modal: Escape cancels it and other keys go to its field.
+    if s.links.editor.is_some() {
+        if ev.key == Key::Escape {
+            links::cancel(s, tx);
+            return true;
+        }
+        return false;
+    }
+    // Before a notes folder is chosen there is nothing to write into yet.
+    if s.screen == Screen::Welcome {
+        return false;
+    }
     if s.screen == Screen::Editor && !s.palette_open {
         if ev.is_command('j') && ev.mods.shift {
             s.stash_toggle(tx);
+            return true;
+        }
+        if ev.is_command('f')
+            && !ev.mods.shift
+            && !ev.mods.alt
+            && !s.notes.is_empty()
+            && !modal_open(s)
+        {
+            find::open(s, tx);
+            return true;
+        }
+        if ev.is_command('g') && !ev.mods.alt && find::handle_key(s, ev, tx) {
             return true;
         }
         if ev.is_command('k') && ev.mods.shift {
@@ -105,6 +136,16 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if ev.is_command('k') && !ev.mods.shift {
+        // As on the Mac: ⌘K opens the palette everywhere except over selected writing, where it
+        // adds or edits a link.
+        if s.screen == Screen::Editor
+            && !s.palette_open
+            && !modal_open(s)
+            && links::shortcut_targets_link(s)
+            && links::begin_from_shortcut(s, tx)
+        {
+            return true;
+        }
         if s.palette_open {
             s.palette_open = false;
         } else {
@@ -171,6 +212,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.feedback.dismiss();
             return true;
         }
+        if s.find.open {
+            find::close(s, tx);
+            return true;
+        }
         if s.assist_menu_open || s.more_menu_open {
             s.assist_menu_open = false;
             s.more_menu_open = false;
@@ -213,6 +258,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(p.bg)
         .on_key_preview(handle_global_key)
+        .on_spellcheck(s.spellcheck, |s: &mut State, on, _tx| {
+            let mut prefs = s.prefs.clone();
+            prefs.spellcheck = on;
+            s.set_prefs(prefs);
+            s.save_prefs();
+            s.post_change(windows::Change::Preferences(s.prefs.clone()));
+        })
         .child(content);
 
     // Floating editor chrome: the selection pill and slash menu are overlay layers anchored to
@@ -258,6 +310,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.whats_new.open {
         root = root.child(whats_new::modal(s, p, dark));
+    }
+    if s.links.editor.is_some() {
+        root = root.child(links::dialog(s, p, dark));
     }
     if let Some(notice) = &s.notice {
         root = root.child(notice_toast(notice, s.sidebar_open, p));
@@ -1185,6 +1240,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .w_full()
         .color(p.ink)
         .caret(p.accent, p.accent.alpha(0.20))
+        .spellcheck(s.spellcheck)
         .on_focus_change(|s: &mut State, focused, _tx| {
             if focused {
                 s.sidebar_focused = false;
@@ -1213,6 +1269,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .grow(1.0)
                 .color(p.muted)
                 .caret(p.accent, p.accent.alpha(0.20))
+                .spellcheck(s.spellcheck)
                 .on_focus_change(|s: &mut State, focused, _tx| {
                     if focused {
                         s.sidebar_focused = false;
@@ -1224,8 +1281,18 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     let body_caret = active_note.body.focused.then(|| active_note.body.range());
     let mut styled = style_markdown_with(&active_note.body.text, body_caret, p, s.prefs.scale());
     comments::apply_highlights(&mut styled, s, active_idx, p);
+    styled
+        .conceal
+        .extend(images::conceal_ranges(s, Pane::Main));
 
     let body_key = format!("body-{}", active_note.id);
+    let body_avail = cx
+        .layout(&body_key)
+        .map(|rect| rect[2] - 10.0)
+        .filter(|width| width.is_finite() && *width > 80.0)
+        .unwrap_or(630.0);
+    let pill_images = images::inline_images(s, Pane::Main, body_avail);
+    let pill_copy = images::copy_texts(s, Pane::Main);
     let body_input = text_input(
         &active_note.body,
         serif(s.prefs.body_size(), 400.0, s.prefs.body_leading()),
@@ -1237,10 +1304,16 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .spans(styled.spans)
         .conceal(styled.conceal)
         .replace_ranges(styled.replacements)
+        .spellcheck(s.spellcheck)
+        .spellcheck_skip(spellcheck::skipped(&active_note.body))
+        .pill_inline_image(move |id| pill_images.get(id).cloned())
+        .pill_style(images::pill_style(p))
+        .pill_copy_text(move |id| pill_copy.get(id).cloned())
         .text_highlights(
             comments::passage_highlights(s, active_idx, p)
                 .into_iter()
-                .chain(checklist::marker_highlights(&body_key, &styled.checkboxes)),
+                .chain(checklist::marker_highlights(&body_key, &styled.checkboxes))
+                .chain(find::highlights(s, Pane::Main, p)),
         )
         .w_full()
         .min_h(520.0)
@@ -1253,6 +1326,21 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             }
         })
         .on_edit(move |s: &mut State| &mut s.notes[active_idx].body)
+        .on_input_change(|s: &mut State, tx: &mut Tx| {
+            find::refresh(s, tx);
+            images::refresh(s);
+        })
+        .on_input_selection(|s: &mut State, _tx: &mut Tx| images::apply_marks(s))
+        .on_input_press(|s: &mut State, press, tx: &mut Tx| {
+            links::press_open_link(s, Pane::Main, press, tx)
+        })
+        .on_input_paste(|s: &mut State, content, tx: &mut Tx| {
+            images::on_paste(s, Pane::Main, content, tx)
+        })
+        .accepts_drag(|_s: &State, paths: &[std::path::PathBuf]| images::accepts_drop(paths))
+        .on_drop_files(|s: &mut State, paths, _tx: &mut Tx| {
+            images::on_drop_files(s, Pane::Main, paths);
+        })
         .on_input_key(move |s: &mut State, ev, tx| {
             // The slash menu owns Up/Down/Return/Escape while it is open.
             if slash::handle_key(&mut s.slash, &mut s.notes[active_idx].body, ev) {
@@ -1479,6 +1567,9 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     }
     if s.more_menu_open {
         stage = stage.child(more_menu_popover(s, compare_label, p));
+    }
+    if s.find.open && s.find.pane == Pane::Main {
+        stage = stage.child(find::bar(s, p));
     }
     if s.stash.is_open {
         stage = stage.child(stash::stash_panel(s, p));
@@ -1756,8 +1847,18 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
     };
 
     let body_caret = comparison.body.focused.then(|| comparison.body.range());
-    let styled = style_markdown_with(&comparison.body.text, body_caret, p, s.prefs.scale());
+    let mut styled = style_markdown_with(&comparison.body.text, body_caret, p, s.prefs.scale());
+    styled
+        .conceal
+        .extend(images::conceal_ranges(s, Pane::Comparison));
     let body_key = format!("comparison-body-{}", comparison.draft_id);
+    let body_avail = cx
+        .layout(&body_key)
+        .map(|rect| rect[2] - 10.0)
+        .filter(|width| width.is_finite() && *width > 80.0)
+        .unwrap_or(630.0);
+    let pill_images = images::inline_images(s, Pane::Comparison, body_avail);
+    let pill_copy = images::copy_texts(s, Pane::Comparison);
     let body_input = text_input(
         &comparison.body,
         serif(
@@ -1767,13 +1868,21 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         ),
     )
         .key(body_key.clone())
-        .text_highlights(checklist::marker_highlights(&body_key, &styled.checkboxes))
+        .text_highlights(
+            checklist::marker_highlights(&body_key, &styled.checkboxes)
+                .chain(find::highlights(s, Pane::Comparison, p)),
+        )
         .label("Comparison editor")
         .placeholder("Start writing…", p.muted.alpha(0.45))
         .return_inserts_newline(true)
         .spans(styled.spans)
         .conceal(styled.conceal)
         .replace_ranges(styled.replacements)
+        .spellcheck(s.spellcheck)
+        .spellcheck_skip(spellcheck::skipped(&comparison.body))
+        .pill_inline_image(move |id| pill_images.get(id).cloned())
+        .pill_style(images::pill_style(p))
+        .pill_copy_text(move |id| pill_copy.get(id).cloned())
         .w_full()
         .min_h(480.0)
         .color(p.ink)
@@ -1784,6 +1893,21 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
             }
         })
         .on_edit(|s: &mut State| &mut s.comparison.as_mut().unwrap().body)
+        .on_input_change(|s: &mut State, tx: &mut Tx| {
+            find::refresh(s, tx);
+            images::refresh(s);
+        })
+        .on_input_selection(|s: &mut State, _tx: &mut Tx| images::apply_marks(s))
+        .on_input_press(|s: &mut State, press, tx: &mut Tx| {
+            links::press_open_link(s, Pane::Comparison, press, tx)
+        })
+        .on_input_paste(|s: &mut State, content, tx: &mut Tx| {
+            images::on_paste(s, Pane::Comparison, content, tx)
+        })
+        .accepts_drag(|_s: &State, paths: &[std::path::PathBuf]| images::accepts_drop(paths))
+        .on_drop_files(|s: &mut State, paths, _tx: &mut Tx| {
+            images::on_drop_files(s, Pane::Comparison, paths);
+        })
         .on_input_key(|s: &mut State, ev, _tx| {
             if let Some(comparison) = s.comparison.as_mut() {
                 handle_editor_key(&mut comparison.body, ev)
@@ -1848,6 +1972,9 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
             ),
         );
     }
+    if s.find.open && s.find.pane == Pane::Comparison {
+        pane = pane.child(find::bar(s, p));
+    }
     pane.child(scroll)
 }
 
@@ -1871,6 +1998,11 @@ enum PaletteTarget {
     Feedback,
     CheckForUpdates,
     WhatsNew,
+    Settings,
+    NewFolder,
+    RenameNote,
+    DuplicateNote,
+    Find,
 }
 
 struct PaletteItem {
@@ -1954,6 +2086,32 @@ fn palette_groups(s: &State) -> PaletteGroups {
         push_action(
             PaletteTarget::OpenInNewWindow,
             "Open in New Window".to_string(),
+            None,
+            &icons::FILE_TEXT,
+        );
+    }
+    push_action(
+        PaletteTarget::NewFolder,
+        "New Folder…".to_string(),
+        None,
+        &icons::ARCHIVE,
+    );
+    if s.screen == Screen::Editor && !s.notes.is_empty() {
+        push_action(
+            PaletteTarget::Find,
+            "Find in Note".to_string(),
+            Some("⌘F"),
+            &icons::SEARCH,
+        );
+        push_action(
+            PaletteTarget::RenameNote,
+            "Rename Note…".to_string(),
+            None,
+            &icons::EDIT,
+        );
+        push_action(
+            PaletteTarget::DuplicateNote,
+            "Duplicate Note".to_string(),
             None,
             &icons::FILE_TEXT,
         );
@@ -2055,6 +2213,12 @@ fn palette_groups(s: &State) -> PaletteGroups {
         "Import Folder…".to_string(),
         None,
         &icons::FILE_IMPORT,
+    );
+    push_action(
+        PaletteTarget::Settings,
+        "Settings…".to_string(),
+        Some("⌘,"),
+        &icons::SETTINGS,
     );
     push_action(
         PaletteTarget::OpenSync,
@@ -2213,6 +2377,26 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
         PaletteTarget::WhatsNew => {
             s.palette_open = false;
             s.whats_new.open();
+        }
+        PaletteTarget::Settings => {
+            s.palette_open = false;
+            s.open_settings();
+        }
+        PaletteTarget::NewFolder => {
+            s.palette_open = false;
+            s.open_new_folder_dialog("");
+        }
+        PaletteTarget::RenameNote => {
+            s.palette_open = false;
+            s.open_rename_note_dialog(s.active);
+        }
+        PaletteTarget::DuplicateNote => {
+            s.palette_open = false;
+            s.duplicate_note(s.active);
+        }
+        PaletteTarget::Find => {
+            s.palette_open = false;
+            find::open(s, tx);
         }
     }
 }
@@ -2942,6 +3126,7 @@ fn main() {
 mod surface_tests {
     use super::*;
     use rune::{Env, Runtime};
+    use std::fs;
 
     fn editor() -> Runtime<State> {
         let mut state = State::default();
@@ -3536,5 +3721,594 @@ mod surface_tests {
         // Escape closes the dialog again.
         press(&mut runtime, Key::Escape);
         assert!(!runtime.state.whats_new.open);
+    }
+
+    // ---- Find, links, images and spelling ------------------------------------------------
+
+    fn cmd_key(runtime: &mut Runtime<State>, key: Key, mods: rune::Mods) {
+        runtime.key(KeyEvent { key, mods });
+        settle(runtime);
+    }
+
+    #[test]
+    fn find_opens_at_the_top_right_and_steps_through_matches() {
+        let filler = "A quiet paragraph about canals and trains.\n\n".repeat(90);
+        let doc = format!("{filler}one needle here, then needle again\n");
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(doc.clone()).with_return_inserts_newline(true);
+        });
+        select(&mut runtime, 20, 28);
+
+        cmd_key(&mut runtime, Key::Command('f'), rune::Mods::CMD);
+        assert!(runtime.state.find.open, "find bar did not open");
+        assert!(runtime.state.find.query.focused, "find query has focus");
+        let bar = runtime.presented("find-bar").expect("find bar is drawn");
+        assert!(bar.0[0] > 500.0, "bar should sit on the right: {:?}", bar.0);
+        assert!(bar.0[1] < 120.0, "bar should sit at the top: {:?}", bar.0);
+        let bar_right = bar.0[0] + bar.0[2];
+        assert!(bar_right > 1100.0, "bar right edge at {bar_right}");
+        // ⌘F prefilled the query from the selection.
+        assert_eq!(runtime.state.find.query.text, doc[20..28].to_string());
+
+        // Typing replaces the prefilled selection and runs the search.
+        runtime.key(KeyEvent { key: Key::Text("needle".into()), mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.find.query.text, "needle");
+        assert_eq!(runtime.state.find.matches.len(), 2);
+        assert_eq!(runtime.state.find.current, 0);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let first = runtime.state.find.matches[0].clone();
+        let last = runtime.state.find.matches[1].clone();
+        assert!(runtime.find("find-current").is_some(), "current highlight is keyed");
+        let rect = runtime.text_range_rects(&body, first.clone());
+        assert!(!rect.is_empty() && rect[0][1] < 820.0 && rect[0][1] > 0.0, "current match scrolled into view: {rect:?}");
+
+        // Return moves to the next match, wrapping; Shift-Return comes back.
+        cmd_key(&mut runtime, Key::Enter, rune::Mods::NONE);
+        assert_eq!(runtime.state.find.current, 1);
+        let rect = runtime.text_range_rects(&body, last.clone());
+        assert!(!rect.is_empty() && rect[0][1] < 820.0 && rect[0][1] > 0.0, "second match scrolled into view: {rect:?}");
+        cmd_key(&mut runtime, Key::Enter, rune::Mods::SHIFT);
+        assert_eq!(runtime.state.find.current, 0);
+        // ⌘G and ⇧⌘G step too.
+        cmd_key(&mut runtime, Key::Command('g'), rune::Mods::CMD);
+        assert_eq!(runtime.state.find.current, 1);
+        cmd_key(&mut runtime, Key::Command('g'), rune::Mods { cmd: true, shift: true, ..rune::Mods::default() });
+        assert_eq!(runtime.state.find.current, 0);
+
+        // The bar's own buttons step and leave typing focus in the query.
+        click_button(&mut runtime, "find-bar", "Next match");
+        assert_eq!(runtime.state.find.current, 1);
+        assert!(runtime.state.find.query.focused, "the query keeps focus after clicking a button");
+        click_button(&mut runtime, "find-bar", "Previous match");
+        assert_eq!(runtime.state.find.current, 0);
+
+        // Escape closes the bar and leaves the selection on the current match.
+        cmd_key(&mut runtime, Key::Escape, rune::Mods::NONE);
+        assert!(!runtime.state.find.open);
+        assert!(runtime.presented("find-bar").is_none());
+        assert_eq!(runtime.state.notes[0].body.range(), (first.start, first.end));
+        assert!(runtime.state.notes[0].body.focused);
+    }
+
+    #[test]
+    fn find_searches_once_per_query_not_every_frame() {
+        let mut runtime = editor();
+        select(&mut runtime, 20, 28);
+        cmd_key(&mut runtime, Key::Command('f'), rune::Mods::CMD);
+        runtime.update(|s, tx| {
+            s.find.query = TextEdit::new("canals");
+            find::refresh(s, tx);
+        });
+        let searches = runtime.state.find.searches;
+        for _ in 0..30 {
+            runtime.frame(1.0 / 60.0);
+        }
+        assert_eq!(runtime.state.find.searches, searches, "frames must reuse the last search");
+        assert!(runtime.state.find.matches.len() > 1);
+    }
+
+    #[test]
+    fn spellcheck_field_menu_toggles_the_setting() {
+        let mut runtime = editor();
+        let text = "hello helo world";
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].private_comments.clear();
+            s.notes[0].reviews.clear();
+        });
+        select(&mut runtime, 6, 6);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let rect = runtime.text_range_rects(&body, 6..10)[0];
+        let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        runtime.pointer_move(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.secondary_down(x, y);
+        runtime.secondary_up(x, y);
+        runtime.frame(1.0 / 60.0);
+        let menu = runtime.popup_menu().expect("right-clicking the body opens its field menu").clone();
+        let toggle = menu.find("spellcheck").expect("the menu has a Spellcheck toggle");
+        assert!(toggle.is_checked(), "spellcheck starts on");
+        runtime.resolve_popup(Some("spellcheck")).expect("toggle spellcheck");
+        runtime.frame(1.0 / 60.0);
+        assert!(!runtime.state.spellcheck);
+        runtime.pointer_move(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.secondary_down(x, y);
+        runtime.secondary_up(x, y);
+        runtime.frame(1.0 / 60.0);
+        let menu = runtime.popup_menu().expect("menu reopens").clone();
+        assert!(!menu.find("spellcheck").expect("toggle still there").is_checked());
+        runtime.resolve_popup(Some("spellcheck")).expect("toggle back");
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.state.spellcheck);
+    }
+
+    #[test]
+    fn cmd_click_opens_web_and_mail_links_only() {
+        let text = "Visit [Matilde](https://matilde.page) or mailto:hi@example.com and [bad](file:///etc/hosts).";
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].private_comments.clear();
+            s.notes[0].reviews.clear();
+        });
+        select(&mut runtime, 0, 0);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let centre = |runtime: &Runtime<State>, part: &str| {
+            let at = text.find(part).unwrap();
+            let rect = runtime.text_range_rects(&body, at..at + part.len())[0];
+            (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+        };
+        let cmd_click = |runtime: &mut Runtime<State>, x: f32, y: f32| {
+            runtime.pointer_move(x, y);
+            runtime.frame(1.0 / 60.0);
+            runtime.physical_input(rune::PhysicalInput::Modifiers(rune::Mods { cmd: true, ..rune::Mods::default() }));
+            runtime.frame(1.0 / 60.0);
+            runtime.pointer_down(x, y);
+            runtime.pointer_up(x, y);
+            settle(runtime);
+            runtime.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
+            runtime.frame(1.0 / 60.0);
+        };
+
+        // A plain click only moves the caret.
+        let (x, y) = centre(&runtime, "Matilde");
+        click_at(&mut runtime, x, y);
+        assert!(runtime.take_url_requests().is_empty(), "a plain click must not open a link");
+
+        // ⌘-click opens the web link.
+        let (x, y) = centre(&runtime, "Matilde");
+        let before = runtime.state.notes[0].body.range();
+        cmd_click(&mut runtime, x, y);
+        assert_eq!(runtime.take_url_requests(), vec!["https://matilde.page".to_string()]);
+        assert_eq!(runtime.state.notes[0].body.range(), before, "⌘-click leaves the caret where it was");
+
+        // ⌘-click on a bare mailto URL opens the mail app.
+        let (x, y) = centre(&runtime, "mailto:hi@example.com");
+        cmd_click(&mut runtime, x, y);
+        assert_eq!(runtime.take_url_requests(), vec!["mailto:hi@example.com".to_string()]);
+
+        // Other schemes are refused.
+        let (x, y) = centre(&runtime, "bad");
+        cmd_click(&mut runtime, x, y);
+        assert!(runtime.take_url_requests().is_empty(), "file: links must not open");
+    }
+
+    #[test]
+    fn cmd_k_edits_a_link_over_selected_words() {
+        let text = "Make these selected words a link.";
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].private_comments.clear();
+            s.notes[0].reviews.clear();
+        });
+        let start = text.find("selected words").unwrap();
+        select(&mut runtime, start, start + "selected words".len());
+        cmd_key(&mut runtime, Key::Command('k'), rune::Mods::CMD);
+        assert!(runtime.state.links.editor.is_some(), "⌘K over words opens the link dialog");
+        assert!(runtime.presented("link-dialog-panel").is_some());
+        assert!(runtime.state.links.editor.as_ref().unwrap().url.focused);
+
+        // An invalid destination shows the hint and keeps the dialog open.
+        runtime.key(KeyEvent { key: Key::Text("not a url".into()), mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        cmd_key(&mut runtime, Key::Enter, rune::Mods::NONE);
+        let editor = runtime.state.links.editor.as_ref().expect("dialog stays open");
+        assert_eq!(editor.error.as_deref(), Some(crate::links::LINK_ERROR));
+
+        runtime.update(|s, _tx| {
+            let editor = s.links.editor.as_mut().unwrap();
+            editor.url = TextEdit::new("https://example.com").with_return_inserts_newline(false);
+            editor.url.focused = true;
+            editor.error = None;
+        });
+        settle(&mut runtime);
+        cmd_key(&mut runtime, Key::Enter, rune::Mods::NONE);
+        assert!(runtime.state.links.editor.is_none());
+        assert_eq!(
+            runtime.state.notes[0].body.text,
+            "Make these [selected words](https://example.com) a link."
+        );
+        assert!(runtime.state.notes[0].body.focused);
+        runtime.update(|s, _tx| s.notes[0].body.undo());
+        assert_eq!(runtime.state.notes[0].body.text, text, "one undo step removes the link");
+
+        // Escape cancels the dialog without touching the writing.
+        select(&mut runtime, start, start + "selected words".len());
+        cmd_key(&mut runtime, Key::Command('k'), rune::Mods::CMD);
+        assert!(runtime.state.links.editor.is_some());
+        cmd_key(&mut runtime, Key::Escape, rune::Mods::NONE);
+        assert!(runtime.state.links.editor.is_none());
+        assert_eq!(runtime.state.notes[0].body.text, text);
+
+        // With nothing selected, ⌘K still opens the command palette.
+        select(&mut runtime, 0, 0);
+        cmd_key(&mut runtime, Key::Command('k'), rune::Mods::CMD);
+        assert!(runtime.state.palette_open);
+        assert!(runtime.state.links.editor.is_none());
+    }
+
+    #[test]
+    fn cmd_k_edits_the_link_the_selection_sits_in() {
+        let text = "See [Matilde](https://old.test) today.";
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].private_comments.clear();
+            s.notes[0].reviews.clear();
+        });
+        let start = text.find("Matilde").unwrap();
+        select(&mut runtime, start + 1, start + 4);
+        cmd_key(&mut runtime, Key::Command('k'), rune::Mods::CMD);
+        let editor = runtime.state.links.editor.as_ref().expect("editing an existing link");
+        assert_eq!(editor.url.text, "https://old.test");
+        assert_eq!(editor.url.range(), (0, "https://old.test".len()));
+        runtime.update(|s, _tx| {
+            let editor = s.links.editor.as_mut().unwrap();
+            editor.url = TextEdit::new("https://new.test");
+            editor.url.focused = true;
+        });
+        settle(&mut runtime);
+        cmd_key(&mut runtime, Key::Enter, rune::Mods::NONE);
+        assert_eq!(runtime.state.notes[0].body.text, "See [Matilde](https://new.test) today.");
+    }
+
+    #[test]
+    fn pasting_a_url_over_selected_words_makes_a_link() {
+        let text = "hello world";
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].private_comments.clear();
+            s.notes[0].reviews.clear();
+        });
+        select(&mut runtime, 6, 11);
+        runtime.update(|s, tx| {
+            s.notes[0].body.focused = true;
+            tx.focus(format!("body-{}", s.notes[0].id), false);
+        });
+        settle(&mut runtime);
+        runtime.update(|_s, tx| tx.request_paste());
+        let requests = runtime.take_paste_requests();
+        assert_eq!(requests.len(), 1);
+        runtime.complete_paste(requests[0].id, Some(rune::ClipboardContent::new("https://example.com")));
+        settle(&mut runtime);
+        assert_eq!(runtime.state.notes[0].body.text, "hello [world](https://example.com)");
+    }
+
+    // ---- Images --------------------------------------------------------------------------
+
+    fn wait_images(runtime: &mut Runtime<State>) {
+        let start = std::time::Instant::now();
+        loop {
+            runtime.update(|s, _tx| {
+                images::refresh(s);
+            });
+            runtime.frame(1.0 / 60.0);
+            if !images::busy(&runtime.state) || start.elapsed().as_millis() > 5000 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        settle(runtime);
+    }
+
+    fn demo_png(width: u32, height: u32) -> Vec<u8> {
+        rune::encode_png_rgba8(width, height, &vec![190u8; (width * height * 4) as usize]).unwrap()
+    }
+
+    fn workspace_state(root: &std::path::Path, store: &std::path::Path, note: &str, body: &str) -> State {
+        fs::write(root.join(note), body).unwrap();
+        let workspace = crate::workspace::Workspace::open(root, store).unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        state.screen = Screen::Editor;
+        state.active = 0;
+        state.theme_override = Some(false);
+        state
+    }
+
+    #[test]
+    fn images_render_inline_and_reveal_their_markdown_under_the_caret() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".assets")).unwrap();
+        fs::write(root.path().join(".assets/pic.png"), demo_png(120, 60)).unwrap();
+        let body = "First line\n\n![diagram](.assets/pic.png)\n\nLast line\n";
+        let state = workspace_state(root.path(), store.path(), "Note.md", body);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        wait_images(&mut runtime);
+        assert_eq!(images::loaded_count(&runtime.state), 1);
+
+        let note = &runtime.state.notes[0];
+        let body_key = format!("body-{}", note.id);
+        let start = note.body.text.find("![diagram]").unwrap();
+        let image_range = start..start + "![diagram](.assets/pic.png)".len();
+        let marks = note.body.marks().to_vec();
+        assert_eq!(marks.len(), 1, "{marks:?}");
+        assert!(matches!(marks[0].mark, rune::Mark::Pill(ref id) if id == "image:0"), "{:?}", marks[0].mark);
+        assert_eq!(marks[0].range(), image_range);
+
+        // The image line grew to hold the 60-point-tall picture.
+        let image_line = runtime.text_range_rects(&body_key, image_range.clone());
+        assert!(!image_line.is_empty() && image_line[0][3] >= 55.0, "image line {:?}", image_line);
+        let last = note.body.text.find("Last line").unwrap();
+        let with_image_y = runtime.text_range_rects(&body_key, last..last + 4)[0][1];
+        let plain_root = tempfile::tempdir().unwrap();
+        let plain_store = tempfile::tempdir().unwrap();
+        let plain_state = workspace_state(
+            plain_root.path(),
+            plain_store.path(),
+            "Note.md",
+            "First line\n\nLast line\n",
+        );
+        let mut plain = Runtime::new(plain_state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        plain.frame(0.0);
+        let plain_body = format!("body-{}", plain.state.notes[0].id);
+        let plain_last = plain.state.notes[0].body.text.find("Last line").unwrap();
+        let plain_y = plain.text_range_rects(&plain_body, plain_last..plain_last + 4)[0][1];
+        assert!(with_image_y - plain_y > 40.0, "image adds {} points", with_image_y - plain_y);
+
+        // Clicking the image line puts the caret on it and shows the raw Markdown again.
+        let rect = runtime.text_range_rects(&body_key, image_range.clone())[0];
+        click_at(&mut runtime, rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        let (a, b) = runtime.state.notes[0].body.range();
+        assert!(a <= b.max(a) && runtime.state.notes[0].body.focused, "clicking the picture focuses the writing");
+        assert!(
+            runtime.state.notes[0].body.marks().is_empty(),
+            "raw Markdown shows under the caret (caret {a:?})"
+        );
+        let revealed = runtime.text_range_rects(&body_key, image_range.clone());
+        assert!(!revealed.is_empty() && revealed[0][3] < 45.0, "revealed line {:?}", revealed);
+
+        // Moving the caret away brings the image back.
+        runtime.update(|s, _tx| {
+            s.notes[0].body.set_selection(0, 0);
+            images::apply_marks(s);
+        });
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(runtime.state.notes[0].body.marks().len(), 1);
+    }
+
+    #[test]
+    fn missing_and_outside_images_show_a_quiet_placeholder() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("ws");
+        let store = parent.path().join("store");
+        fs::create_dir_all(root.join(".assets")).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        fs::write(parent.path().join("outside.png"), demo_png(4, 4)).unwrap();
+        let body = "Intro\n\n![Missing diagram](.assets/nope.png)\n\n![Outside](../outside.png)\n\n![Remote](https://example.com/x.png)\n";
+        let state = workspace_state(&root, &store, "Note.md", body);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        wait_images(&mut runtime);
+        assert_eq!(images::loaded_count(&runtime.state), 0, "nothing outside the workspace or remote is loaded");
+        let note = &runtime.state.notes[0];
+        let marks = note.body.marks().to_vec();
+        assert_eq!(marks.len(), 3, "{marks:?}");
+        for (mark, id) in marks.iter().zip(0..) {
+            assert!(matches!(&mark.mark, rune::Mark::Pill(name) if name == &format!("placeholder:{id}")), "{:?}", mark.mark);
+        }
+        let alt_start = note.body.text.find("Missing diagram").unwrap();
+        assert_eq!(marks[0].range(), alt_start..alt_start + "Missing diagram".len());
+        let line_start = note.body.text[..alt_start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let full_end = alt_start + "Missing diagram](.assets/nope.png)".len();
+        let conceal = images::conceal_ranges(&runtime.state, Pane::Main);
+        assert!(conceal.contains(&(line_start..alt_start)), "{conceal:?}");
+        assert!(conceal.contains(&(alt_start + "Missing diagram".len()..full_end)), "{conceal:?}");
+        let body_key = format!("body-{}", note.id);
+        assert!(runtime.presented(&body_key).is_some());
+    }
+
+    #[test]
+    fn pasting_an_image_stores_a_png_in_assets_and_undoes_as_one_step() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let state = workspace_state(root.path(), store.path(), "Note.md", "hello");
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, tx| {
+            let id = s.notes[0].id;
+            s.notes[0].body.focused = true;
+            s.notes[0].body.set_caret(5);
+            tx.focus(format!("body-{id}"), false);
+        });
+        settle(&mut runtime);
+        let image = rune::ClipboardImage::from_rgba(8, 4, &[255u8; 8 * 4 * 4]).unwrap();
+        let content = rune::ClipboardContent::new("").with_image(image);
+        runtime.update(|_s, tx| tx.request_paste());
+        let requests = runtime.take_paste_requests();
+        assert_eq!(requests.len(), 1);
+        runtime.complete_paste(requests[0].id, Some(content));
+        runtime.frame(1.0 / 60.0);
+        for _ in 0..600 {
+            runtime.update(|s, tx| {
+                images::poll(s, 0.0, tx);
+            });
+            runtime.frame(1.0 / 60.0);
+            if !images::busy(&runtime.state) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let text = runtime.state.notes[0].body.text.clone();
+        assert!(text.starts_with("hello\n\n![Image](.assets/"), "{text:?}");
+        assert!(text.ends_with(".png)\n\n"), "{text:?}");
+        let reference = text
+            .trim_start_matches("hello\n\n![Image](")
+            .trim_end_matches(")\n\n")
+            .to_string();
+        let path = root.path().join(&reference);
+        let bytes = fs::read(&path).expect("the PNG is written beside the note");
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let name = reference.trim_start_matches(".assets/").trim_end_matches(".png");
+        assert_eq!(name, uuid::Uuid::parse_str(name).unwrap().to_string().to_uppercase());
+        runtime.update(|s, _tx| s.notes[0].body.undo());
+        assert_eq!(runtime.state.notes[0].body.text, "hello", "one undo step removes the image reference");
+    }
+
+    #[test]
+    fn writing_that_goes_on_during_an_image_import_is_never_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let photo = store.path().join("photo.png");
+        fs::write(&photo, demo_png(6, 4)).unwrap();
+        fs::write(root.path().join("Other.md"), "other").unwrap();
+        let mut state = workspace_state(root.path(), store.path(), "Note.md", "old words");
+        state.active = state.notes.iter().position(|note| note.path == "Note.md").unwrap();
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, _tx| {
+            let active = s.active;
+            s.notes[active].body.focused = true;
+            s.notes[active].body.set_selection(0, 9);
+            images::on_drop_files(s, Pane::Main, std::slice::from_ref(&photo));
+            // Typed over the selection, then another note was opened, before the import ended.
+            s.notes[active].body.insert("new words that stay");
+            let other = s.notes.iter().position(|note| note.path == "Other.md").unwrap();
+            s.open_note(other);
+        });
+        for _ in 0..600 {
+            runtime.update(|s, tx| {
+                images::poll(s, 0.0, tx);
+            });
+            if !images::busy(&runtime.state) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let text = |path: &str| {
+            runtime.state.notes.iter().find(|note| note.path == path).unwrap().body.text.clone()
+        };
+        assert!(text("Note.md").starts_with("new words that stay\n\n![Image](.assets/"), "{}", text("Note.md"));
+        assert_eq!(text("Other.md"), "other");
+    }
+
+    #[test]
+    fn dropping_an_image_file_imports_it_and_oversize_pastes_show_the_hint() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let drop_dir = tempfile::tempdir().unwrap();
+        let drop_path = drop_dir.path().join("photo.png");
+        fs::write(&drop_path, demo_png(6, 4)).unwrap();
+        let state = workspace_state(root.path(), store.path(), "Note.md", "start");
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        assert!(images::accepts_drop(std::slice::from_ref(&drop_path)));
+        let txt = drop_dir.path().join("notes.md");
+        fs::write(&txt, "x").unwrap();
+        assert!(!images::accepts_drop(std::slice::from_ref(&txt)));
+
+        runtime.update(|s, _tx| {
+            images::on_drop_files(s, Pane::Main, std::slice::from_ref(&drop_path));
+        });
+        for _ in 0..600 {
+            runtime.update(|s, tx| {
+                images::poll(s, 0.0, tx);
+            });
+            runtime.frame(1.0 / 60.0);
+            if !images::busy(&runtime.state) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let text = runtime.state.notes[0].body.text.clone();
+        assert!(text.starts_with("start\n\n![Image](.assets/"), "{text:?}");
+        assert!(text.ends_with(".png)\n\n"), "{text:?}");
+        runtime.update(|s, _tx| s.notes[0].body.undo());
+        assert_eq!(runtime.state.notes[0].body.text, "start");
+
+        // A clipboard image over 40 megapixels is refused with the Mac app's hint.
+        let mut header = b"\x89PNG\r\n\x1a\n".to_vec();
+        header.extend_from_slice(&13u32.to_be_bytes());
+        header.extend_from_slice(b"IHDR");
+        header.extend_from_slice(&8000u32.to_be_bytes());
+        header.extend_from_slice(&6000u32.to_be_bytes());
+        let huge = rune::ClipboardImage::from_png(header).expect("64 MP clipboard images exist");
+        let content = rune::ClipboardContent::new("").with_image(huge);
+        runtime.update(|s, tx| {
+            let id = s.notes[0].id;
+            s.notes[0].body.focused = true;
+            tx.focus(format!("body-{id}"), false);
+        });
+        settle(&mut runtime);
+        runtime.update(|_s, tx| tx.request_paste());
+        let requests = runtime.take_paste_requests();
+        assert_eq!(requests.len(), 1);
+        runtime.complete_paste(requests[0].id, Some(content));
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(
+            runtime.state.notice.as_ref().map(|n| n.message.as_str()),
+            Some(images::IMAGE_ERROR)
+        );
+        assert!(!images::busy(&runtime.state));
+        assert_eq!(runtime.state.notes[0].body.text, "start", "the oversize image changes nothing");
+    }
+
+    #[test]
+    fn find_works_in_the_comparison_pane_when_it_is_focused() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            for (index, note) in s.notes.iter_mut().enumerate() {
+                note.draft_id = format!("draft-{index}");
+            }
+            assert!(s.open_comparison_for(1));
+        });
+        settle(&mut runtime);
+        let draft = runtime.state.comparison.as_ref().unwrap().draft_id.clone();
+        let cmp_key = format!("comparison-body-{draft}");
+        runtime.update(|_s, tx| {
+            tx.focus(cmp_key.clone(), false);
+        });
+        settle(&mut runtime);
+        assert!(runtime.state.comparison.as_ref().unwrap().body.focused, "comparison body focused");
+        runtime.update(|s, _tx| {
+            let body = &mut s.comparison.as_mut().unwrap().body;
+            let at = body.text.find("smooth").unwrap();
+            body.set_selection(at, at + 6);
+        });
+        cmd_key(&mut runtime, Key::Command('f'), rune::Mods::CMD);
+        assert_eq!(runtime.state.find.pane, Pane::Comparison);
+        assert_eq!(runtime.state.find.query.text, "smooth");
+        assert!(runtime.state.find.matches.len() >= 1, "matches: {:?}", runtime.state.find.matches);
+        let bar = runtime.presented("find-bar").expect("bar over the comparison");
+        let pane = runtime.presented("comparison-pane").unwrap().0;
+        assert!(
+            bar.0[0] >= pane[0] - 0.5 && bar.0[0] + bar.0[2] <= pane[0] + pane[2] + 0.5,
+            "bar {:?} in pane {:?}",
+            bar.0,
+            pane
+        );
+        let match_range = runtime.state.find.matches[0].clone();
+        let rect = runtime.text_range_rects(&cmp_key, match_range.clone());
+        assert!(!rect.is_empty(), "the comparison match is laid out");
+        cmd_key(&mut runtime, Key::Escape, rune::Mods::NONE);
+        let range = runtime.state.find.matches[runtime.state.find.current].clone();
+        assert_eq!(runtime.state.comparison.as_ref().unwrap().body.range(), (range.start, range.end));
+        assert!(runtime.state.comparison.as_ref().unwrap().body.focused);
     }
 }

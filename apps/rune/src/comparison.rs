@@ -15,6 +15,8 @@ pub struct Comparison {
     pub draft_id: String,
     pub title: String,
     pub goal: String,
+    /// Workspace-relative folder of the draft, for resolving its local images.
+    pub folder: String,
     pub body: TextEdit,
     saved_body: String,
     observed_body: String,
@@ -25,12 +27,17 @@ pub struct Comparison {
 }
 
 impl Comparison {
+    pub fn has_unsaved_text(&self) -> bool {
+        self.body.text != self.saved_body
+    }
+
     pub fn open(workspace: &Workspace, draft: &Draft) -> Result<Self> {
         let body = workspace.read(draft)?;
         let mut comparison = Self {
             draft_id: draft.id.clone(),
             title: draft.title(),
             goal: draft.goal.clone(),
+            folder: draft.folder(),
             body: body_edit(&body),
             saved_body: body.clone(),
             observed_body: body,
@@ -50,6 +57,7 @@ impl Comparison {
             draft_id: note.draft_id.clone(),
             title: note.title.text.clone(),
             goal: note.goal.text.clone(),
+            folder: note.folder.clone(),
             body: body_edit(&body),
             saved_body: body.clone(),
             observed_body: body,
@@ -110,6 +118,7 @@ impl Comparison {
         };
         self.title = current.title();
         self.goal = current.goal.clone();
+        self.folder = current.folder();
         let disk = workspace.read(&current)?;
         let mut changed = false;
         if disk != self.saved_body {
@@ -287,6 +296,10 @@ impl State {
     pub fn close_comparison(&mut self) -> bool {
         let changed = self.flush_comparison();
         self.comparison = None;
+        if self.find.pane == crate::pane::Pane::Comparison {
+            self.find.open = false;
+            self.find.pane = crate::pane::Pane::Main;
+        }
         changed
     }
 

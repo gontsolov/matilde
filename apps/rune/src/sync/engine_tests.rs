@@ -265,6 +265,50 @@ fn two_workspaces_sync_a_new_note_end_to_end() {
     assert_eq!(quiet_b.applied, 0);
 }
 
+/// Comments keep their exact words on the other device, are stored the way the Mac app stores
+/// them (UTF-16 positions, uppercase ids), and tracking alone never marks one as deleted.
+#[test]
+fn comments_travel_with_mac_compatible_positions_and_ids() {
+    use crate::comments::{CommentAnchor, UserComment, context_of};
+    let server = FakeSyncServer::new();
+    let ring = ring(USER, DEVICE_A);
+    let (root_a, base_a, trash_a) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let (root_b, base_b, trash_b) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let mut store_a = store_at(root_a.path(), base_a.path(), DEVICE_A, trash_a.path());
+    let mut store_b = store_at(root_b.path(), base_b.path(), DEVICE_B, trash_b.path());
+
+    let body = "Größe — an early 🎉 morning.";
+    let note = store_a.workspace.create("Letter", "", "", body).unwrap();
+    let start = body.find("morning").unwrap();
+    let (quote, prefix, suffix) = context_of(start..start + 7, body);
+    let anchor = CommentAnchor { location: start, length: 7, quote, prefix, suffix };
+    let mut comment = UserComment::new(&note.id, anchor);
+    comment.text = "Which one?".into();
+    store_a.workspace.save_user_comments(&[comment], body).unwrap();
+
+    sync(&server, &mut store_a, &ring);
+    sync(&server, &mut store_b, &ring);
+
+    for store in [&store_a, &store_b] {
+        let raw: (String, i64) = store
+            .workspace
+            .db
+            .query_row("SELECT id, location FROM user_comments", [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        assert_eq!(raw.0, raw.0.to_uppercase());
+        assert_eq!(raw.1 as usize, body[..start].encode_utf16().count());
+        let (comments, _, _) = crate::comments::load_note_comments(&store.workspace, &note.id, body);
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].anchor.location, start);
+        assert_eq!(comments[0].text, "Which one?");
+    }
+
+    // Nothing changed, so nothing is sent back or deleted.
+    assert_eq!(sync(&server, &mut store_b, &ring).pushed, 0);
+    let quiet = sync(&server, &mut store_a, &ring);
+    assert_eq!((quiet.pushed, quiet.applied), (0, 0));
+}
+
 #[test]
 fn body_conflict_becomes_a_conflict_branch() {
     let server = FakeSyncServer::new();
