@@ -1010,9 +1010,8 @@ final class WritingTextView: NSTextView {
         let source = string as NSString
         let lineRange = source.lineRange(for: NSRange(location: min(selectedRange().location, source.length), length: 0))
         let line = source.substring(with: lineRange)
-        // The editor's text is always styled, so its own attributes say whether this is code.
-        if let storage = textStorage, lineRange.location < storage.length,
-           storage.attribute(.codeBlock, at: lineRange.location, effectiveRange: nil) != nil { return }
+        // Read from the text, not its styling, which may not have caught up yet.
+        if MarkdownFenceIndex(source).isCode(lineStart: lineRange.location) { return }
         if let task = MarkdownStyler.first("^(\\s*)[-*+] \\[([ xX])\\] ", in: line) {
             let range = NSRange(location: lineRange.location + task.range(at: 2).location, length: 1)
             let selection = selectedRange()
