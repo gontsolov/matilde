@@ -282,6 +282,7 @@ pub struct State {
     pub title_scrolled: bool,
     /// How far the top bar's title has come in, 0 to 1; follows the scroll exactly.
     pub title_progress: rune::Live<f32>,
+    pub outline: crate::outline::OutlineState,
     pub comparison: Option<Comparison>,
     pub sidebar_open: bool,
     #[allow(dead_code)]
@@ -495,6 +496,7 @@ impl State {
             toolbar_dimmed: false,
             title_scrolled: false,
             title_progress: rune::Live::new(0.0),
+            outline: Default::default(),
             comparison: None,
             sidebar_open: true,
             margin_open: true,
@@ -548,6 +550,7 @@ impl State {
             toolbar_dimmed: false,
             title_scrolled: false,
             title_progress: rune::Live::new(0.0),
+            outline: Default::default(),
             comparison: None,
             sidebar_open: true,
             margin_open: true,

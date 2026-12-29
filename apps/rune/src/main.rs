@@ -28,6 +28,7 @@ mod pane;
 mod sessions;
 mod keychain;
 mod model;
+mod outline;
 mod prefs;
 mod settings;
 mod shaders;
@@ -1443,6 +1444,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             comments::passage_highlights(s, active_idx, keep.as_ref(), p)
                 .into_iter()
                 .chain(checklist::marker_highlights(&body_key, &styled.checkboxes))
+                .chain(outline::marker_highlights(&body_key, &styled.headings))
                 .chain(images::selection_markers(s, Pane::Main))
                 .chain(find::highlights(s, Pane::Main, p)),
         )
@@ -1554,8 +1556,12 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .map_or(s.prefs.title_leading(), |rect| rect[3]);
     let has_drafts = s.family_indices(&active_note.family_key()).len() > 1;
     let title_end = 54.0 + if has_drafts { 42.0 } else { 0.0 } + title_height;
+    let canvas_key = format!("canvas-scroll-{}", active_note.id);
+    let heading_tops = outline::tops(&body_key, &styled.headings, "page-group", cx);
+    let scroll_tops = heading_tops.clone();
+    let scroll_note = active_note.id.to_string();
     let scroll_canvas = col()
-        .key(format!("canvas-scroll-{}", active_note.id))
+        .key(canvas_key.clone())
         .w_full()
         .h_full()
         .scroll(ScrollSpec::default())
@@ -1563,10 +1569,12 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .on_scroll_offset_state(move |s: &mut State, at, tx: &mut Tx| {
             let progress = ((at.offset[1] - title_end + 28.0) / 28.0).clamp(0.0, 1.0);
             s.title_progress.set(progress);
-            if s.title_scrolled == (progress > 0.0) {
+            let section_changed = outline::scrolled(s, &scroll_note, &scroll_tops, &at);
+            if s.title_scrolled == (progress > 0.0) && !section_changed {
                 tx.live_only();
             } else {
                 s.title_scrolled = progress > 0.0;
+                tx.animated();
             }
         })
         .child(page_group);
@@ -1715,7 +1723,23 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         top_bar = top_bar.child(scrolled_title(s, active_note, p));
     }
 
-    let mut stage = el().key(format!("paper-stage-{}", active_note.id))
+    let stage_key = format!("paper-stage-{}", active_note.id);
+    // The comparison needs the margin for its second page.
+    let headings = (!split)
+        .then(|| {
+            outline::rail(
+                s,
+                cx,
+                &active_note.id.to_string(),
+                &stage_key,
+                &canvas_key,
+                &styled.headings,
+                &heading_tops,
+                p,
+            )
+        })
+        .flatten();
+    let mut stage = el().key(stage_key)
         .matched(format!("note-surface-{}", active_note.id))
         .grow(1.0)
         .min_w(0.0)
@@ -1731,6 +1755,9 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .child(scroll_canvas);
     if s.title_scrolled {
         stage = stage.child(title_veil(s, p));
+    }
+    if let Some(headings) = headings {
+        stage = stage.child(headings);
     }
     stage = stage.child(top_bar);
     if s.assist_menu_open {
@@ -3281,6 +3308,28 @@ fn paragraphs_scene(dark: bool) -> State {
     state
 }
 
+/// A longer note in parts, for the outline at the left of the page.
+fn outline_scene(dark: bool) -> State {
+    let mut state = paragraphs_scene(dark);
+    let words = "The light goes at four, the trams glow, and nobody is performing summer for you. You start to notice small things: the baker who props the door open, the last yellow leaves on the bridge.\n";
+    let parts = [
+        "## The first cold morning",
+        "### A coat that earns its keep",
+        "### Soup, twice a *week*",
+        "## Walking home the long way",
+        "### Along the canal",
+        "#### The bridge at night",
+        "## What stays open",
+        "## Why I stayed another year, and then another one after that",
+        "### A short list of reasons",
+        "## Until June",
+    ];
+    let body = parts.iter().map(|part| format!("{part}\n{}", words.repeat(3))).collect::<String>();
+    state.notes[0].body =
+        TextEdit::new(format!("{words}{body}")).with_return_inserts_newline(true);
+    state
+}
+
 fn palette_search_scene(query: &str, dark: bool) -> State {
     let mut state = State::default();
     state.screen = Screen::Editor;
@@ -3324,6 +3373,8 @@ fn main() {
                 s.screen = Screen::Home;
                 s.theme_override = Some(false);
             }),
+            ("outline", |s| *s = outline_scene(false)),
+            ("outline-dark", |s| *s = outline_scene(true)),
             ("editor", |s| {
                 *s = State::default();
                 s.screen = Screen::Editor;
@@ -3792,6 +3843,114 @@ mod surface_tests {
         let task = top(&runtime, "Task");
         let (tick, _) = runtime.presented(&format!("task-{body}-4")).unwrap();
         assert!((tick[1] + tick[3] / 2.0 - task[1] - task[3] / 2.0).abs() < 5.0);
+    }
+
+    fn outlined() -> Runtime<State> {
+        let mut runtime = Runtime::new(outline_scene(false), view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        settle(&mut runtime);
+        runtime
+    }
+
+    fn line_width(runtime: &Runtime<State>, index: usize) -> f32 {
+        runtime.presented(&format!("outline-line-{index}")).unwrap().0[2]
+    }
+
+    #[test]
+    fn the_outline_sits_in_the_margin_halfway_down_the_page() {
+        let runtime = outlined();
+        let (stage, _) =
+            runtime.presented(&format!("paper-stage-{}", runtime.state.notes[0].id)).unwrap();
+        let (rail, _) = runtime.presented("outline-rail").unwrap();
+        let (body, _) = runtime.presented(&format!("body-{}", runtime.state.notes[0].id)).unwrap();
+        assert!((rail[1] + rail[3] / 2.0 - stage[1] - stage[3] / 2.0).abs() < 1.0);
+        assert!(rail[0] >= stage[0] && rail[0] + rail[2] <= body[0], "{rail:?} {body:?}");
+        assert!(line_width(&runtime, 0) > line_width(&runtime, 1));
+        assert!(line_width(&runtime, 4) > line_width(&runtime, 5));
+        assert_eq!(runtime.presented("outline-card").unwrap().1, 0.0);
+        // Nothing to find your way in: a note without headings has no lines.
+        assert!(editor().presented("outline-rail").is_none());
+    }
+
+    #[test]
+    fn the_outline_follows_the_scroll() {
+        let mut runtime = outlined();
+        let before = line_width(&runtime, 9);
+        for _ in 0..12 {
+            runtime.wheel(800.0, 500.0, -900.0);
+            settle(&mut runtime);
+        }
+        if line_width(&runtime, 9) == before {
+            for _ in 0..12 {
+                runtime.wheel(800.0, 500.0, 900.0);
+                settle(&mut runtime);
+            }
+        }
+        assert!(line_width(&runtime, 9) > before + 4.0);
+        assert!(line_width(&runtime, 0) < 19.0);
+    }
+
+    #[test]
+    fn the_outline_opens_under_the_pointer_and_goes_where_you_press() {
+        let mut runtime = outlined();
+        let caret = runtime.state.notes[0].body.range();
+        let (line, _) = runtime.presented("outline-row-6").unwrap();
+        runtime.pointer_move(line[0] + 14.0, line[1] + line[3] / 2.0);
+        settle(&mut runtime);
+        let (card, opacity) = runtime.presented("outline-card").unwrap();
+        assert_eq!(opacity, 1.0);
+        assert!(card[2] > 200.0 && card[3] > 250.0, "{card:?}");
+        let (stage, _) =
+            runtime.presented(&format!("paper-stage-{}", runtime.state.notes[0].id)).unwrap();
+        assert!((card[1] + card[3] / 2.0 - stage[1] - stage[3] / 2.0).abs() < 1.0);
+
+        for index in [6usize, 1, 9] {
+            let (row, _) = runtime.presented(&format!("outline-row-{index}")).unwrap();
+            click_at(&mut runtime, row[0] + 90.0, row[1] + row[3] / 2.0);
+            settle(&mut runtime);
+            settle(&mut runtime);
+            let body = format!("body-{}", runtime.state.notes[0].id);
+            let text = runtime.state.notes[0].body.text.clone();
+            let styled = markdown::style_markdown(&text, None, Paper::of(false));
+            let at = runtime.text_range_rects(&body, styled.headings[index].range.clone())[0];
+            assert!(at[1] - stage[1] > 72.0 && at[1] - stage[1] < 700.0, "{index}: {at:?}");
+            if index != 9 {
+                assert!(at[1] - stage[1] < 100.0, "{index}: {at:?}");
+            }
+            assert!(line_width(&runtime, index) > 13.0);
+        }
+        assert_eq!(runtime.state.notes[0].body.range(), caret);
+
+        runtime.pointer_move(1000.0, 500.0);
+        settle(&mut runtime);
+        assert_eq!(runtime.presented("outline-card").unwrap().1, 0.0);
+        assert!(runtime.presented("outline-rail").unwrap().0[2] < 50.0);
+    }
+
+    #[test]
+    fn a_long_outline_stays_inside_the_window() {
+        let mut state = outline_scene(false);
+        let body = (0..90).map(|n| format!("## Part {n}\nWords.\n")).collect::<String>();
+        state.notes[0].body = TextEdit::new(body).with_return_inserts_newline(true);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        settle(&mut runtime);
+        let (rail, _) = runtime.presented("outline-rail").unwrap();
+        assert!(rail[3] < 520.0, "{rail:?}");
+        runtime.pointer_move(rail[0] + 14.0, rail[1] + rail[3] / 2.0);
+        settle(&mut runtime);
+        let (card, _) = runtime.presented("outline-card").unwrap();
+        assert!(card[1] > 48.0 && card[1] + card[3] < 772.0, "{card:?}");
+        let before = runtime.presented("outline-row-50").unwrap().0[1];
+        runtime.wheel(card[0] + 80.0, card[1] + 200.0, -200.0);
+        settle(&mut runtime);
+        let mut after = runtime.presented("outline-row-50").unwrap().0[1];
+        if after == before {
+            runtime.wheel(card[0] + 80.0, card[1] + 200.0, 200.0);
+            settle(&mut runtime);
+            after = runtime.presented("outline-row-50").unwrap().0[1];
+        }
+        assert_ne!(before, after);
     }
 
     #[test]
