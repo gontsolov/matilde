@@ -35,7 +35,7 @@ const LABEL_WAKE: WakeKey = WakeKey::new(3);
 const COMPARISON_WAKE: WakeKey = WakeKey::new(4);
 const ASSIST_WAKE: WakeKey = WakeKey::new(5);
 const STASH_WAKE: WakeKey = WakeKey::new(6);
-const SLIPS_WAKE: WakeKey = WakeKey::new(11);
+const SLIPS_WAKE: WakeKey = WakeKey::new(14);
 const SYNC_WAKE: WakeKey = WakeKey::new(7);
 const SESSION_WAKE: WakeKey = WakeKey::new(8);
 const FEEDBACK_WAKE: WakeKey = WakeKey::new(9);
@@ -286,6 +286,7 @@ pub struct State {
     pub outline: crate::outline::OutlineState,
     pub gaps: crate::gaps::GapState,
     pub place: crate::place::Place,
+    pub paper_motion: crate::paper_motion::PaperMotion,
     pub ribbons: crate::ribbon::Ribbons,
     pub proof: crate::proof::ProofState,
     pub comparison: Option<Comparison>,
@@ -510,6 +511,7 @@ impl State {
             outline: Default::default(),
             gaps: Default::default(),
             place: Default::default(),
+            paper_motion: Default::default(),
             ribbons: Default::default(),
             proof: crate::proof::ProofState::default(),
             comparison: None,
@@ -571,6 +573,7 @@ impl State {
             outline: Default::default(),
             gaps: Default::default(),
             place: Default::default(),
+            paper_motion: Default::default(),
             ribbons: Default::default(),
             proof: crate::proof::ProofState::default(),
             comparison: None,
@@ -786,7 +789,9 @@ impl State {
     }
 
     pub fn create_note(&mut self, tx: &mut Tx) {
+        let under = self.paper_under();
         if let Some(id) = self.create_note_now() {
+            self.play_new_sheet(id, under);
             tx.focus(format!("title-{id}"), false);
             tx.scroll_to_y("sidebar-list", 0.0);
         }
@@ -794,7 +799,9 @@ impl State {
 
     /// Create a new note inside a folder from the sidebar hover control.
     pub fn create_note_in_folder(&mut self, folder: &str, tx: &mut Tx) {
+        let under = self.paper_under();
         if let Some(id) = self.create_note_in(folder) {
+            self.play_new_sheet(id, under);
             tx.focus(format!("title-{id}"), false);
         }
     }
@@ -1047,7 +1054,9 @@ impl State {
             eprintln!("Matilde: could not move note to Trash: {error}");
             return false;
         }
-        self.notes.remove(index);
+        let shown = removing_active && self.screen == Screen::Editor;
+        let offset = self.place.offset_of(self.notes[index].id);
+        let removed = self.notes.remove(index);
         for note in &mut self.notes {
             if note.parent.as_deref() == Some(draft_id.as_str()) {
                 note.parent = draft.parent.clone();
@@ -1075,6 +1084,9 @@ impl State {
             self.versions_bind_active();
         } else if index < self.active {
             self.active -= 1;
+        }
+        if shown {
+            self.play_discard(removed, offset);
         }
         self.post_change(Change::Note(draft_id));
         self.publish_window();
@@ -1804,6 +1816,9 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.sync_slash();
     crate::place::arrive(state, tx);
     crate::ribbon::arrive(state, tx);
+    if crate::paper_motion::tick(state, now, tx) {
+        redraw = true;
+    }
     state.versions_bind_active();
     if let Some(result) = state.feedback.poll() {
         redraw = true;

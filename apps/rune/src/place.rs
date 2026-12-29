@@ -25,6 +25,11 @@ pub fn page_key(note: usize) -> String {
 }
 
 impl Place {
+    /// How far down a note was scrolled, if it is the one on the page.
+    pub fn offset_of(&self, note: usize) -> f32 {
+        if self.note == Some(note) { self.offset } else { 0.0 }
+    }
+
     /// Follow the page's scroll.
     pub fn scrolled(&mut self, note: usize, at: &ScrollPos) {
         if self.note != Some(note) {

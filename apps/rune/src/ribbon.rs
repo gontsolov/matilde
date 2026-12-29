@@ -50,7 +50,7 @@ fn color(dark: bool) -> Color {
     if dark { Color::srgb_u8(172, 96, 80) } else { Color::srgb_u8(168, 76, 60) }
 }
 
-fn is_dark(p: Paper) -> bool {
+pub fn is_dark(p: Paper) -> bool {
     p.ink.r > p.bg.r
 }
 

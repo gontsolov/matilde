@@ -33,6 +33,7 @@ mod sessions;
 mod keychain;
 mod model;
 mod outline;
+mod paper_motion;
 mod proof;
 mod prefs;
 mod ribbon;
@@ -307,11 +308,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.slip_scene.is_some() {
         return crate::slip::scene_view(s, cx);
     }
+    s.paper_motion.look(cx.window_size().1, cx.is_reduced_motion());
     let content = match s.screen {
         Screen::Welcome => welcome::welcome_view(s, p),
-        Screen::Home => home_view(s, p),
+        Screen::Home => home_view(s, cx, p),
         Screen::Editor if !s.notes.is_empty() => editor_view(s, cx, p),
-        Screen::Editor => home_view(s, p),
+        Screen::Editor => home_view(s, cx, p),
     };
 
     let mut root = el()
@@ -330,6 +332,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.save_prefs();
             s.post_change(windows::Change::Preferences(s.prefs.clone()));
         })
+        .child(paper_motion::ready())
         .child(content);
 
     // Floating editor chrome: the selection pill and slash menu are overlay layers anchored to
@@ -446,7 +449,19 @@ fn notice_toast(notice: &Notice, sidebar_open: bool, p: Paper) -> El {
         )
 }
 
-fn home_view(s: &State, p: Paper) -> El {
+fn home_view(s: &State, cx: &Cx<State>, p: Paper) -> El {
+    // The same outer shell and sidebar key as the editor so switching between Home and a note
+    // leaves the sidebar steady in place.
+    row()
+        .key("workspace-shell")
+        .w_full()
+        .h_full()
+        .child(sidebar_view(s, p))
+        .child(home_stage(s, None, paper_motion::over(s, cx, p, ribbon::is_dark(p)), p))
+}
+
+/// Home beside the sidebar. A note that is only just being made has no card yet.
+fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> El {
     let drag_bar = el().key("home-drag").w_full().h(42.0).window_drag();
     let collapsed_controls = if s.sidebar_open {
         row()
@@ -528,8 +543,8 @@ fn home_view(s: &State, p: Paper) -> El {
         .justify_center()
         .items_end()
         .gap(-18.0);
-    for (slot, note) in s.notes.iter().take(3).enumerate() {
-        let idx = slot;
+    let notes = s.notes.iter().enumerate().filter(|(_, note)| Some(note.id) != unborn);
+    for (slot, (idx, note)) in notes.take(3).enumerate() {
         let title_str = note.title.text.to_string();
         let preview = plain_preview(&note.body.text, 150);
 
@@ -613,19 +628,12 @@ fn home_view(s: &State, p: Paper) -> El {
         .child(drag_bar)
         .child(hero)
         .child(fan_wrap)
+        .children(over)
         .child(top_controls);
     if let Some(slips) = crate::slip::home_slips(s, p) {
         stage = stage.child(slips);
     }
-
-    // The same outer shell and sidebar key as the editor so switching between Home and a note
-    // leaves the sidebar steady in place.
-    row()
-        .key("workspace-shell")
-        .w_full()
-        .h_full()
-        .child(sidebar_view(s, p))
-        .child(stage)
+    stage
 }
 
 /// Leave images out and keep only the words of links: `[words](address)` becomes `words`.
@@ -1857,6 +1865,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             )
         })
         .flatten();
+    s.paper_motion.look_at(cx, active_note.id);
     let mut stage = el().key(stage_key)
         .matched(format!("note-surface-{}", active_note.id))
         .grow(1.0)
@@ -1864,13 +1873,24 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .h_full()
         .fill(p.bg)
         .motion(CARD_MOTION)
-        .child(shaders::paper_surface(
-            format!("editor-paper-{}", active_note.id),
-            p.bg,
-            p.preset,
-            false,
+        .clip_x()
+        .children(paper_motion::under(s, cx, |unborn| home_stage(s, Some(unborn), None, p), p))
+        .child(paper_motion::sheet(
+            s,
+            active_note.id,
+            el()
+                .w_full()
+                .h_full()
+                .child(shaders::paper_surface(
+                    format!("editor-paper-{}", active_note.id),
+                    p.bg,
+                    p.preset,
+                    false,
+                ))
+                .child(scroll_canvas),
+            p,
         ))
-        .child(scroll_canvas);
+        .children(paper_motion::over(s, cx, p, ribbon::is_dark(p)));
     if s.title_scrolled {
         stage = stage.child(title_veil(s, p));
     }
@@ -3680,6 +3700,12 @@ fn main() {
                 s.screen = Screen::Home;
                 s.theme_override = Some(false);
             }),
+            ("new-sheet", |s| *s = paper_motion::new_scene(false, false)),
+            ("new-sheet-dark", |s| *s = paper_motion::new_scene(true, false)),
+            ("new-sheet-home", |s| *s = paper_motion::new_scene(false, true)),
+            ("crumple", |s| *s = paper_motion::crumple_scene(false, false)),
+            ("crumple-dark", |s| *s = paper_motion::crumple_scene(true, false)),
+            ("sheet-back", |s| *s = paper_motion::crumple_scene(false, true)),
             ("placeholders", |s| *s = placeholders_scene(false)),
             ("placeholders-dark", |s| *s = placeholders_scene(true)),
             ("divider", |s| *s = divider_scene(false)),
