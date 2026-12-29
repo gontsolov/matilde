@@ -3131,7 +3131,8 @@ pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
     let bounds = cx.field_selection_bounds(&body_key)?;
     let range = anchor.min(focus)..anchor.max(focus);
     let ask_range = range.clone();
-    let comment_range = range;
+    let comment_range = range.clone();
+    let version_range = range;
 
     fn action(
         label: &str,
@@ -3170,6 +3171,21 @@ pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
             s.focus_comment_entry(tx, id);
         }
     });
+    let another = el()
+        .size(28.0, 28.0)
+        .center()
+        .radius(ui::RADIUS_PILL)
+        .hover(p.ink.alpha(0.06))
+        .press_scale(0.97)
+        .motion(crate::theme::BUTTON_MOTION)
+        .cursor(rune::Cursor::Pointer)
+        .role("button")
+        .label("Try another version")
+        .help("Try another version · ⌥⌘V")
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            crate::versions::try_another_version(s, tx, Some(version_range.clone()));
+        })
+        .child(icon(&icons::COPY, 15.0).color(p.muted.alpha(0.85)));
 
     Some(
         ui::floating(row())
@@ -3186,6 +3202,8 @@ pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
             .child(ask)
             .child(el().w(1.0).h(16.0).fill(p.hairline))
             .child(comment)
+            .child(el().w(1.0).h(16.0).fill(p.hairline))
+            .child(another)
             .anchored_rect(bounds, Side::Top, Align::Center, 6.0)
             .anchored_in(format!("paper-stage-{}", note.id))
             .anchored_margin(8.0),
