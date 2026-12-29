@@ -18,6 +18,7 @@ mod markdown;
 mod sessions;
 mod model;
 mod prefs;
+mod settings;
 mod shaders;
 mod slash;
 mod stash;
@@ -212,7 +213,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(palette_overlay(s, p, dark));
     }
     if s.assist.settings.open {
-        root = root.child(assist::settings_modal(s, p, dark));
+        root = root.child(settings::settings_modal(s, p, dark));
     }
     if s.assist.history_open {
         root = root.child(assist::history_modal(s, p, dark));
@@ -3232,6 +3233,32 @@ mod surface_tests {
             poll_state(s, 13.6, tx);
             assert!(s.notice.is_none());
         });
+    }
+
+    #[test]
+    fn the_settings_dialog_fits_and_edits_the_draft_only() {
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.theme_override = Some(false);
+        state.open_settings();
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        let (rect, opacity) = runtime.presented("settings-panel").unwrap();
+        assert_eq!(opacity, 1.0);
+        assert!(rect[3] < 760.0, "settings is {} points tall", rect[3]);
+        click_button(&mut runtime, "settings-panel", "Increase text size");
+        assert_eq!(runtime.state.settings.text_size, 20.0);
+        assert_eq!(runtime.state.prefs.text_size, 19.0, "the draft waits for Save");
+        let switch = runtime
+            .find_by_role_in("settings-panel", "switch", "Check spelling while typing")
+            .expect("spelling switch")
+            .rect;
+        click_at(&mut runtime, switch[0] + switch[2] / 2.0, switch[1] + switch[3] / 2.0);
+        assert!(!runtime.state.settings.spellcheck);
+        click_button(&mut runtime, "settings-panel", "Dark");
+        assert_eq!(runtime.state.settings.appearance, crate::prefs::Appearance::Dark);
+        click_button(&mut runtime, "settings-panel", "Cancel");
+        assert!(!runtime.state.assist.settings.open);
     }
 
     #[test]

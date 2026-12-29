@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use rune::{Align, Cx, El, Icon, Side, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{Align, Cx, El, Icon, Side, TextEdit, Tx, col, el, icon, row, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -2992,6 +2992,7 @@ impl State {
     // ---- Settings ---------------------------------------------------------
 
     pub fn open_settings(&mut self) {
+        self.settings = crate::settings::SettingsDraft::from_prefs(&self.prefs);
         self.assist.settings.api_key = TextEdit::new("");
         self.assist.settings.model = TextEdit::new(self.assist.config.model.clone());
         self.assist.settings.guidance = TextEdit::new(resolved_guidance(Some(&self.assist.config.guidance)))
@@ -3000,7 +3001,7 @@ impl State {
         self.assist.settings.open = true;
     }
 
-    pub fn save_settings(&mut self) {
+    pub fn save_settings(&mut self) -> bool {
         let model = self.assist.settings.model.text.trim().to_string();
         let guidance = resolved_guidance(Some(&self.assist.settings.guidance.text));
         let api_key = self.assist.settings.api_key.text.trim().to_string();
@@ -3015,7 +3016,7 @@ impl State {
                 }
                 Err(message) => {
                     self.assist.settings.status = Some(message);
-                    return;
+                    return false;
                 }
             }
         }
@@ -3026,6 +3027,7 @@ impl State {
         self.assist.settings.api_key = TextEdit::new("");
         self.assist.settings.status = None;
         self.assist.settings.open = false;
+        true
     }
 
     pub fn remove_api_key(&mut self) {
@@ -3043,63 +3045,6 @@ impl State {
 // ---------------------------------------------------------------------------
 // Settings, history and selection surfaces
 // ---------------------------------------------------------------------------
-
-pub fn settings_modal(s: &State, p: Paper, dark: bool) -> El {
-    let settings = &s.assist.settings;
-    let key_placeholder = if s.assist.key_present {
-        "Saved. Leave blank to keep it"
-    } else {
-        "Paste your Langdock API key"
-    };
-    let key_input = ui::style_input(text_input(&settings.api_key, ui::body_font()), p)
-        .key("settings-api-key")
-        .label("Langdock API key")
-        .placeholder(key_placeholder, p.muted.alpha(0.7))
-        .single_line()
-        .secure()
-        .on_edit(|s: &mut State| &mut s.assist.settings.api_key);
-    let model_input = ui::style_input(text_input(&settings.model, ui::body_font()), p)
-        .key("settings-model")
-        .label("Langdock model")
-        .placeholder("Model ID from Langdock", p.muted.alpha(0.7))
-        .single_line()
-        .on_edit(|s: &mut State| &mut s.assist.settings.model);
-    let guidance_input = ui::style_input(text_input(&settings.guidance, ui::body_font()), p)
-        .key("settings-guidance")
-        .label("Ask Matilde guidance")
-        .placeholder("How should Matilde read your writing?", p.muted.alpha(0.7))
-        .return_inserts_newline(true)
-        .min_h(92.0)
-        .on_edit(|s: &mut State| &mut s.assist.settings.guidance);
-    let reset = ui::link_button("Reset to default", p, |s: &mut State, _tx| {
-        s.assist.settings.guidance =
-            TextEdit::new(DEFAULT_GUIDANCE).with_return_inserts_newline(true);
-    });
-    let remove_key = s
-        .assist
-        .key_present
-        .then(|| ui::ghost_button("Remove key", p, |s: &mut State, _tx| s.remove_api_key()));
-
-    ui::Dialog::new("assist-settings", "Ask Matilde")
-        .wide()
-        .subtitle("Connect Langdock to get comments on your writing.")
-        .section(ui::field("Langdock API key", None, key_input, settings.api_key.focused, p))
-        .section(ui::field("Model", None, model_input, settings.model.focused, p))
-        .section(ui::field("Guidance", Some(reset), guidance_input, settings.guidance.focused, p))
-        .section(ui::caption(
-            "Only this draft’s title, goal, text and comments go to Langdock. Other drafts, your stash and images stay on your Mac, and your key is kept in Keychain.",
-            p,
-        ))
-        .error(settings.status.as_deref())
-        .footer(
-            remove_key,
-            vec![
-                ui::ghost_button("Cancel", p, |s: &mut State, _tx| s.assist.settings.open = false),
-                ui::primary_button("Save", true, p, |s: &mut State, _tx| s.save_settings()),
-            ],
-        )
-        .build(p, dark, |s: &mut State| s.assist.settings.open = false)
-}
 
 pub fn history_modal(s: &State, p: Paper, dark: bool) -> El {
     let mut list = col().w_full().gap(10.0);

@@ -261,6 +261,21 @@ fn clamp_step(value: f32, range: (f32, f32), default: f32) -> f32 {
     value.round().clamp(range.0, range.1)
 }
 
+/// A short, readable folder label: the home folder becomes ~, deeper folders keep their tail.
+pub fn display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        let home = PathBuf::from(home);
+        if let Ok(rest) = path.strip_prefix(&home) {
+            if rest.as_os_str().is_empty() {
+                return "~".into();
+            }
+            return format!("~/{}", rest.to_string_lossy());
+        }
+    }
+    raw.into_owned()
+}
+
 /// The device-local preferences file beside the per-workspace store folders.
 pub fn default_path() -> PathBuf {
     crate::workspace::default_store_base().join(PREFERENCES_FILE)
