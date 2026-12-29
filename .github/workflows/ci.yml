@@ -23,6 +23,7 @@ jobs:
       macos: ${{ steps.filter.outputs.macos }}
       ios: ${{ steps.filter.outputs.ios }}
       kit: ${{ steps.filter.outputs.kit }}
+      rune: ${{ steps.filter.outputs.rune }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,7 +36,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          all() { printf 'macos=true\nios=true\nkit=true\n' >> "$GITHUB_OUTPUT"; }
+          all() { printf 'macos=true\nios=true\nkit=true\nrune=true\n' >> "$GITHUB_OUTPUT"; }
           if [[ "$EVENT" == workflow_dispatch ]]; then all; exit 0; fi
           if [[ "$EVENT" == pull_request ]]; then
             range="$(git merge-base "$BASE_SHA" "$HEAD_SHA")...$HEAD_SHA"
@@ -64,6 +65,13 @@ jobs:
             echo kit=true >> "$GITHUB_OUTPUT"
           else
             echo kit=false >> "$GITHUB_OUTPUT"
+          fi
+          # The Rune app (Matilde Beta): its sources, the changelog it embeds at build time, and
+          # the workflows that test and package it.
+          if grep -qE '^(apps/rune/|changelog/|\.github/workflows/(ci|rune-beta)\.yml$)' "$RUNNER_TEMP/changed.txt"; then
+            echo rune=true >> "$GITHUB_OUTPUT"
+          else
+            echo rune=false >> "$GITHUB_OUTPUT"
           fi
 
   macos:
@@ -163,10 +171,38 @@ jobs:
       - name: Test
         run: swift test
 
-  # The single check to require on main: always reports, passes when the macOS job passed or was skipped.
+  # The Rune app (Matilde Beta): Rust tests and a debug build on macOS. The toolchain is pinned;
+  # Rune comes from its public git dependency, so no extra authentication is needed.
+  rune:
+    needs: changes
+    if: needs.changes.outputs.rune == 'true'
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: apps/rune
+    env:
+      RUST_TOOLCHAIN: 1.99.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --locked
+
+  # The single check to require on main: always reports, passes when the jobs it needs passed or were skipped.
   required:
     if: always()
-    needs: [changes, macos, ios, kit]
+    needs: [changes, macos, ios, kit, rune]
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -174,9 +210,10 @@ jobs:
           MACOS: ${{ needs.macos.result }}
           IOS: ${{ needs.ios.result }}
           KIT: ${{ needs.kit.result }}
+          RUNE: ${{ needs.rune.result }}
         run: |
-          echo "changes=$CHANGES macos=$MACOS ios=$IOS kit=$KIT"
+          echo "changes=$CHANGES macos=$MACOS ios=$IOS kit=$KIT rune=$RUNE"
           [[ "$CHANGES" == success ]] || exit 1
-          for result in "$MACOS" "$IOS" "$KIT"; do
+          for result in "$MACOS" "$IOS" "$KIT" "$RUNE"; do
             [[ "$result" == success || "$result" == skipped ]] || exit 1
           done

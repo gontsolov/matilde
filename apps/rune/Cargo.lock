@@ -578,6 +578,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "rune",
+ "rune-objc",
  "rusqlite",
  "serde",
  "serde_json",

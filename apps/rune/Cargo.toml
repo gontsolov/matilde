@@ -10,6 +10,7 @@ tooling = ["rune/tooling"]
 [dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "2a7187b77569ae403e7d8da5bc0d74532243d10c", features = ["native-file-dialog"] }
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "2a7187b77569ae403e7d8da5bc0d74532243d10c", features = ["foundation"] }
 aes-gcm = "0.10"
 base64 = "0.22"
 flate2 = "1"

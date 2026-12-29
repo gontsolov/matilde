@@ -313,6 +313,7 @@ pub struct State {
     pub session: SessionController,
     pub slash: SlashState,
     pub feedback: FeedbackState,
+    pub whats_new: crate::whats_new::WhatsNewState,
     pub notice: Option<Notice>,
     /// This window's key among the open windows (empty in headless runs).
     pub window: String,
@@ -516,6 +517,7 @@ impl State {
             session: SessionController::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
+            whats_new: crate::whats_new::WhatsNewState::default(),
             notice: None,
         }
     }
@@ -561,6 +563,7 @@ impl State {
             session: SessionController::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
+            whats_new: crate::whats_new::WhatsNewState::default(),
             notice: None,
         }
     }
@@ -583,6 +586,13 @@ impl State {
             &store_base,
         );
         let mut prefs = prefs;
+        // A chosen folder that is gone for now (an unplugged disk, a renamed folder) is never
+        // swapped for another one, and the choice is kept for when it comes back.
+        let missing = prefs
+            .workspace
+            .clone()
+            .filter(|path| env_workspace.is_none() && !std::path::Path::new(path).is_dir());
+        let root = if missing.is_some() { None } else { root };
         let mut state = match root {
             Some(root) => match crate::welcome::load_workspace(&root, &store_base) {
                 Ok(state) => {
@@ -598,7 +608,14 @@ impl State {
                     state
                 }
             },
-            None => crate::welcome::welcome_state(),
+            None => {
+                let mut state = crate::welcome::welcome_state();
+                if let Some(path) = missing {
+                    let shown = crate::prefs::display_path(std::path::Path::new(&path));
+                    state.set_error_notice(format!("Your notes folder {shown} can\u{2019}t be found."));
+                }
+                state
+            }
         };
         state.prefs_path = Some(prefs_path.clone());
         state.default_root = Some(crate::workspace::default_workspace_root());
@@ -1081,6 +1098,27 @@ impl State {
                 false
             }
         }
+    }
+
+    /// Save every note and say whether all of them are safely on disk. Used before leaving a
+    /// notes folder, where anything unsaved would be dropped with this window's state.
+    pub fn flush_everything(&mut self) -> Result<(), String> {
+        self.flush_active();
+        self.flush_comparison();
+        if let Some(comparison) = self.comparison.as_ref() {
+            if comparison.body.text != comparison.saved_body {
+                return Err("Your last changes in the compared draft could not be saved.".into());
+            }
+        }
+        self.close_comparison();
+        let Some(workspace) = self.workspace.as_ref() else { return Ok(()) };
+        for note in &mut self.notes {
+            if note.is_dirty() {
+                flush_note(workspace, note)
+                    .map_err(|error| format!("Your last changes could not be saved: {error}"))?;
+            }
+        }
+        Ok(())
     }
 
     /// Observe edits at logical time now; resets the debounce deadline when anything

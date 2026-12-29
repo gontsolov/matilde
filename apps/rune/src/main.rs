@@ -2,7 +2,7 @@
 //! Paper-first writing experience with fanned Home cards, smooth zero-bounce transitions,
 //! live concealed-syntax Markdown editing, margin comments, and ⌘K command palette.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod assist;
 mod branching;
@@ -30,7 +30,9 @@ mod sync;
 mod theme;
 mod trash;
 mod ui;
+mod updates;
 mod welcome;
+mod whats_new;
 mod windows;
 mod workspace;
 
@@ -74,6 +76,7 @@ fn modal_open(s: &State) -> bool {
         || s.assist.history_open
         || s.sync.stage != SyncStage::Closed
         || s.session.modal != SessionModal::None
+        || s.whats_new.open
 }
 
 fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -252,6 +255,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.feedback.open {
         root = root.child(feedback::feedback_modal(s, p, dark));
+    }
+    if s.whats_new.open {
+        root = root.child(whats_new::modal(s, p, dark));
     }
     if let Some(notice) = &s.notice {
         root = root.child(notice_toast(notice, s.sidebar_open, p));
@@ -1863,6 +1869,8 @@ enum PaletteTarget {
     ImportFiles,
     ImportFolder,
     Feedback,
+    CheckForUpdates,
+    WhatsNew,
 }
 
 struct PaletteItem {
@@ -2060,6 +2068,20 @@ fn palette_groups(s: &State) -> PaletteGroups {
         None,
         &icons::MESSAGE_2,
     );
+    if updates::available() {
+        push_action(
+            PaletteTarget::CheckForUpdates,
+            "Check for Updates…".to_string(),
+            None,
+            &icons::REFRESH,
+        );
+    }
+    push_action(
+        PaletteTarget::WhatsNew,
+        "What's New in Matilde".to_string(),
+        None,
+        &icons::SPARKLES,
+    );
 
     PaletteGroups { notes, actions }
 }
@@ -2183,6 +2205,14 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
         }
         PaletteTarget::Feedback => {
             s.open_feedback();
+        }
+        PaletteTarget::CheckForUpdates => {
+            s.palette_open = false;
+            updates::check_now();
+        }
+        PaletteTarget::WhatsNew => {
+            s.palette_open = false;
+            s.whats_new.open();
         }
     }
 }
@@ -2517,6 +2547,7 @@ fn init_state() -> State {
     if is_tooling_run() {
         State::default()
     } else {
+        updates::init();
         let mut state = State::launch();
         state.window = windows::MAIN.into();
         state
@@ -2670,6 +2701,7 @@ fn comparison_scene(dark: bool) -> State {
 }
 
 fn main() {
+    updates::packaging_self_test();
     rune::gpu::register_wgsl_compiler();
     let spec = AppSpec::<State> {
         init: init_state,
@@ -3441,5 +3473,68 @@ mod surface_tests {
         let before = runtime.state.notes.len();
         click_button(&mut runtime, "sidebar", "New note");
         assert_eq!(runtime.state.notes.len(), before + 1);
+    }
+
+    #[test]
+    fn the_palette_offers_whats_new_and_updates_only_in_the_app_bundle() {
+        let runtime = editor();
+        let titles: Vec<String> = palette_groups(&runtime.state)
+            .actions
+            .into_iter()
+            .map(|item| item.title)
+            .collect();
+        assert!(titles.iter().any(|title| title == "What's New in Matilde"));
+        // cargo test never runs from the app bundle, so the updater action stays hidden here.
+        assert!(!titles.iter().any(|title| title == "Check for Updates…"));
+        assert!(!updates::available());
+    }
+
+    #[test]
+    fn whats_new_dialog_lists_the_releases_and_switches_between_them() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            tx.animated();
+            s.whats_new.open();
+        });
+        settle(&mut runtime);
+        let (panel, _) = runtime.presented("whats-new-panel").expect("the dialog is open");
+        assert!(panel[2] >= 700.0, "dialog is {} points wide", panel[2]);
+
+        let entries = whats_new::bundled();
+        assert!(entries.len() > 1);
+        let label = |entry: &whats_new::Entry| {
+            format!(
+                "{}, {}, {}",
+                entry.title,
+                entry.version_title(),
+                whats_new::date_text(entry.date)
+            )
+        };
+        runtime
+            .find_by_role_in("whats-new-list", "button", &label(&entries[0]))
+            .expect("the newest release is listed");
+        let second = runtime
+            .find_by_role_in("whats-new-list", "button", &label(&entries[1]))
+            .expect("the next release is listed")
+            .rect;
+        assert_eq!(runtime.state.whats_new.selected_index(), 0);
+        assert!(
+            !runtime
+                .find_all_by_role_in("whats-new-panel", "text", &entries[1].title)
+                .is_empty(),
+            "the page shows the newest release"
+        );
+
+        // Arrow keys walk the releases, and a click picks one directly.
+        press(&mut runtime, Key::Down);
+        assert_eq!(runtime.state.whats_new.selected_index(), 1);
+        press(&mut runtime, Key::Up);
+        assert_eq!(runtime.state.whats_new.selected_index(), 0);
+        click_at(&mut runtime, second[0] + second[2] / 2.0, second[1] + second[3] / 2.0);
+        assert_eq!(runtime.state.whats_new.selected_index(), 1);
+
+        // Escape closes the dialog again.
+        press(&mut runtime, Key::Escape);
+        assert!(!runtime.state.whats_new.open);
     }
 }

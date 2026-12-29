@@ -251,3 +251,9 @@ tabler!(
     "player-stop-filled",
     r##"<path fill="currentColor" stroke="none" d="M17 4h-10a3 3 0 0 0 -3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3 -3v-10a3 3 0 0 0 -3 -3z" />"##
 );
+
+tabler!(
+    REFRESH,
+    "refresh",
+    r##"<path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" /><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" />"##
+);

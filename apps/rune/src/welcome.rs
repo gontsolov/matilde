@@ -51,8 +51,7 @@ impl State {
     /// Adopt another notes folder in this window: flush, drop the old comparison and dialogs,
     /// then load the new workspace. Preferences, window identity and appearance carry over.
     pub fn adopt_workspace_at(&mut self, root: &Path, store_base: &Path) -> Result<(), String> {
-        self.flush_active();
-        self.close_comparison();
+        self.flush_everything()?;
         self.close_margin();
         self.assist_cancel_job(true);
         self.close_library_dialog();
