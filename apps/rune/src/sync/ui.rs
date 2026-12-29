@@ -8,10 +8,11 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use rune::{Color, Curve, Cursor, Easing, El, Key, KeyEvent, TextEdit, Transition, col, el, icon, row, text, text_input};
+use rune::{Color, Cursor, El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 use crate::icons;
-use crate::shaders;
+use crate::model::State;
+use crate::ui;
 use crate::sync::crypto::{
     RecoveryKeyFormat, SyncCryptoError, SyncRecoveryKey, completions, enrollment_create,
     enrollment_recover, enrollment_ring, is_word_prefix,
@@ -21,7 +22,7 @@ use crate::sync::https::HttpSyncTransport;
 use crate::sync::settings::{default_settings_path, load_settings};
 use crate::sync::store::WorkspaceSyncStore;
 use crate::sync::wire::{SyncError, SyncServerError, SyncTransport};
-use crate::theme::{BUTTON_MOTION, Paper, serif, ui_font};
+use crate::theme::{Paper, serif, ui_font};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncStage {
@@ -599,123 +600,51 @@ fn run_sync(path: PathBuf, root: PathBuf, store_base: PathBuf) -> Result<SyncRep
 
 // MARK: - View
 
-fn backdrop_dark() -> Color {
-    Color::srgba_u8(56, 36, 18, 30)
-}
-
-/// The full-window modal overlay. Callers place it above the editor.
+/// The sync dialog. Callers place it above the editor.
 pub fn sync_overlay(s: &SyncManager, p: Paper, dark: bool) -> El {
-    let dim = if dark { Color::srgba_u8(0, 0, 0, 40) } else { backdrop_dark() };
-    let mut panel = col()
-        .key(format!("sync-panel-{:?}", s.stage))
-        .w(470.0)
-        .radius(16.0)
-        .fill(p.frost_fill)
-        .backdrop_blur(shaders::frosted_blur())
-        .border_gradient(1.0, p.frost_border_top, p.frost_border_bottom)
-        .box_shadow(shaders::inner_highlight(p.frost_highlight))
-        .box_shadow(shaders::inner_depth(p.frost_depth))
-        .shadow(1.0, 3.0, p.shadow.alpha(if dark { 0.45 } else { 0.14 }))
-        .shadow(14.0, 52.0, p.shadow.alpha(if dark { 0.50 } else { 0.22 }))
-        .clip_rounded(16.0)
-        .padding(26.0)
-        .gap(14.0)
-        .transition(Transition::scale(0.97))
-        .transition_motion(
-            Curve::tween(0.18, Easing::EASE_OUT),
-            Curve::tween(0.12, Easing::EASE_IN),
-        );
-
-    panel = panel.child(sync_header(s, p));
-    match s.stage {
-        SyncStage::Email => panel = panel.child(sync_email(s, p)),
-        SyncStage::Code => panel = panel.child(sync_code(s, p)),
-        SyncStage::KeyShow => panel = panel.child(sync_key_show(s, p)),
-        SyncStage::KeyEnter => panel = panel.child(sync_key_enter(s, p)),
-        SyncStage::Status => panel = panel.child(sync_status(s, p)),
-        SyncStage::Closed => {}
-    }
-    if let Some(error) = &s.error {
-        panel = panel.child(
-            row()
-                .key("sync-error")
-                .w_full()
-                .gap(8.0)
-                .items_start()
-                .child(icon(&icons::ALERT_CIRCLE, 16.0).color(p.accent))
-                .child(text(error.clone()).font(ui_font(12.5, 400.0)).color(p.accent).grow(1.0).wrap()),
-        );
-    }
-
-    col()
-        .key("sync-backdrop")
-        .w_full()
-        .h_full()
-        .fill(dim)
-        .items_center()
-        .pt(92.0)
-        .transition(Transition::opacity())
-        .transition_motion(
-            Curve::tween(0.16, Easing::EASE_OUT),
-            Curve::tween(0.10, Easing::EASE_IN),
-        )
-        .modal(true, |s: &mut crate::model::State| s.sync.dismiss())
-        .on_key_preview(handle_sync_key)
-        .child(panel)
-        .absolute(0.0, 0.0)
-}
-
-fn sync_header(s: &SyncManager, p: Paper) -> El {
-    let title = match s.stage {
-        SyncStage::Email => "Sync your writing",
-        SyncStage::Code => "Check your email",
-        SyncStage::KeyShow => "Your Matilde key",
-        SyncStage::KeyEnter => "Enter your Matilde key",
-        SyncStage::Status => {
-            if s.signed_in {
-                "Sync is on"
-            } else {
-                "Sync your writing"
+    let (title, subtitle) = match s.stage {
+        SyncStage::Email => ("Sync your writing", PRIVACY_COPY.to_string()),
+        SyncStage::Code if s.busy => ("Check your email", "Checking the code…".to_string()),
+        SyncStage::Code => (
+            "Check your email",
+            format!("Enter the 6-digit code sent to {}.", s.email.text.trim()),
+        ),
+        SyncStage::KeyShow => ("Your Matilde key", KEY_CAPTION.to_string()),
+        SyncStage::KeyEnter => (
+            "Enter your Matilde key",
+            match s.key_format_hint {
+                Some(RecoveryKeyFormat::Legacy) => "This account uses an older MTLD- key. Enter it, or enter your 12-word key.",
+                _ => "Enter the 12 words you saved when you turned on sync. Old MTLD- codes work too.",
             }
-        }
-        SyncStage::Closed => "Sync",
+            .to_string(),
+        ),
+        SyncStage::Status | SyncStage::Closed => ("Sync is on", PRIVACY_COPY.to_string()),
     };
-    let can_close = s.stage != SyncStage::KeyShow && !s.busy;
-    let mut header_row = row()
-        .w_full()
-        .center_y()
-        .gap(10.0)
-        .child(icon(&icons::CLOUD_LOCK, 22.0).color(p.ink.alpha(0.8)))
-        .child(text(title).font(serif(23.0, 600.0, 28.0)).color(p.ink).grow(1.0));
-    if can_close {
-        header_row = header_row.child(
-            el()
-                .key("sync-close")
-                .size(28.0, 28.0)
-                .center()
-                .radius(7.0)
-                .hover(p.ink.alpha(0.07))
-                .cursor(Cursor::Pointer)
-                .label("Close sync")
-                .on_press(|s: &mut crate::model::State, _tx: &mut rune::Tx| s.sync.dismiss())
-                .child(icon(&icons::X, 16.0).color(p.muted)),
-        );
-    }
-    header_row
+    let dialog = ui::Dialog::new("sync", title)
+        .subtitle(subtitle)
+        .closable(s.stage != SyncStage::KeyShow)
+        .error(s.error.as_deref())
+        .on_key(handle_sync_key);
+    let dialog = match s.stage {
+        SyncStage::Email => sync_email(dialog, s, p),
+        SyncStage::Code => sync_code(dialog, s, p),
+        SyncStage::KeyShow => sync_key_show(dialog, s, p),
+        SyncStage::KeyEnter => sync_key_enter(dialog, s, p),
+        SyncStage::Status => sync_status(dialog, s, p),
+        SyncStage::Closed => dialog,
+    };
+    dialog.build(p, dark, |s: &mut State| s.sync.dismiss())
 }
 
-fn sync_email(s: &SyncManager, p: Paper) -> El {
-    let input = text_input(&s.email, ui_font(15.0, 400.0))
+fn sync_email(dialog: ui::Dialog, s: &SyncManager, p: Paper) -> ui::Dialog {
+    let input = ui::style_input(text_input(&s.email, ui::body_font()), p)
         .key("sync-email")
         .label("Email address")
         .placeholder("you@example.com", p.muted.alpha(0.7))
         .single_line()
         .autofocus()
-        .w_full()
-        .color(p.ink)
-        .caret(p.accent, p.accent.alpha(0.2))
-        .on_edit(|s: &mut crate::model::State| &mut s.sync.email)
-        .on_input_key(|s: &mut crate::model::State, ev, _tx: &mut rune::Tx| {
+        .on_edit(|s: &mut State| &mut s.sync.email)
+        .on_input_key(|s: &mut State, ev, _tx: &mut Tx| {
             if ev.key == Key::Enter {
                 s.sync.submit_email();
                 return true;
@@ -723,87 +652,55 @@ fn sync_email(s: &SyncManager, p: Paper) -> El {
             false
         });
     let label = if s.busy { "Sending code…" } else { "Continue" };
-    col()
-        .key("sync-step-email")
-        .w_full()
-        .gap(14.0)
-        .transition(Transition::opacity())
-        .child(
-            text(PRIVACY_COPY)
-                .font(serif(15.0, 400.0, 22.0).italic())
-                .color(p.muted)
+    dialog
+        .section(
+            col()
+                .key("sync-step-email")
                 .w_full()
-                .wrap(),
+                .gap(ui::SPACE_SM)
+                .child(ui::field("Email", None, input, s.email.focused, p))
+                .child(ui::caption("You’ll get a 6-digit code to sign in.", p)),
         )
-        .child(
-            text("Sign in with your email. We'll send a 6-digit code.")
-                .font(ui_font(12.5, 400.0))
-                .color(p.muted)
-                .w_full()
-                .wrap(),
+        .footer(
+            None,
+            vec![
+                ui::ghost_button("Cancel", p, |s, _tx| s.sync.dismiss()),
+                ui::primary_button(label, !s.busy, p, |s, _tx| s.sync.submit_email()),
+            ],
         )
-        .child(
-            el()
-                .w_full()
-                .px(14.0)
-                .py(10.0)
-                .radius(10.0)
-                .fill(p.card)
-                .border(1.0, p.hairline)
-                .child(input),
-        )
-        .child(sync_primary_button(label, !s.busy, p, |s, _tx: &mut rune::Tx| s.sync.submit_email()))
 }
 
-fn sync_code(s: &SyncManager, p: Paper) -> El {
-    let email = s.email.text.trim().to_string();
-    let mut boxes = row().w_full().justify_center().gap(8.0);
+fn sync_code(dialog: ui::Dialog, s: &SyncManager, p: Paper) -> ui::Dialog {
+    let mut boxes = row().key("sync-step-code").w_full().gap(ui::SPACE_SM);
     for index in 0..6 {
         let digit = s.code.chars().nth(index).map(|c| c.to_string()).unwrap_or_default();
         let active = index == s.code.len().min(5) && !s.busy;
         boxes = boxes.child(
             el()
                 .key(format!("sync-code-{index}"))
-                .w(46.0)
+                .grow(1.0)
                 .h(54.0)
                 .center()
-                .radius(11.0)
-                .fill(p.card)
-                .border(if active { 1.5 } else { 1.0 }, if active { p.accent.alpha(0.65) } else { p.hairline })
-                .child(
-                    text(digit)
-                        .font(serif(24.0, 600.0, 28.0))
-                        .color(p.ink),
-                ),
+                .radius(ui::RADIUS_LG)
+                .fill(p.sidebar)
+                .border(
+                    if active { 1.5 } else { 1.0 },
+                    if active { p.accent.alpha(0.65) } else { p.ink.alpha(0.14) },
+                )
+                .child(text(digit).font(serif(24.0, 600.0, 28.0)).color(p.ink)),
         );
     }
-    let hint = if s.busy {
-        "Checking the code…".to_string()
-    } else {
-        format!("Enter the 6-digit code sent to {email}")
-    };
-    col()
-        .key("sync-step-code")
-        .w_full()
-        .gap(14.0)
-        .transition(Transition::opacity())
-        .child(text(hint).font(ui_font(13.0, 400.0)).color(p.muted).w_full().wrap())
-        .child(boxes)
-        .child(
-            row()
-                .w_full()
-                .justify_center()
-                .gap(18.0)
-                .child(sync_link_button("Send a new code", p, |s, _tx: &mut rune::Tx| s.sync.submit_email()))
-                .child(sync_link_button("Use a different email", p, |s, _tx: &mut rune::Tx| {
-                    s.sync.stage = SyncStage::Email;
-                    s.sync.code.clear();
-                    s.sync.error = None;
-                })),
-        )
+    dialog.section(boxes).footer(
+        Some(ui::ghost_button("Use a different email", p, |s, _tx| {
+            s.sync.stage = SyncStage::Email;
+            s.sync.code.clear();
+            s.sync.error = None;
+        })),
+        vec![ui::ghost_button("Send a new code", p, |s, _tx| s.sync.submit_email())],
+    )
 }
 
-fn sync_key_show(s: &SyncManager, p: Paper) -> El {
+fn sync_key_show(dialog: ui::Dialog, s: &SyncManager, p: Paper) -> ui::Dialog {
     let mut grid = col().w_full().gap(8.0);
     for chunk in s.key_words.chunks(3) {
         let mut row_el = row().w_full().gap(8.0);
@@ -813,13 +710,14 @@ fn sync_key_show(s: &SyncManager, p: Paper) -> El {
                 + 1;
             row_el = row_el.child(
                 row()
-                    .w(140.0)
+                    .grow(1.0)
+                    .w(0.0)
                     .center_y()
                     .gap(8.0)
                     .px(10.0)
                     .py(8.0)
-                    .radius(9.0)
-                    .fill(p.card)
+                    .radius(ui::RADIUS_MD)
+                    .fill(p.sidebar)
                     .border(1.0, p.hairline)
                     .child(
                         text(format!("{number}."))
@@ -863,131 +761,72 @@ fn sync_key_show(s: &SyncManager, p: Paper) -> El {
         );
 
     let copy_label = if s.copied { "Copied" } else { "Copy key" };
-    let can_continue = s.saved_confirmed && !s.busy;
-    col()
-        .key("sync-step-key-show")
-        .w_full()
-        .gap(14.0)
-        .transition(Transition::opacity())
-        .child(text(KEY_CAPTION).font(ui_font(13.0, 400.0)).color(p.muted).w_full().wrap())
-        .child(grid)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(12.0)
-                .child(
-                    el()
-                        .key("sync-key-copy")
-                        .px(12.0)
-                        .py(6.0)
-                        .radius(8.0)
-                        .fill(p.ink.alpha(0.05))
-                        .hover(p.ink.alpha(0.09))
-                        .press_scale(0.97)
-                        .motion(BUTTON_MOTION)
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut crate::model::State, _tx: &mut rune::Tx| s.sync.write_clipboard_key())
-                        .child(
-                            row()
-                                .center_y()
-                                .gap(6.0)
-                                .child(icon(if s.copied { &icons::CHECK } else { &icons::COPY }, 15.0).color(p.muted))
-                                .child(text(copy_label).font(ui_font(12.5, 500.0)).color(p.ink.alpha(0.85))),
-                        ),
-                )
-                .child(
-                    text("You can find it again only if you saved it.")
-                        .font(ui_font(12.0, 400.0))
-                        .color(p.muted)
-                        .wrap(),
-                ),
+    dialog
+        .section(grid)
+        .section(checkbox)
+        .footer(
+            Some(ui::ghost_button(copy_label, p, |s, _tx| s.sync.write_clipboard_key())),
+            vec![ui::primary_button(
+                if s.busy { "Starting sync…" } else { "Continue" },
+                s.saved_confirmed && !s.busy,
+                p,
+                |s, _tx| {
+                    let paths = workspace_paths(s);
+                    s.sync.confirm_key_saved(paths);
+                },
+            )],
         )
-        .child(checkbox)
-        .child(sync_primary_button(
-            if s.busy { "Starting sync…" } else { "Continue" },
-            can_continue,
-            p,
-            |s, _tx: &mut rune::Tx| {
-                let paths = workspace_paths(s);
-                s.sync.confirm_key_saved(paths);
-            },
-        ))
 }
 
-fn sync_key_enter(s: &SyncManager, p: Paper) -> El {
-    let hint = match s.key_format_hint {
-        Some(RecoveryKeyFormat::Legacy) => "This account uses an older MTLD- key. Enter it, or enter your 12-word key.",
-        _ => "Enter the 12 words you saved when you turned on sync. Old MTLD- codes work too.",
-    };
-    let input = text_input(&s.phrase, serif(15.0, 400.0, 24.0))
+fn sync_key_enter(dialog: ui::Dialog, s: &SyncManager, p: Paper) -> ui::Dialog {
+    let input = ui::style_input(text_input(&s.phrase, serif(15.0, 400.0, 24.0)), p)
         .key("sync-phrase")
         .label("Matilde key")
-        .placeholder("word1 word2 … word12", p.muted.alpha(0.6))
+        .placeholder("word1 word2 … word12", p.muted.alpha(0.7))
         .return_inserts_newline(true)
         .autofocus()
-        .w_full()
-        .min_h(92.0)
-        .color(p.ink)
-        .caret(p.accent, p.accent.alpha(0.2))
-        .on_edit(|s: &mut crate::model::State| {
+        .min_h(76.0)
+        .on_edit(|s: &mut State| {
             s.sync.update_phrase_suggestions();
             &mut s.sync.phrase
         })
-        .on_input_key(|s: &mut crate::model::State, ev, _tx: &mut rune::Tx| {
+        .on_input_key(|s: &mut State, ev, _tx: &mut Tx| {
             if ev.key == Key::Enter && ev.mods.cmd {
                 s.sync.submit_phrase();
                 return true;
             }
             false
         });
-
     let mut content = col()
         .key("sync-step-key-enter")
         .w_full()
-        .gap(12.0)
-        .transition(Transition::opacity())
-        .child(text(hint).font(ui_font(13.0, 400.0)).color(p.muted).w_full().wrap())
-        .child(
-            el()
-                .w_full()
-                .px(14.0)
-                .py(10.0)
-                .radius(10.0)
-                .fill(p.card)
-                .border(1.0, p.hairline)
-                .child(input),
-        );
-
+        .gap(ui::SPACE_MD)
+        .child(ui::field("Matilde key", None, input, s.phrase.focused, p));
     if !s.suggestions.is_empty() {
         let mut chips = row().w_full().gap(6.0);
         for word in &s.suggestions {
             let suggestion = word.clone();
-            chips = chips.child(
-                el()
-                    .key(format!("sync-suggestion-{word}"))
-                    .px(9.0)
-                    .py(4.0)
-                    .radius(7.0)
-                    .fill(p.ink.alpha(0.06))
-                    .hover(p.ink.alpha(0.10))
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut crate::model::State, _tx: &mut rune::Tx| s.sync.append_suggestion(&suggestion))
-                    .child(text(word.clone()).font(ui_font(12.5, 500.0)).color(p.ink.alpha(0.85))),
-            );
+            chips = chips.child(ui::choice_chip(word, false, p, move |s, _tx| {
+                s.sync.append_suggestion(&suggestion);
+            }));
         }
         content = content.child(chips);
     }
-
-    content.child(sync_primary_button(
-        if s.busy { "Unlocking…" } else { "Unlock sync" },
-        !s.busy,
-        p,
-        |s, _tx: &mut rune::Tx| s.sync.submit_phrase(),
-    ))
+    dialog.section(content).footer(
+        None,
+        vec![
+            ui::ghost_button("Cancel", p, |s, _tx| s.sync.dismiss()),
+            ui::primary_button(
+                if s.busy { "Unlocking…" } else { "Unlock sync" },
+                !s.busy,
+                p,
+                |s, _tx| s.sync.submit_phrase(),
+            ),
+        ],
+    )
 }
 
-fn sync_status(s: &SyncManager, p: Paper) -> El {
+fn sync_status(dialog: ui::Dialog, s: &SyncManager, p: Paper) -> ui::Dialog {
     let headline = if s.busy {
         "Syncing your notes…".to_string()
     } else if let Some(report) = &s.last_report {
@@ -996,117 +835,58 @@ fn sync_status(s: &SyncManager, p: Paper) -> El {
         } else if report.pushed == 0 && report.applied == 0 {
             "Everything is up to date.".to_string()
         } else {
-            format!(
-                "Synced — {} sent, {} received.",
-                report.pushed, report.applied
-            )
+            format!("Synced: {} sent, {} received.", report.pushed, report.applied)
         }
     } else if s.last_synced_at.is_some() {
         "Synced.".to_string()
     } else {
         "Ready to sync.".to_string()
     };
-    let mut content = col()
-        .key("sync-step-status")
-        .w_full()
-        .gap(14.0)
-        .transition(Transition::opacity())
-        .child(
-            text(PRIVACY_COPY)
-                .font(serif(15.0, 400.0, 22.0).italic())
-                .color(p.muted)
-                .w_full()
-                .wrap(),
-        )
-        .child(
+    let mut lines = col().grow(1.0).min_w(0.0).gap(ui::SPACE_XS).child(
+        text(headline).font(ui_font(13.0, 500.0)).color(p.ink),
+    );
+    if let Some(report) = s.last_report.as_ref().filter(|report| report.conflicts > 0) {
+        lines = lines.child(ui::caption(
+            &format!(
+                "{} conflicting edit{} kept as a new draft.",
+                report.conflicts,
+                if report.conflicts == 1 { "" } else { "s" }
+            ),
+            p,
+        ));
+    }
+    dialog
+        .section(
             row()
+                .key("sync-step-status")
                 .w_full()
                 .center_y()
-                .gap(10.0)
+                .gap(ui::SPACE_MD)
+                .padding(ui::SPACE_MD)
+                .radius(ui::RADIUS_LG)
+                .fill(p.sidebar)
+                .border(1.0, p.hairline)
                 .child(icon(&icons::CLOUD_LOCK, 18.0).color(p.accent))
-                .child(text(headline).font(ui_font(13.5, 500.0)).color(p.ink).grow(1.0)),
-        );
-    if let Some(report) = &s.last_report {
-        if report.conflicts > 0 {
-            content = content.child(
-                text(format!(
-                    "{} conflicting edit{} kept as a new draft.",
-                    report.conflicts,
-                    if report.conflicts == 1 { "" } else { "s" }
-                ))
-                .font(ui_font(12.0, 400.0))
-                .color(p.muted)
-                .w_full()
-                .wrap(),
-            );
-        }
-    }
-    content.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(12.0)
-            .child(sync_primary_button(
-                if s.busy { "Syncing…" } else { "Sync Now" },
+                .child(lines),
+        )
+        .footer(
+            Some(ui::ghost_button("Sign out", p, |s, _tx| s.sync.sign_out())),
+            vec![ui::primary_button(
+                if s.busy { "Syncing…" } else { "Sync now" },
                 !s.busy,
                 p,
-                |s, _tx: &mut rune::Tx| {
+                |s, _tx| {
                     let paths = workspace_paths(s);
                     s.sync.start_sync(paths);
                 },
-            ))
-            .child(sync_link_button("Sign Out", p, |s, _tx: &mut rune::Tx| s.sync.sign_out())),
-    )
+            )],
+        )
 }
 
 fn workspace_paths(s: &crate::model::State) -> Option<(PathBuf, PathBuf)> {
     let workspace = s.workspace.as_ref()?;
     let store_base = workspace.store().directory.parent()?.to_path_buf();
     Some((workspace.root().to_path_buf(), store_base))
-}
-
-fn sync_primary_button(
-    label: &str,
-    enabled: bool,
-    p: Paper,
-    on_press: impl Fn(&mut crate::model::State, &mut rune::Tx) + 'static,
-) -> El {
-    let mut button = el()
-        .key(format!("sync-button-{label}"))
-        .px(18.0)
-        .py(9.0)
-        .radius(999.0)
-        .fill(if enabled { p.button_bg } else { p.button_bg.alpha(0.35) })
-        .center();
-    if enabled {
-        button = button
-            .hover(p.button_bg.alpha(0.88))
-            .press_scale(0.97)
-            .motion(BUTTON_MOTION)
-            .cursor(Cursor::Pointer)
-            .on_press(on_press);
-    }
-    button.child(
-        text(label)
-            .font(ui_font(13.5, 500.0))
-            .color(if enabled { p.button_ink } else { p.button_ink.alpha(0.6) }),
-    )
-}
-
-fn sync_link_button(
-    label: &str,
-    p: Paper,
-    on_press: impl Fn(&mut crate::model::State, &mut rune::Tx) + 'static,
-) -> El {
-    el()
-        .key(format!("sync-link-{label}"))
-        .px(6.0)
-        .py(4.0)
-        .radius(6.0)
-        .hover(p.ink.alpha(0.06))
-        .cursor(Cursor::Pointer)
-        .on_press(on_press)
-        .child(text(label).font(ui_font(12.5, 500.0)).color(p.muted))
 }
 
 #[cfg(test)]

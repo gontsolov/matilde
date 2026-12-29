@@ -570,6 +570,7 @@ impl State {
 
     pub fn open_note(&mut self, index: usize) {
         if index < self.notes.len() {
+            self.close_margin();
             self.flush_active();
             self.close_comparison();
             self.active = index;
@@ -589,6 +590,7 @@ impl State {
     }
 
     pub fn go_home(&mut self) {
+        self.close_margin();
         self.flush_active();
         self.assist_cancel_job(true);
         self.assist.idle_deadline = None;

@@ -54,8 +54,19 @@ fn open_palette(s: &mut State) {
     s.sidebar_context_menu = None;
 }
 
+/// Whether a dialog, the palette or a context menu covers the page.
+fn modal_open(s: &State) -> bool {
+    s.palette_open
+        || s.sidebar_context_menu.is_some()
+        || s.feedback.open
+        || s.assist.settings.open
+        || s.assist.history_open
+        || s.sync.stage != SyncStage::Closed
+        || s.session.modal != SessionModal::None
+}
+
 fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if should_trash_on_shortcut(ev, s.sidebar_focused) {
+    if should_trash_on_shortcut(ev, s.sidebar_focused && !modal_open(s)) {
         if s.screen == Screen::Editor {
             s.trash_active();
         }
@@ -140,8 +151,8 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.assist.open_margin.is_some() {
-            s.assist.open_margin = None;
-            s.assist.open_thread = None;
+            s.close_margin();
+            tx.focus(format!("body-{}", s.notes[s.active].id), false);
             return true;
         }
         if s.switcher_open {
@@ -161,7 +172,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = Paper::of(dark);
     let content = match s.screen {
         Screen::Home => home_view(s, p),
-        Screen::Editor if !s.notes.is_empty() => editor_view(s, p),
+        Screen::Editor if !s.notes.is_empty() => editor_view(s, cx, p),
         Screen::Editor => home_view(s, p),
     };
 
@@ -175,13 +186,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     // Floating editor chrome: the selection pill and slash menu are overlay layers anchored to
     // the live caret/selection rectangles in window points, so they never shift the writing.
-    let modal_open = s.palette_open
-        || s.sidebar_context_menu.is_some()
-        || s.feedback.open
-        || s.assist.settings.open
-        || s.assist.history_open
-        || s.sync.stage != SyncStage::Closed
-        || s.session.modal != SessionModal::None;
+    let modal_open = modal_open(s);
     if !modal_open && s.screen == Screen::Editor && !s.notes.is_empty() {
         if let Some(pill) = assist::selection_pill(s, cx, p) {
             root = root.child(pill);
@@ -437,7 +442,7 @@ fn plain_preview(md: &str, max_chars: usize) -> String {
     cleaned.chars().take(max_chars).collect()
 }
 
-fn editor_view(s: &State, p: Paper) -> El {
+fn editor_view(s: &State, cx: &Cx<State>, p: Paper) -> El {
     let active_idx = s.active.min(s.notes.len().saturating_sub(1));
     let active_note = &s.notes[active_idx];
 
@@ -448,7 +453,7 @@ fn editor_view(s: &State, p: Paper) -> El {
         .w_full()
         .h_full()
         .child(sidebar)
-        .child(paper_stage(s, active_idx, active_note, p));
+        .child(paper_stage(s, cx, active_idx, active_note, p));
 
     if s.comparison.is_some() {
         screen = screen.child(comparison_pane(s, p));
@@ -584,7 +589,6 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         .px(10.0)
         .center_y()
         .justify_between()
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline)
         .child(
             row()
                 .key("sidebar-left-actions")
@@ -639,6 +643,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                 .grow(1.0)
                 .min_h(0.0),
         )
+        .child(el().w_full().h(1.0).fill(p.hairline))
         .child(sidebar_footer);
 
     sidebar
@@ -934,7 +939,8 @@ fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -
         .anchored_in("root")
         .anchored_margin(8.0);
 
-    el().key("sidebar-context-backdrop")
+    ui::floating(el())
+        .key("sidebar-context-backdrop")
         .w_full()
         .h_full()
         .absolute(0.0, 0.0)
@@ -1029,7 +1035,7 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
         .child(top_row);
 
     if open {
-        let mut list = col()
+        let mut list = ui::floating(col())
             .key("draft-switcher-list")
             .w_full()
             .padding(6.0)
@@ -1037,7 +1043,7 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
             .radius(10.0)
             .fill(p.card)
             .border(1.0, p.hairline)
-            .shadow(6.0, 18.0, p.shadow.alpha(0.5));
+            .shadow(4.0, 16.0, p.shadow.alpha(0.13));
         for member in members {
             let note = &s.notes[member];
             let is_current = member == active_idx;
@@ -1082,7 +1088,7 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
     controls
 }
 
-fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El {
+fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note, p: Paper) -> El {
     let title_input = text_input(&active_note.title, serif(31.0, 600.0, 38.0))
         .key(format!("title-{}", active_note.id))
         .label("Title")
@@ -1135,12 +1141,14 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         .spans(styled.spans)
         .conceal(styled.conceal)
         .replace_ranges(styled.replacements)
+        .text_highlights(comments::passage_highlights(s, active_idx, p))
         .w_full()
         .min_h(520.0)
         .color(p.ink)
         .caret(p.accent, p.accent.alpha(0.20))
         .on_focus_change(|s: &mut State, focused, _tx| {
             if focused {
+                s.close_margin();
                 s.sidebar_focused = false;
             }
         })
@@ -1159,6 +1167,8 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
     let mut writing_column = col()
         .w_full()
         .max_w(640.0)
+        // Making room for the first comment is immediate, so the text never drifts while you read.
+        .instant_changes()
         .pt(58.0)
         .pb(120.0)
         .gap(14.0)
@@ -1174,6 +1184,7 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
 
     let split = s.comparison.is_some();
     let mut page_group = row()
+        .key("page-group")
         .w_full()
         .justify_center()
         .items_start()
@@ -1182,7 +1193,7 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         .child(writing_column);
 
     if !split && comments::has_margin_items(s, active_idx) {
-        page_group = page_group.child(comments::margin_column(s, active_idx, p));
+        page_group = page_group.child(comments::margin_column(s, cx, active_idx, p));
     }
 
     let scroll_canvas = col()
@@ -1430,7 +1441,7 @@ fn quiet_icon_button(
 }
 
 fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
-    el()
+    ui::floating(el())
         .key(key)
         .w_full()
         .h_full()
@@ -1443,6 +1454,7 @@ fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
             row()
                 .w_full()
                 .justify_end()
+                .items_start()
                 .pt(44.0)
                 .pr(right_inset)
                 .child(menu),
@@ -2148,53 +2160,31 @@ fn palette_overlay(s: &State, p: Paper, dark: bool) -> El {
         .child(palette_hint("esc", "Close", p))
         .child(el().grow(1.0));
 
-    let contact_shadow = p.shadow.alpha(if dark { 0.45 } else { 0.14 });
-    let diffuse_shadow = p.shadow.alpha(if dark { 0.50 } else { 0.22 });
+    let contact_shadow = p.shadow.alpha(if dark { 0.25 } else { 0.08 });
+    let diffuse_shadow = p.shadow.alpha(if dark { 0.35 } else { 0.16 });
     let panel = col()
         .key("palette-panel")
         .w(600.0)
         .radius(12.0)
-        .fill(p.frost_fill)
-        .backdrop_blur(shaders::frosted_blur())
-        .border_gradient(1.0, p.frost_border_top, p.frost_border_bottom)
-        .box_shadow(shaders::inner_highlight(p.frost_highlight))
-        .box_shadow(shaders::inner_depth(p.frost_depth))
+        .fill(p.card)
+        .border(1.0, p.ink.alpha(0.11))
         .shadow(1.0, 3.0, contact_shadow)
         .shadow(11.0, 44.0, diffuse_shadow)
         .clip_rounded(12.0)
-        .transition(Transition::opacity())
-        .transition_motion(
-            Curve::tween(0.14, Easing::EASE_OUT),
-            Curve::tween(0.10, Easing::EASE_IN),
-        )
+        .instant_entrances()
         .child(search)
         .child(palette_rule(p))
         .child(results)
         .child(palette_rule(p))
         .child(footer);
 
-    let dim = if dark {
-        Color::srgba_u8(0, 0, 0, 18)
-    } else {
-        Color::srgba_u8(56, 36, 18, 18)
-    };
-
-    col()
-        .key("palette-backdrop")
-        .w_full()
-        .h_full()
-        .fill(dim)
-        .items_center()
-        .pt(88.0)
-        .transition(Transition::opacity())
-        .transition_motion(
-            Curve::tween(0.14, Easing::EASE_OUT),
-            Curve::tween(0.10, Easing::EASE_IN),
-        )
-        .on_key_preview(handle_palette_key)
-        .modal(true, |s: &mut State| s.palette_open = false)
-        .child(panel)
-        .absolute(0.0, 0.0)
+    ui::backdrop(
+        "palette",
+        Some(88.0),
+        dark,
+        panel.on_key_preview(handle_palette_key),
+        |s: &mut State| s.palette_open = false,
+    )
 }
 
 fn palette_header(title: &str, p: Paper) -> El {
@@ -2336,6 +2326,7 @@ fn init_state() -> State {
 }
 
 fn flush_on_exit(s: &mut State, _tx: &mut Tx) {
+    s.close_margin();
     s.flush_active();
     if s.stash.error.is_some() {
         s.stash_preserve_recovery();
@@ -2656,4 +2647,98 @@ fn main() {
         .add_static_font_with(NEWSREADER_ROMAN, FontFace::new())
         .add_static_font_with(NEWSREADER_ITALIC, FontFace::new())
         .run();
+}
+
+/// Drives the real view headlessly: where cards and menus land, and that menus open in full.
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    fn editor() -> Runtime<State> {
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.active = 0;
+        state.theme_override = Some(false);
+        state.notes[0].private_comments.clear();
+        state.notes[0].reviews.clear();
+        let paragraph = "A quiet paragraph about canals, trains and the first cold morning. ";
+        let body = (0..14).map(|_| paragraph.repeat(3)).collect::<Vec<_>>().join("\n\n");
+        state.notes[0].body = TextEdit::new(body).with_return_inserts_newline(true);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime
+    }
+
+    fn settle(runtime: &mut Runtime<State>) {
+        for _ in 0..90 {
+            runtime.frame(1.0 / 60.0);
+        }
+    }
+
+    fn level(runtime: &Runtime<State>, card: &str, range: std::ops::Range<usize>) -> f32 {
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let passage = runtime.text_range_rects(&body, range)[0];
+        let (card, _) = runtime.presented(card).expect("the card is shown");
+        card[1] - passage[1]
+    }
+
+    #[test]
+    fn a_new_comment_sits_level_with_its_passage() {
+        let mut runtime = editor();
+        let range = 1250..1290;
+        let mut added = None;
+        runtime.update(|s, tx| {
+            tx.animated();
+            added = s.add_private_comment_range(1250..1290);
+        });
+        let id = added.unwrap();
+        for _ in 0..12 {
+            runtime.frame(1.0 / 60.0);
+        }
+        let (_, opacity) = runtime.presented(&format!("margin-private-{id}")).unwrap();
+        assert!(opacity > 0.99, "card is still at {opacity} opacity");
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let early = runtime.presented(&body).unwrap().0[0];
+        settle(&mut runtime);
+        let settled = runtime.presented(&body).unwrap().0[0];
+        assert!((early - settled).abs() < 1.0, "the page is still sliding: {early} to {settled}");
+        let offset = level(&runtime, &format!("margin-private-{id}"), range);
+        assert!((-24.0..=8.0).contains(&offset), "card is {offset} points from its passage");
+    }
+
+    #[test]
+    fn an_empty_thread_leaves_when_it_is_closed() {
+        let mut runtime = editor();
+        let id = runtime.state.begin_selection_thread(20..40).unwrap();
+        assert!(runtime.state.comment_by_id(id).is_some());
+        runtime.state.close_margin();
+        assert!(runtime.state.comment_by_id(id).is_none());
+        let id = runtime.state.add_private_comment_range(20..40).unwrap();
+        runtime.state.close_margin();
+        assert!(runtime.state.private_comment_by_id(id).is_none());
+    }
+
+    #[test]
+    fn menus_open_in_full_at_their_own_height() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            tx.animated();
+            s.more_menu_open = true;
+        });
+        runtime.frame(1.0 / 60.0);
+        let (rect, opacity) = runtime.presented("more-menu-card").unwrap();
+        assert_eq!(opacity, 1.0);
+        assert!(rect[3] < 420.0, "menu is {} points tall", rect[3]);
+
+        runtime.update(|s, tx| {
+            tx.animated();
+            s.more_menu_open = false;
+            s.sidebar_context_menu = Some(SidebarContextMenu { note_index: 0, x: 80.0, y: 200.0 });
+        });
+        runtime.frame(1.0 / 60.0);
+        let (rect, opacity) = runtime.presented("sidebar-context-menu").unwrap();
+        assert_eq!(opacity, 1.0);
+        assert!(rect[3] < 420.0);
+    }
 }

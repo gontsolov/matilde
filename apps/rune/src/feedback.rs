@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
-use rune::{El, TextEdit, col, el, row, text, text_input};
+use rune::{El, TextEdit, col, text, text_input};
 use serde::{Deserialize, Serialize};
 
 use crate::model::State;
@@ -486,10 +486,6 @@ pub fn feedback_modal(s: &State, p: Paper, dark: bool) -> El {
     let feedback = &s.feedback;
     let draft = feedback.draft();
 
-    let header = ui::modal_header(TITLE, Some(PROMISE), p, |s: &mut State, _tx| {
-        s.feedback.dismiss();
-    });
-
     let titles: Vec<&str> = FeedbackKind::ALL.iter().map(|kind| kind.title()).collect();
     let selected = FeedbackKind::ALL
         .iter()
@@ -519,7 +515,6 @@ pub fn feedback_modal(s: &State, p: Paper, dark: bool) -> El {
             }
         })
         .on_edit(|s: &mut State| &mut s.feedback.message);
-    let message_box = ui::input_box(message_field, message_focused, p);
 
     let email_focused = feedback.reply_email.focused;
     let email_field = text_input(&feedback.reply_email, ui::body_font())
@@ -537,13 +532,11 @@ pub fn feedback_modal(s: &State, p: Paper, dark: bool) -> El {
             }
         })
         .on_edit(|s: &mut State| &mut s.feedback.reply_email);
-    let email_box = ui::input_box(email_field, email_focused, p);
 
     let mut body = col()
         .w_full()
         .gap(6.0)
-        .child(ui::field_label("Feedback message", p))
-        .child(message_box);
+        .child(ui::field("Message", None, message_field, message_focused, p));
     if draft.is_too_long() {
         body = body.child(
             text(too_long_copy(draft.message_length()))
@@ -557,8 +550,7 @@ pub fn feedback_modal(s: &State, p: Paper, dark: bool) -> El {
     let mut email_section = col()
         .w_full()
         .gap(6.0)
-        .child(ui::field_label(EMAIL_LABEL, p))
-        .child(email_box);
+        .child(ui::field(EMAIL_LABEL, None, email_field, email_focused, p));
     if !draft.reply_email_is_valid() {
         email_section = email_section.child(
             text(EMAIL_INVALID)
@@ -571,32 +563,22 @@ pub fn feedback_modal(s: &State, p: Paper, dark: bool) -> El {
 
     let can_send = feedback.can_send();
     let send_label = if feedback.busy { SENDING } else { SEND };
-    let actions = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(ui::ghost_button("Cancel", p, |s: &mut State, _tx| {
-            s.feedback.dismiss();
-        }))
-        .child(el().grow(1.0))
-        .child(ui::primary_button(send_label, can_send, p, |s: &mut State, _tx| {
-            s.feedback.submit();
-        }));
-
-    let mut panel = ui::modal_card(460.0, p)
-        .key("feedback-panel")
-        .child(header)
-        .child(segmented)
-        .child(body)
-        .child(email_section);
-    if let Some(error) = &feedback.error {
-        panel = panel.child(ui::error_line(error, p));
-    }
-    panel = panel.child(actions);
-
-    ui::modal_shell("feedback-backdrop", dark, panel, |s: &mut State| {
-        s.feedback.dismiss();
-    })
+    ui::Dialog::new("feedback", TITLE)
+        .subtitle(PROMISE)
+        .section(segmented)
+        .section(body)
+        .section(email_section)
+        .error(feedback.error.as_deref())
+        .footer(
+            None,
+            vec![
+                ui::ghost_button("Cancel", p, |s: &mut State, _tx| s.feedback.dismiss()),
+                ui::primary_button(send_label, can_send, p, |s: &mut State, _tx| {
+                    s.feedback.submit();
+                }),
+            ],
+        )
+        .build(p, dark, |s: &mut State| s.feedback.dismiss())
 }
 
 #[cfg(test)]

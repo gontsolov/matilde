@@ -40,7 +40,6 @@ pub struct Paper {
     pub button_bg: Color,
     pub button_ink: Color,
     pub yellow_rule: Color,
-    pub yellow_tint: Color,
     pub shadow: Color,
     pub palette_selection: Color,
     pub palette_rule: Color,
@@ -80,7 +79,6 @@ impl Paper {
                 button_bg: Color::srgb_u8(232, 229, 221),
                 button_ink: Color::srgb_u8(28, 28, 27),
                 yellow_rule: Color::srgb_u8(224, 190, 74),
-                yellow_tint: Color::srgba_u8(224, 190, 74, 24),
                 shadow: Color::srgba_u8(0, 0, 0, 110),
                 // Palette surface, border, selection and glyph tones from PaperMaterial /
                 // PaletteStyle in the Mac app.
@@ -107,7 +105,6 @@ impl Paper {
                 button_bg: Color::srgb_u8(44, 42, 39),
                 button_ink: Color::srgb_u8(249, 246, 239),
                 yellow_rule: Color::srgb_u8(216, 174, 48),
-                yellow_tint: Color::srgba_u8(232, 197, 71, 32),
                 shadow: Color::srgba_u8(42, 36, 26, 32),
                 palette_selection: Color::srgba_u8(0, 0, 0, 15),
                 palette_rule: Color::srgba_u8(0, 0, 0, 18),

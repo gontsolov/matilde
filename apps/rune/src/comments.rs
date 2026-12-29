@@ -9,14 +9,18 @@
 use std::ops::Range;
 
 use rusqlite::params;
-use rune::{El, Key, Span, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{
+    Cursor, Curve, Cx, Easing, El, Key, Span, TextEdit, TextHighlight, Transition, Tx, col, el, icon,
+    row, text, text_input,
+};
 use uuid::Uuid;
 
 use crate::assist::{ReviewComment, ReviewInput, ReviewSuggestion, WritingReview};
 use crate::icons;
 use crate::markdown::StyledMarkdown;
 use crate::model::{Note, State};
-use crate::theme::{Paper, serif, ui_font};
+use crate::theme::{Paper, ui_font};
+use crate::ui;
 use crate::workspace::{Result, Workspace, message, now_seconds};
 
 pub const CONTEXT_LENGTH: usize = 40;
@@ -812,6 +816,7 @@ impl State {
         if range.is_empty() {
             return None;
         }
+        self.close_margin();
         // Reopen an existing comment on the same passage instead of stacking another.
         if let Some(note) = self.notes.get(self.active) {
             if let Some(existing) = note
@@ -974,110 +979,103 @@ impl State {
     }
 }
 
-/// Highlight the anchored passages in the live Markdown: yellow for private comments,
-/// a quiet accent tint + underline for Ask Matilde, stronger while hovered or open.
+impl State {
+    /// Close the open margin card. A note or thread left without any words was never really
+    /// started, so it goes with it.
+    pub fn close_margin(&mut self) {
+        self.assist.open_thread = None;
+        match self.assist.open_margin.take() {
+            Some(MarginKey::Private(id)) => {
+                self.persist_private_comment(id);
+                if self
+                    .private_comment_by_id(id)
+                    .is_some_and(|comment| comment.text.trim().is_empty())
+                {
+                    self.delete_private_comment(id);
+                }
+            }
+            Some(MarginKey::Ask(id)) => self.discard_empty_thread(id),
+            None => {}
+        }
+        self.assist.hovered_margin = None;
+    }
+
+    /// Open a card from the margin and put the caret in its composer.
+    pub fn open_margin_item(&mut self, key: MarginKey, tx: &mut Tx) {
+        if self.assist.open_margin == Some(key) {
+            return;
+        }
+        self.close_margin();
+        match key {
+            MarginKey::Private(id) => {
+                self.assist.open_margin = Some(key);
+                self.focus_comment_entry(tx, id);
+            }
+            MarginKey::Ask(id) => {
+                self.open_ask_thread(id);
+                self.focus_comment_entry(tx, id);
+            }
+        }
+    }
+}
+
+/// Every visible passage with its range in the body and whether its card is hovered or open.
+fn passages(state: &State, note_index: usize) -> Vec<(MarginKey, Range<usize>, bool)> {
+    let Some(note) = state.notes.get(note_index) else {
+        return Vec::new();
+    };
+    margin_items(note)
+        .into_iter()
+        .filter_map(|(key, item)| {
+            let range = match item {
+                MarginItem::Private(comment) => comment.anchor.range(),
+                MarginItem::Ask(comment) => comment.range(),
+            };
+            let range = clamp_range(&note.body.text, range);
+            let strong = state.assist.hovered_margin == Some(key)
+                || state.assist.open_margin == Some(key);
+            (!range.is_empty()).then_some((key, range, strong))
+        })
+        .collect()
+}
+
+fn passage_color(key: MarginKey, paper: Paper) -> rune::Color {
+    match key {
+        MarginKey::Private(_) => paper.yellow_rule,
+        MarginKey::Ask(_) => paper.accent,
+    }
+}
+
+/// Underline the anchored passages in the live Markdown, stronger while hovered or open.
 pub fn apply_highlights(
     styled: &mut StyledMarkdown,
     state: &State,
     note_index: usize,
     paper: Paper,
 ) {
-    let Some(note) = state.notes.get(note_index) else {
-        return;
-    };
-    let body = &note.body.text;
-    for comment in &note.private_comments {
-        if comment.archived || !comment.attached() {
-            continue;
-        }
-        let key = MarginKey::Private(comment.id);
-        let strong = state.assist.hovered_margin == Some(key)
-            || state.assist.open_margin == Some(key)
-            || comment.editor.focused;
-        let range = clamp_range(body, comment.anchor.range());
-        if range.is_empty() {
-            continue;
-        }
-        let tint = paper.yellow_rule.alpha(if strong { 0.50 } else { 0.30 });
-        styled.spans.push(
-            Span::new(range.start, range.end)
-                .bg(tint, 2.0)
-                .underline(paper.yellow_rule.alpha(if strong { 0.85 } else { 0.45 })),
-        );
-    }
-    if let Some(review) = current_review(note) {
-        for comment in &review.comments {
-            if comment.status != "open" || comment.length == 0 || !comment.matches(body) {
-                continue;
-            }
-            let key = MarginKey::Ask(comment.id);
-            let strong = state.assist.hovered_margin == Some(key)
-                || state.assist.open_margin == Some(key);
-            let range = clamp_range(body, comment.range());
-            if range.is_empty() {
-                continue;
-            }
-            styled.spans.push(
-                Span::new(range.start, range.end)
-                    .bg(paper.accent.alpha(if strong { 0.16 } else { 0.06 }), 1.5)
-                    .underline(paper.accent.alpha(if strong { 0.90 } else { 0.45 })),
-            );
-        }
+    for (key, range, strong) in passages(state, note_index) {
+        let color = passage_color(key, paper).alpha(if strong { 0.80 } else { 0.45 });
+        styled
+            .spans
+            .push(Span::new(range.start, range.end).underline(color));
     }
 }
 
-fn quote_block(quote: &str, color: rune::Color, tint: rune::Color, paper: Paper) -> El {
-    row()
-        .w_full()
-        .gap(8.0)
-        .px(8.0)
-        .py(6.0)
-        .radius(6.0)
-        .fill(tint)
-        .child(el().w(2.5).h_full().radius(2.0).fill(color))
-        .child(
-            text(format!("“{quote}”"))
-                .font(serif(13.0, 400.0, 18.0).italic())
-                .color(paper.ink.alpha(0.85))
-                .min_w(0.0)
-                .grow(1.0)
-                .wrap(),
-        )
-}
-
-fn card_shell(state: &State, key: MarginKey, border: rune::Color, paper: Paper, inner: El) -> El {
-    let hovered = state.assist.hovered_margin == Some(key);
-    let open = state.assist.open_margin == Some(key);
-    col()
-        .key(format!("margin-{}", margin_key_label(key)))
-        .w_full()
-        .padding(14.0)
-        .gap(10.0)
-        .radius(12.0)
-        .fill(if open { paper.card } else { paper.card.alpha(0.96) })
-        .border(
-            if hovered || open { 1.0 } else { 1.0 },
-            if hovered || open {
-                border
-            } else {
-                paper.hairline
-            },
-        )
-        .shadow(if hovered || open { 8.0 } else { 4.0 }, 14.0, paper.shadow.alpha(0.55))
-        .on_hover_change(move |s: &mut State, inside, _tx| {
-            if inside {
-                s.assist.hovered_margin = Some(key);
-            } else if s.assist.hovered_margin == Some(key) {
-                s.assist.hovered_margin = None;
-            }
+/// The faint tint behind each passage: highlighter yellow for a private comment, the accent for
+/// Ask Matilde. Each one is keyed, which is also how the margin finds the line its card belongs to.
+pub fn passage_highlights(state: &State, note_index: usize, paper: Paper) -> Vec<TextHighlight> {
+    passages(state, note_index)
+        .into_iter()
+        .map(|(key, range, strong)| {
+            let alpha = match key {
+                MarginKey::Private(_) => if strong { 0.24 } else { 0.13 },
+                MarginKey::Ask(_) => if strong { 0.14 } else { 0.05 },
+            };
+            TextHighlight::new(range, passage_color(key, paper).alpha(alpha))
+                .radius(2.0)
+                .key(passage_key(key))
         })
-        .on_press(move |s: &mut State, _tx: &mut Tx| {
-            s.assist.open_margin = Some(key);
-            if let MarginKey::Ask(id) = key {
-                s.assist.open_thread = Some(id);
-            }
-        })
-        .child(inner)
+        .collect()
 }
 
 fn margin_key_label(key: MarginKey) -> String {
@@ -1087,320 +1085,475 @@ fn margin_key_label(key: MarginKey) -> String {
     }
 }
 
-fn archive_button(key: MarginKey, paper: Paper) -> El {
-    el()
-        .size(24.0, 24.0)
-        .center()
-        .radius(6.0)
-        .hover(paper.ink.alpha(0.08))
-        .cursor(rune::Cursor::Pointer)
-        .label("Archive")
-        .help("Archive")
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.archive_margin_item(key))
-        .child(icon(&icons::ARCHIVE, 15.0).color(paper.muted))
+fn passage_key(key: MarginKey) -> String {
+    format!("passage-{}", margin_key_label(key))
 }
 
-fn private_card(state: &State, comment: &UserComment, paper: Paper, is_open: bool) -> El {
-    let key = MarginKey::Private(comment.id);
-    let id = comment.id;
-    let highlight = state.assist.hovered_margin == Some(key) || is_open;
-    let mut body = col()
+fn card_key(key: MarginKey) -> String {
+    format!("margin-{}", margin_key_label(key))
+}
+
+// ---------------------------------------------------------------------------
+// Cards
+// ---------------------------------------------------------------------------
+
+const CARD_PADDING: f32 = 14.0;
+const CARD_GAP: f32 = 12.0;
+/// Lifts a card so the first line of its quote sits on the line of the passage it quotes.
+const CARD_LIFT: f32 = 11.0;
+/// Cards never rise into the floating toolbar.
+const CARD_MIN_TOP: f32 = 56.0;
+const CARD_WIDTH: f32 = 280.0;
+const CARD_WIDTH_WIDE: f32 = 340.0;
+/// Page width from which the wider cards fit beside the writing.
+const WIDE_PAGE: f32 = 1130.0;
+
+fn card_font() -> rune::TextStyle {
+    ui_font(13.0, 400.0).lh(19.0)
+}
+
+/// The quoted passage, set off by a thin rule in the colour of its highlight.
+fn passage_quote(quote: &str, lines: usize, key: MarginKey, paper: Paper) -> El {
+    let rule = match key {
+        MarginKey::Private(_) => paper.yellow_rule,
+        MarginKey::Ask(_) => paper.accent.alpha(0.55),
+    };
+    row()
         .w_full()
         .gap(8.0)
-        .child(quote_block(
-            &comment.anchor.quote,
-            paper.yellow_rule,
-            paper.yellow_tint,
-            paper,
-        ));
-    let mut header = row().w_full().center_y().gap(8.0);
-    if let Some(author) = &comment.author {
-        header = header.child(
-            text(format!("From {author}"))
-                .font(ui_font(11.0, 500.0))
+        // Leaves room for the archive button that appears on hover.
+        .pr(24.0)
+        .child(el().w(2.5).my(2.0).radius(ui::RADIUS_PILL).fill(rule))
+        .child(
+            text(quote.split_whitespace().collect::<Vec<_>>().join(" "))
+                .font(card_font())
                 .color(paper.muted)
-                .grow(1.0),
-        );
+                .min_w(0.0)
+                .grow(1.0)
+                .wrap()
+                .max_lines(lines),
+        )
+}
+
+fn card_copy(copy: &str, paper: Paper) -> El {
+    text(copy.to_string())
+        .font(card_font())
+        .color(paper.ink)
+        .w_full()
+        .wrap()
+}
+
+struct Card {
+    key: MarginKey,
+    open: bool,
+    unread: bool,
+    archivable: bool,
+    inner: El,
+}
+
+fn card_shell(state: &State, card: Card, top: f32, width: f32, paper: Paper) -> El {
+    let Card { key, open, unread, archivable, inner } = card;
+    let hovered = state.assist.hovered_margin == Some(key);
+    let border = if open && matches!(key, MarginKey::Ask(_)) {
+        paper.accent.alpha(0.45)
+    } else if open || hovered {
+        paper.ink.alpha(0.16)
     } else {
-        header = header.child(el().grow(1.0));
+        paper.ink.alpha(0.09)
+    };
+    let mut shell = col()
+        .key(card_key(key))
+        .w(width)
+        .padding(CARD_PADDING)
+        .radius(ui::RADIUS_LG)
+        .fill(paper.card)
+        .border(1.0, border)
+        .shadow(1.0, 4.0, paper.shadow.alpha(if open { 0.08 } else { 0.04 }))
+        .instant_entrances()
+        .transition(Transition::opacity())
+        .transition_motion(
+            Curve::tween(0.08, Easing::EASE_OUT),
+            Curve::tween(0.07, Easing::EASE_OUT),
+        )
+        .on_hover_change(move |s: &mut State, inside, _tx| {
+            if inside {
+                s.assist.hovered_margin = Some(key);
+            } else if s.assist.hovered_margin == Some(key) {
+                s.assist.hovered_margin = None;
+            }
+        })
+        .child(inner);
+    if !open {
+        shell = shell
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.open_margin_item(key, tx));
     }
-    if highlight || is_open {
-        header = header.child(archive_button(key, paper));
+    // Both sit over the corner, so hovering never moves the text.
+    if archivable && (hovered || open) {
+        shell = shell.child(
+            el()
+                .size(24.0, 24.0)
+                .center()
+                .radius(ui::RADIUS_SM)
+                .hover(paper.ink.alpha(0.07))
+                .cursor(Cursor::Pointer)
+                .label("Archive")
+                .help("Archive")
+                .on_press(move |s: &mut State, _tx: &mut Tx| s.archive_margin_item(key))
+                .child(icon(&icons::ARCHIVE, 15.0).color(paper.muted))
+                .absolute(width - 34.0, 9.0),
+        );
+    } else if unread && !open {
+        shell = shell.child(
+            el()
+                .size(7.0, 7.0)
+                .radius(ui::RADIUS_PILL)
+                .fill(paper.accent)
+                .label("Unread")
+                .absolute(width - 25.0, 18.0),
+        );
     }
-    body = body.child(header);
-    body = body.child(
-        text_input(&comment.editor, ui_font(12.5, 400.0))
+    shell.absolute(0.0, top)
+}
+
+fn private_card(comment: &UserComment, paper: Paper, open: bool) -> Card {
+    let key = MarginKey::Private(comment.id);
+    let id = comment.id;
+    let empty = comment.editor.text.trim().is_empty();
+    let mut inner = col()
+        .w_full()
+        .gap(if open { 12.0 } else { 8.0 })
+        .child(passage_quote(&comment.anchor.quote, if open { 3 } else { 2 }, key, paper));
+    if let Some(author) = comment.author.as_deref().filter(|author| !author.is_empty()) {
+        inner = inner.child(
+            text(format!("From {author}"))
+                .font(ui_font(11.0, 400.0))
+                .color(paper.muted),
+        );
+    }
+    inner = if open {
+        let field = text_input(&comment.editor, card_font())
             .key(format!("comment-text-{id}"))
-            .label("Private comment")
-            .placeholder("Write a note…", paper.muted.alpha(0.7))
+            .label("Comment")
+            .placeholder("Add a note…", paper.muted.alpha(0.75))
             .return_inserts_newline(true)
             .w_full()
             .color(paper.ink)
             .caret(paper.accent, paper.accent.alpha(0.2))
             .on_focus_change(move |s: &mut State, focused, _tx| {
                 if focused {
-                    s.assist.open_margin = Some(key);
                     s.sidebar_focused = false;
                 }
             })
             .on_edit_opt(move |s: &mut State| s.private_comment_editor_mut(id))
-            .on_input_change(move |s: &mut State, _tx: &mut Tx| s.persist_private_comment(id)),
-    );
-    card_shell(state, key, paper.yellow_rule.alpha(0.6), paper, body)
+            .on_input_change(move |s: &mut State, _tx: &mut Tx| s.persist_private_comment(id))
+            .on_input_key(move |s: &mut State, ev, tx| {
+                if ev.key == Key::Enter && !ev.mods.shift {
+                    finish_comment(s, tx);
+                    return true;
+                }
+                false
+            });
+        inner.child(ui::composer_box(
+            field,
+            ui::composer_action(&icons::DONE, "Done", !empty, paper, finish_comment),
+            paper,
+        ))
+    } else {
+        inner.child(card_copy(&comment.editor.text, paper).max_lines(4))
+    };
+    Card { key, open, unread: false, archivable: !empty, inner }
 }
 
-fn ask_card(state: &State, comment: &ReviewComment, paper: Paper, is_open: bool) -> El {
+/// Close the card and hand the caret back to the writing.
+fn finish_comment(s: &mut State, tx: &mut Tx) {
+    s.close_margin();
+    if let Some(note) = s.notes.get(s.active) {
+        tx.focus(format!("body-{}", note.id), false);
+    }
+}
+
+/// What a closed thread shows: Matilde's latest reply, else her suggestion, else the question.
+fn thread_preview(comment: &ReviewComment) -> Option<&str> {
+    let messages = comment.messages.as_deref().unwrap_or_default();
+    if let Some(reply) = messages.iter().rev().find(|message| message.role == "assistant") {
+        return Some(&reply.text);
+    }
+    if !comment.suggestion.explanation.trim().is_empty() {
+        return Some(&comment.suggestion.explanation);
+    }
+    messages.last().map(|message| message.text.as_str())
+}
+
+fn matilde_label(paper: Paper) -> El {
+    text("Matilde").font(ui_font(13.0, 500.0)).color(paper.ink)
+}
+
+fn ask_card(state: &State, comment: &ReviewComment, paper: Paper, open: bool) -> Card {
+    let key = MarginKey::Ask(comment.id);
+    let inner = if open {
+        thread(state, comment, paper)
+    } else {
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(passage_quote(comment.quote(), 2, key, paper))
+            .child(
+                card_copy(
+                    thread_preview(comment).unwrap_or("Ask about this passage…"),
+                    paper,
+                )
+                .color(if comment.is_unread() { paper.ink } else { paper.muted })
+                .max_lines(3),
+            )
+    };
+    Card { key, open, unread: comment.is_unread(), archivable: true, inner }
+}
+
+fn thread(state: &State, comment: &ReviewComment, paper: Paper) -> El {
     let key = MarginKey::Ask(comment.id);
     let id = comment.id;
-    let highlight = state.assist.hovered_margin == Some(key) || is_open;
     let mut body = col()
         .w_full()
-        .gap(8.0)
-        .child(quote_block(
-            comment.quote(),
-            paper.accent,
-            paper.accent.alpha(0.07),
-            paper,
-        ));
-    let mut header = row().w_full().center_y().gap(8.0).child(
-        text(if comment.user_initiated == Some(true) {
-            "You asked"
-        } else {
-            "Ask Matilde"
-        })
-        .font(ui_font(11.0, 600.0))
-        .color(paper.accent)
-        .grow(1.0),
-    );
-    if comment.is_unread() {
-        header = header.child(
-            text("New")
-                .font(ui_font(10.0, 600.0))
-                .color(paper.accent)
-                .px(5.0)
-                .py(1.0)
-                .radius(999.0)
-                .fill(paper.accent.alpha(0.10)),
-        );
-    }
-    if highlight || is_open {
-        header = header.child(archive_button(key, paper));
-    }
-    body = body.child(header);
-
+        .gap(12.0)
+        .child(passage_quote(comment.quote(), 3, key, paper));
     if !comment.suggestion.explanation.trim().is_empty() {
-        body = body.child(
-            text(comment.suggestion.explanation.clone())
-                .font(ui_font(12.5, 400.0))
-                .color(paper.ink)
-                .w_full()
-                .wrap(),
-        );
+        body = body.child(card_copy(&comment.suggestion.explanation, paper));
     }
-
-    let messages = comment.messages.clone().unwrap_or_default();
-    for (index, message) in messages.iter().enumerate() {
-        let assistant = message.role == "assistant";
-        let mut msg = col().w_full().gap(3.0);
-        let mut meta = row().w_full().center_y().gap(6.0).child(
-            text(if assistant { "Matilde" } else { "You" })
-                .font(ui_font(11.0, 600.0))
-                .color(if assistant { paper.accent } else { paper.muted })
-                .grow(1.0),
-        );
-        match message.delivery.as_deref() {
-            Some("pending") => {
-                meta = meta.child(
-                    text("Sending…")
-                        .font(ui_font(10.5, 400.0))
-                        .color(paper.muted),
-                );
-                meta = meta.child(
-                    el()
-                        .px(5.0)
-                        .py(1.0)
-                        .radius(5.0)
-                        .hover(paper.ink.alpha(0.08))
-                        .cursor(rune::Cursor::Pointer)
-                        .on_press(move |s: &mut State, _tx: &mut Tx| s.cancel_reply(id))
-                        .child(text("Cancel").font(ui_font(10.5, 500.0)).color(paper.muted)),
-                );
-            }
-            Some("failed") => {
-                meta = meta.child(
-                    text("Not sent")
-                        .font(ui_font(10.5, 400.0))
-                        .color(paper.accent),
-                );
-                meta = meta.child(
-                    el()
-                        .px(5.0)
-                        .py(1.0)
-                        .radius(5.0)
-                        .hover(paper.ink.alpha(0.08))
-                        .cursor(rune::Cursor::Pointer)
-                        .on_press(move |s: &mut State, _tx: &mut Tx| s.retry_reply(id))
-                        .child(text("Retry").font(ui_font(10.5, 500.0)).color(paper.accent)),
-                );
-            }
-            _ => {}
-        }
-        msg = msg.child(meta).child(
-            text(message.text.clone())
-                .font(ui_font(12.5, 400.0))
-                .color(paper.ink)
-                .w_full()
-                .wrap(),
-        );
-        if assistant && message.replacement.is_some() {
-            let current = comment.rewrite_message_id == Some(message.id);
-            if current {
-                msg = msg.child(rewrite_box(
-                    message.replacement.as_deref().unwrap_or_default(),
-                    comment.rewrite_applies(),
-                    id,
-                    paper,
-                ));
-            }
-        }
-        let _ = index;
-        body = body.child(msg);
-    }
-
     if comment.rewrite_message_id.is_none()
         && let Some(replacement) = comment.suggestion.replacement.as_deref()
     {
-        body = body.child(rewrite_box(
-            replacement,
-            comment.rewrite_applies(),
-            id,
-            paper,
-        ));
+        body = body.child(rewrite_box(replacement, comment.rewrite_applies(), id, paper));
     }
 
-    if let Some(error) = &comment.reply_error {
+    let messages = comment.messages.as_deref().unwrap_or_default();
+    let mut previous_role = "";
+    for message in messages {
+        if message.role == "assistant" {
+            let mut reply = col().w_full().gap(4.0);
+            if previous_role != "assistant" {
+                reply = reply.child(matilde_label(paper));
+            }
+            body = body.child(reply.child(card_copy(&message.text, paper)));
+            if comment.rewrite_message_id == Some(message.id)
+                && let Some(replacement) = message.replacement.as_deref()
+            {
+                body = body.child(rewrite_box(replacement, comment.rewrite_applies(), id, paper));
+            }
+        } else {
+            body = body.child(
+                row().w_full().justify_end().pl(28.0).child(
+                    text(message.text.clone())
+                        .font(card_font())
+                        .color(paper.ink)
+                        .min_w(0.0)
+                        .wrap()
+                        .px(11.0)
+                        .py(7.0)
+                        .radius(12.0)
+                        .fill(paper.accent.alpha(0.09)),
+                ),
+            );
+        }
+        previous_role = &message.role;
+    }
+
+    let delivery = messages.last().and_then(|message| message.delivery.as_deref());
+    let pending = delivery == Some("pending");
+    if pending {
         body = body.child(
-            text(error.clone())
-                .font(ui_font(11.5, 400.0))
-                .color(paper.accent)
+            col().w_full().gap(4.0).child(matilde_label(paper)).child(
+                text("Thinking…").font(card_font()).color(paper.muted),
+            ),
+        );
+    } else if delivery == Some("failed") || comment.reply_error.is_some() {
+        body = body.child(
+            row()
                 .w_full()
-                .wrap(),
+                .gap(8.0)
+                .items_start()
+                .child(
+                    text(
+                        comment
+                            .reply_error
+                            .clone()
+                            .unwrap_or_else(|| "No reply yet.".to_string()),
+                    )
+                    .font(ui_font(12.0, 400.0))
+                    .color(paper.muted)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+                )
+                .child(ui::link_button("Retry", paper, move |s: &mut State, _tx| {
+                    s.retry_reply(id);
+                })),
         );
     }
 
-    let composer_text = state.assist.composer_text(id);
-    let composer = row()
+    let composer = state.assist.composer_text(id);
+    let field = text_input(composer, card_font())
+        .key(format!("ask-composer-{id}"))
+        .label("Reply to Matilde")
+        .placeholder(
+            if messages.is_empty() { "How can I help with this passage?" } else { "Reply…" },
+            paper.muted.alpha(0.75),
+        )
+        .w_full()
+        .color(paper.ink)
+        .caret(paper.accent, paper.accent.alpha(0.2))
+        .on_focus_change(move |s: &mut State, focused, _tx| {
+            if focused {
+                s.sidebar_focused = false;
+            }
+        })
+        .on_edit_opt(move |s: &mut State| Some(s.assist.composer_mut(id)))
+        .on_input_key(move |s: &mut State, ev, tx| {
+            if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.cmd {
+                s.send_reply(id, tx);
+                return true;
+            }
+            false
+        });
+    let action = if pending {
+        ui::composer_action(&icons::STOP_REPLY, "Cancel", true, paper, move |s, _tx| {
+            s.cancel_reply(id);
+        })
+    } else {
+        ui::composer_action(
+            &icons::SEND,
+            "Send",
+            !composer.text.trim().is_empty(),
+            paper,
+            move |s, tx| {
+                s.send_reply(id, tx);
+            },
+        )
+    };
+    body.child(ui::composer_box(field, action, paper))
+}
+
+/// A suggested rewrite where it was offered in the thread, with Accept inside it.
+fn rewrite_box(replacement: &str, applies: bool, comment_id: Uuid, paper: Paper) -> El {
+    let mut heading = row().w_full().min_h(24.0).center_y().gap(8.0).child(
+        text("Suggested rewrite")
+            .font(ui_font(12.0, 500.0))
+            .color(paper.muted)
+            .grow(1.0),
+    );
+    heading = heading.child(if applies {
+        row()
+            .h(24.0)
+            .px(9.0)
+            .gap(4.0)
+            .center_y()
+            .radius(ui::RADIUS_PILL)
+            .fill(paper.bg)
+            .border(1.0, paper.ink.alpha(0.12))
+            .hover(paper.ink.alpha(0.06))
+            .cursor(Cursor::Pointer)
+            .label("Accept rewrite")
+            .on_press(move |s: &mut State, _tx: &mut Tx| {
+                s.accept_rewrite(comment_id);
+            })
+            .child(icon(&icons::CHECK, 13.0).color(paper.accent))
+            .child(text("Accept").font(ui_font(12.0, 500.0)).color(paper.accent))
+    } else {
+        text("Passage changed")
+            .font(ui_font(11.0, 400.0))
+            .color(paper.muted)
+    });
+    let copy = if replacement.is_empty() { "Remove this passage" } else { replacement };
+    col()
         .w_full()
         .gap(6.0)
-        .px(8.0)
-        .py(6.0)
-        .radius(8.0)
-        .fill(paper.sidebar)
-        .border(1.0, paper.hairline)
-        .center_y()
-        .child(
-            text_input(composer_text, ui_font(12.5, 400.0))
-                .key(format!("ask-composer-{id}"))
-                .label("Reply to Matilde")
-                .placeholder(if comment.user_initiated == Some(true) {
-                    "Ask Matilde…"
-                } else {
-                    "Reply to Matilde…"
-                }, paper.muted.alpha(0.75))
-                .single_line()
-                .grow(1.0)
-                .min_w(0.0)
-                .color(paper.ink)
-                .caret(paper.accent, paper.accent.alpha(0.2))
-                .on_focus_change(move |s: &mut State, focused, _tx| {
-                    if focused {
-                        s.assist.open_thread = Some(id);
-                        s.assist.open_margin = Some(key);
-                        s.sidebar_focused = false;
-                    }
-                })
-                .on_edit_opt(move |s: &mut State| Some(s.assist.composer_mut(id)))
-                .on_input_key(move |s: &mut State, ev, tx| {
-                    if ev.key == Key::Enter && !ev.mods.shift && ev.mods.cmd == false {
-                        s.send_reply(id, tx);
-                        return true;
-                    }
-                    false
-                }),
-        )
-        .child(
-            el()
-                .px(8.0)
-                .py(3.0)
-                .radius(6.0)
-                .fill(paper.button_bg)
-                .cursor(rune::Cursor::Pointer)
-                .press_scale(0.97)
-                .on_press(move |s: &mut State, tx: &mut Tx| s.send_reply(id, tx))
-                .child(text("Send").font(ui_font(11.0, 500.0)).color(paper.button_ink)),
-        );
-    body = body.child(composer);
-    card_shell(state, key, paper.accent.alpha(0.45), paper, body)
+        .px(12.0)
+        .py(10.0)
+        .radius(ui::RADIUS_MD)
+        .fill(paper.ink.alpha(0.045))
+        .child(heading)
+        .child(card_copy(copy, paper))
 }
 
-fn rewrite_box(replacement: &str, applies: bool, comment_id: Uuid, paper: Paper) -> El {
-    let mut box_row = row()
-        .w_full()
-        .gap(8.0)
-        .px(8.0)
-        .py(6.0)
-        .radius(7.0)
-        .fill(paper.sidebar)
-        .border(1.0, paper.hairline)
-        .items_center()
-        .child(
-            text(replacement.to_string())
-                .font(serif(12.5, 400.0, 18.0))
-                .color(paper.ink.alpha(0.9))
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
-        );
-    if applies {
-        box_row = box_row.child(
-            el()
-                .px(8.0)
-                .py(3.0)
-                .radius(6.0)
-                .fill(paper.button_bg)
-                .cursor(rune::Cursor::Pointer)
-                .press_scale(0.97)
-                .on_press(move |s: &mut State, _tx: &mut Tx| { s.accept_rewrite(comment_id); })
-                .child(text("Accept").font(ui_font(11.0, 500.0)).color(paper.button_ink)),
-        );
-    } else {
-        box_row = box_row.child(
-            text("Passage changed")
-                .font(ui_font(10.5, 400.0))
-                .color(paper.muted),
-        );
+// ---------------------------------------------------------------------------
+// Margin
+// ---------------------------------------------------------------------------
+
+/// Where each card goes, given the y of its passage and its height, in passage order. A card sits
+/// level with its passage unless the one above is in the way; the open card keeps its place and
+/// the ones above it make room instead.
+fn stack_cards(anchors: &[f32], heights: &[f32], open: Option<usize>) -> Vec<f32> {
+    let mut tops = Vec::with_capacity(anchors.len());
+    let mut edge = CARD_MIN_TOP;
+    for (anchor, height) in anchors.iter().zip(heights) {
+        let top = anchor.max(edge);
+        tops.push(top);
+        edge = top + height + CARD_GAP;
     }
-    box_row
+    let Some(open) = open.filter(|index| *index < tops.len()) else {
+        return tops;
+    };
+    let room_above: f32 = heights[..open].iter().map(|height| height + CARD_GAP).sum();
+    tops[open] = anchors[open].max(CARD_MIN_TOP + room_above);
+    for index in (0..open).rev() {
+        tops[index] = tops[index].min(tops[index + 1] - CARD_GAP - heights[index]);
+    }
+    for index in open + 1..tops.len() {
+        tops[index] = anchors[index].max(tops[index - 1] + heights[index - 1] + CARD_GAP);
+    }
+    tops
 }
 
-/// The unified right-margin column: private comments and Ask Matilde threads.
-pub fn margin_column(state: &State, note_index: usize, paper: Paper) -> El {
+/// The right-margin column: private comments and Ask Matilde threads, each beside its passage.
+/// Everything is read from the page's own layout, so the cards follow edits, wrapping and window
+/// size in the same frame and scroll with the text.
+pub fn margin_column(state: &State, cx: &Cx<State>, note_index: usize, paper: Paper) -> El {
     let Some(note) = state.notes.get(note_index) else {
         return el();
     };
+    let wide = cx
+        .layout_with("page-group", |rect| rect[2] >= WIDE_PAGE)
+        .unwrap_or(false);
+    let width = if wide { CARD_WIDTH_WIDE } else { CARD_WIDTH };
+    let page_top = cx.layout_with("page-group", |rect| rect[1]).unwrap_or(0.0);
+
     let items = margin_items(note);
-    let mut cards = col().key("margin-column").w(280.0).pt(142.0).gap(14.0);
-    for (key, item) in items {
+    let mut anchors = Vec::with_capacity(items.len());
+    let mut heights = Vec::with_capacity(items.len());
+    let mut last_anchor = CARD_MIN_TOP;
+    for (key, _) in &items {
+        if let Some(rect) = cx.layout(&passage_key(*key)) {
+            last_anchor = rect[1] - page_top - CARD_LIFT;
+        }
+        anchors.push(last_anchor);
+        heights.push(cx.layout_size(&card_key(*key)).map_or(110.0, |size| size[1]));
+    }
+    let open = items
+        .iter()
+        .position(|(key, _)| state.assist.open_margin == Some(*key));
+    let tops = stack_cards(&anchors, &heights, open);
+    let bottom = tops
+        .iter()
+        .zip(&heights)
+        .map(|(top, height)| top + height)
+        .fold(0.0, f32::max);
+
+    // The column itself never fades, otherwise the cards inside inherit a slow half-opacity.
+    let mut column = ui::floating(el())
+        .key("margin-column")
+        .w(width)
+        .min_w(width)
+        .h(bottom + 96.0);
+    for ((key, item), top) in items.into_iter().zip(tops) {
         let is_open = state.assist.open_margin == Some(key);
         let card = match item {
-            MarginItem::Private(comment) => private_card(state, comment, paper, is_open),
+            MarginItem::Private(comment) => private_card(comment, paper, is_open),
             MarginItem::Ask(comment) => ask_card(state, comment, paper, is_open),
         };
-        cards = cards.child(card);
+        column = column.child(card_shell(state, card, top, width, paper));
     }
-    cards
+    column
 }
-
 
 /// Deterministic sample comments for headless scenes: one Ask Matilde thread and one
 /// private note where the legacy sample notes carry comments.
@@ -1820,4 +1973,15 @@ mod tests {
         assert_eq!(workspace.user_comments(&draft.id).unwrap()[0].anchor.location, 11);
     }
 
+    #[test]
+    fn cards_sit_at_their_passage_and_make_room_for_the_open_one() {
+        // Far apart: each card is level with its passage.
+        assert_eq!(stack_cards(&[100.0, 400.0], &[80.0, 80.0], None), [100.0, 400.0]);
+        // Close together: the second moves down.
+        assert_eq!(stack_cards(&[100.0, 120.0], &[80.0, 80.0], None), [100.0, 192.0]);
+        // Opening the second keeps it level and lifts the first.
+        assert_eq!(stack_cards(&[300.0, 320.0], &[80.0, 80.0], Some(1)), [228.0, 320.0]);
+        // Near the top there is no room above, so nothing overlaps or leaves the page.
+        assert_eq!(stack_cards(&[60.0, 70.0], &[80.0, 80.0], Some(1)), [56.0, 148.0]);
+    }
 }

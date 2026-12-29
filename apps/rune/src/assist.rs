@@ -24,7 +24,6 @@ use crate::comments::{
 };
 use crate::icons;
 use crate::model::{State, relative_time};
-use crate::shaders;
 use crate::ui;
 use crate::theme::{Paper, serif, ui_font};
 use crate::workspace::{Workspace, now_seconds};
@@ -2531,6 +2530,32 @@ impl State {
         self.notes.get(self.active)?.reviews.get(review)?.comments.get(comment)
     }
 
+    /// Drop a thread the writer started but never asked anything in.
+    pub fn discard_empty_thread(&mut self, comment_id: Uuid) {
+        let drafted = self
+            .assist
+            .composers
+            .get(&comment_id)
+            .is_some_and(|composer| !composer.text.trim().is_empty());
+        let empty = self.comment_by_id(comment_id).is_some_and(|comment| {
+            comment.user_initiated == Some(true)
+                && comment.messages.as_ref().is_none_or(|messages| messages.is_empty())
+                && comment.suggestion.replacement.is_none()
+        });
+        if drafted || !empty {
+            return;
+        }
+        let Some((review_index, comment_index)) = self.comment_location(comment_id) else {
+            return;
+        };
+        self.assist.composers.remove(&comment_id);
+        if let Some(note) = self.notes.get_mut(self.active) {
+            note.reviews[review_index].comments.remove(comment_index);
+            let review = note.reviews[review_index].clone();
+            self.persist_review(&review);
+        }
+    }
+
     pub fn open_ask_thread(&mut self, comment_id: Uuid) {
         self.assist.open_thread = Some(comment_id);
         self.assist.open_margin = Some(MarginKey::Ask(comment_id));
@@ -2559,6 +2584,7 @@ impl State {
 
     /// Create (or reopen) an exact anchored Ask Matilde thread without sending anything.
     pub fn begin_selection_thread(&mut self, range: std::ops::Range<usize>) -> Option<Uuid> {
+        self.close_margin();
         let Some(input) = self.assist_input() else {
             return None;
         };
@@ -3013,239 +3039,64 @@ impl State {
 // Settings, history and selection surfaces
 // ---------------------------------------------------------------------------
 
-fn small_button(label: &str, paper: Paper, on_press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    el()
-        .px(12.0)
-        .py(6.0)
-        .radius(8.0)
-        .fill(paper.button_bg)
-        .hover(paper.button_bg.alpha(0.88))
-        .press_scale(0.97)
-        .cursor(rune::Cursor::Pointer)
-        .on_press(on_press)
-        .child(text(label).font(ui_font(12.0, 500.0)).color(paper.button_ink))
-}
-
-fn quiet_button(label: &str, paper: Paper, on_press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    el()
-        .px(10.0)
-        .py(6.0)
-        .radius(8.0)
-        .hover(paper.ink.alpha(0.07))
-        .cursor(rune::Cursor::Pointer)
-        .on_press(on_press)
-        .child(text(label).font(ui_font(12.0, 500.0)).color(paper.muted))
-}
-
-fn modal_backdrop(dark: bool, content: El, close: impl Fn(&mut State) + 'static) -> El {
-    let dim = if dark {
-        rune::Color::srgba_u8(0, 0, 0, 28)
-    } else {
-        rune::Color::srgba_u8(56, 36, 18, 28)
-    };
-    col()
-        .key("assist-modal-backdrop")
-        .w_full()
-        .h_full()
-        .fill(dim)
-        .items_center()
-        .justify_center()
-        .modal(true, close)
-        .child(content)
-        .absolute(0.0, 0.0)
-}
-
 pub fn settings_modal(s: &State, p: Paper, dark: bool) -> El {
     let settings = &s.assist.settings;
-    let title = row()
-        .w_full()
-        .center_y()
-        .child(
-            text("Ask Matilde")
-                .font(serif(22.0, 600.0, 28.0))
-                .color(p.ink)
-                .grow(1.0),
-        )
-        .child(
-            el()
-                .size(28.0, 28.0)
-                .center()
-                .radius(7.0)
-                .hover(p.ink.alpha(0.07))
-                .cursor(rune::Cursor::Pointer)
-                .on_press(|s: &mut State, _tx: &mut Tx| s.assist.settings.open = false)
-                .child(icon(&icons::CLOSE, 15.0).color(p.muted)),
-        );
-
     let key_placeholder = if s.assist.key_present {
-        "Saved — leave blank to keep it"
+        "Saved. Leave blank to keep it"
     } else {
         "Paste your Langdock API key"
     };
-    let key_field = col()
-        .w_full()
-        .gap(5.0)
-        .child(
-            text("Langdock API key")
-                .font(ui_font(11.5, 600.0))
-                .color(p.muted),
+    let key_input = ui::style_input(text_input(&settings.api_key, ui::body_font()), p)
+        .key("settings-api-key")
+        .label("Langdock API key")
+        .placeholder(key_placeholder, p.muted.alpha(0.7))
+        .single_line()
+        .secure()
+        .on_edit(|s: &mut State| &mut s.assist.settings.api_key);
+    let model_input = ui::style_input(text_input(&settings.model, ui::body_font()), p)
+        .key("settings-model")
+        .label("Langdock model")
+        .placeholder("Model ID from Langdock", p.muted.alpha(0.7))
+        .single_line()
+        .on_edit(|s: &mut State| &mut s.assist.settings.model);
+    let guidance_input = ui::style_input(text_input(&settings.guidance, ui::body_font()), p)
+        .key("settings-guidance")
+        .label("Ask Matilde guidance")
+        .placeholder("How should Matilde read your writing?", p.muted.alpha(0.7))
+        .return_inserts_newline(true)
+        .min_h(92.0)
+        .on_edit(|s: &mut State| &mut s.assist.settings.guidance);
+    let reset = ui::link_button("Reset to default", p, |s: &mut State, _tx| {
+        s.assist.settings.guidance =
+            TextEdit::new(DEFAULT_GUIDANCE).with_return_inserts_newline(true);
+    });
+    let remove_key = s
+        .assist
+        .key_present
+        .then(|| ui::ghost_button("Remove key", p, |s: &mut State, _tx| s.remove_api_key()));
+
+    ui::Dialog::new("assist-settings", "Ask Matilde")
+        .wide()
+        .subtitle("Connect Langdock to get comments on your writing.")
+        .section(ui::field("Langdock API key", None, key_input, settings.api_key.focused, p))
+        .section(ui::field("Model", None, model_input, settings.model.focused, p))
+        .section(ui::field("Guidance", Some(reset), guidance_input, settings.guidance.focused, p))
+        .section(ui::caption(
+            "Only this draft’s title, goal, text and comments go to Langdock. Other drafts, your stash and images stay on your Mac, and your key is kept in Keychain.",
+            p,
+        ))
+        .error(settings.status.as_deref())
+        .footer(
+            remove_key,
+            vec![
+                ui::ghost_button("Cancel", p, |s: &mut State, _tx| s.assist.settings.open = false),
+                ui::primary_button("Save", true, p, |s: &mut State, _tx| s.save_settings()),
+            ],
         )
-        .child(
-            text_input(&settings.api_key, ui_font(13.0, 400.0))
-                .key("settings-api-key")
-                .label("Langdock API key")
-                .placeholder(key_placeholder, p.muted.alpha(0.65))
-                .single_line()
-                .secure()
-                .w_full()
-                .color(p.ink)
-                .caret(p.accent, p.accent.alpha(0.2))
-                .on_edit(|s: &mut State| &mut s.assist.settings.api_key),
-        );
-
-    let model_field = col()
-        .w_full()
-        .gap(5.0)
-        .child(
-            text("Model")
-                .font(ui_font(11.5, 600.0))
-                .color(p.muted),
-        )
-        .child(
-            text_input(&settings.model, ui_font(13.0, 400.0))
-                .key("settings-model")
-                .label("Langdock model")
-                .placeholder("Model ID from Langdock", p.muted.alpha(0.65))
-                .single_line()
-                .w_full()
-                .color(p.ink)
-                .caret(p.accent, p.accent.alpha(0.2))
-                .on_edit(|s: &mut State| &mut s.assist.settings.model),
-        );
-
-    let guidance_field = col()
-        .w_full()
-        .gap(5.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(
-                    text("Guidance")
-                        .font(ui_font(11.5, 600.0))
-                        .color(p.muted)
-                        .grow(1.0),
-                )
-                .child(
-                    el()
-                        .px(8.0)
-                        .py(3.0)
-                        .radius(6.0)
-                        .hover(p.ink.alpha(0.06))
-                        .cursor(rune::Cursor::Pointer)
-                        .on_press(|s: &mut State, _tx: &mut Tx| {
-                            s.assist.settings.guidance = TextEdit::new(DEFAULT_GUIDANCE)
-                                .with_return_inserts_newline(true);
-                        })
-                        .child(
-                            text("Reset to default")
-                                .font(ui_font(11.0, 500.0))
-                                .color(p.muted),
-                        ),
-                ),
-        )
-        .child(
-            text_input(&settings.guidance, ui_font(12.5, 400.0))
-                .key("settings-guidance")
-                .label("Ask Matilde guidance")
-                .placeholder(DEFAULT_GUIDANCE, p.muted.alpha(0.65))
-                .return_inserts_newline(true)
-                .w_full()
-                .min_h(112.0)
-                .color(p.ink)
-                .caret(p.accent, p.accent.alpha(0.2))
-                .on_edit(|s: &mut State| &mut s.assist.settings.guidance),
-        );
-
-    let hint = text("The fixed task, safety boundary and JSON response format always stay appended after your guidance. Reviews and replies send only this draft’s title, goal, body and existing comments to Langdock; other drafts, the stash and image files are not sent. Your key is kept in Keychain on macOS.")
-        .font(ui_font(11.0, 400.0))
-        .color(p.muted.alpha(0.9))
-        .w_full()
-        .wrap();
-
-    let mut buttons = row().w_full().gap(8.0).center_y();
-    if s.assist.key_present {
-        buttons = buttons.child(
-            el()
-                .px(8.0)
-                .py(5.0)
-                .radius(7.0)
-                .hover(p.ink.alpha(0.06))
-                .cursor(rune::Cursor::Pointer)
-                .on_press(|s: &mut State, _tx: &mut Tx| s.remove_api_key())
-                .child(text("Remove key").font(ui_font(11.5, 500.0)).color(p.muted)),
-        );
-    }
-    buttons = buttons
-        .child(el().grow(1.0))
-        .child(quiet_button("Cancel", p, |s: &mut State, _tx: &mut Tx| {
-            s.assist.settings.open = false;
-        }))
-        .child(small_button("Save", p, |s: &mut State, _tx: &mut Tx| s.save_settings()));
-
-    let mut panel = col()
-        .key("assist-settings-panel")
-        .w(560.0)
-        .padding(22.0)
-        .gap(14.0)
-        .radius(14.0)
-        .fill(p.frost_fill)
-        .backdrop_blur(crate::shaders::frosted_blur())
-        .border_gradient(1.0, p.frost_border_top, p.frost_border_bottom)
-        .box_shadow(crate::shaders::inner_highlight(p.frost_highlight))
-        .box_shadow(crate::shaders::inner_depth(p.frost_depth))
-        .shadow(1.0, 3.0, p.shadow.alpha(0.22))
-        .shadow(12.0, 44.0, p.shadow.alpha(0.28))
-        .child(title)
-        .child(key_field)
-        .child(model_field)
-        .child(guidance_field)
-        .child(hint);
-    if let Some(status) = &settings.status {
-        panel = panel.child(
-            text(status.clone())
-                .font(ui_font(11.5, 500.0))
-                .color(p.accent)
-                .w_full()
-                .wrap(),
-        );
-    }
-    panel = panel.child(buttons);
-    modal_backdrop(dark, panel, |s: &mut State| {
-        s.assist.settings.open = false;
-    })
+        .build(p, dark, |s: &mut State| s.assist.settings.open = false)
 }
 
 pub fn history_modal(s: &State, p: Paper, dark: bool) -> El {
-    let title = row()
-        .w_full()
-        .center_y()
-        .child(
-            text("Ask Matilde history")
-                .font(serif(22.0, 600.0, 28.0))
-                .color(p.ink)
-                .grow(1.0),
-        )
-        .child(
-            el()
-                .size(28.0, 28.0)
-                .center()
-                .radius(7.0)
-                .hover(p.ink.alpha(0.07))
-                .cursor(rune::Cursor::Pointer)
-                .on_press(|s: &mut State, _tx: &mut Tx| s.assist.history_open = false)
-                .child(icon(&icons::CLOSE, 15.0).color(p.muted)),
-        );
     let mut list = col().w_full().gap(10.0);
     let now = now_seconds();
     if let Some(note) = s.notes.get(s.active) {
@@ -3260,9 +3111,9 @@ pub fn history_modal(s: &State, p: Paper, dark: bool) -> El {
             let mut card = col()
                 .w_full()
                 .gap(6.0)
-                .padding(10.0)
-                .radius(9.0)
-                .fill(p.card)
+                .padding(ui::SPACE_MD)
+                .radius(ui::RADIUS_LG)
+                .fill(p.sidebar)
                 .border(1.0, p.hairline);
             card = card.child(
                 row()
@@ -3330,24 +3181,11 @@ pub fn history_modal(s: &State, p: Paper, dark: bool) -> El {
             list = list.child(card);
         }
     }
-    let panel = col()
-        .key("assist-history-panel")
-        .w(580.0)
-        .gap(14.0)
-        .padding(22.0)
-        .radius(14.0)
-        .fill(p.frost_fill)
-        .backdrop_blur(crate::shaders::frosted_blur())
-        .border_gradient(1.0, p.frost_border_top, p.frost_border_bottom)
-        .box_shadow(crate::shaders::inner_highlight(p.frost_highlight))
-        .box_shadow(crate::shaders::inner_depth(p.frost_depth))
-        .shadow(1.0, 3.0, p.shadow.alpha(0.22))
-        .shadow(12.0, 44.0, p.shadow.alpha(0.28))
-        .child(title)
-        .child(list.scroll(rune::ScrollSpec::default()).max_h(520.0));
-    modal_backdrop(dark, panel, |s: &mut State| {
-        s.assist.history_open = false;
-    })
+    ui::Dialog::new("assist-history", "Review history")
+        .wide()
+        .subtitle("Earlier comments from Matilde on this draft.")
+        .section(list.scroll(rune::ScrollSpec::default()).max_h(460.0))
+        .build(p, dark, |s: &mut State| s.assist.history_open = false)
 }
 
 /// One compact floating pill ("Ask Matilde | Comment") anchored just above the selected text.
@@ -3408,15 +3246,13 @@ pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
     });
 
     Some(
-        row()
+        ui::floating(row())
             .key("selection-pill")
             .h(30.0)
             .radius(ui::RADIUS_PILL)
-            .fill(p.frost_fill)
-            .backdrop_blur(shaders::frosted_blur())
-            .border(1.0, p.hairline)
-            .shadow(1.0, 3.0, p.shadow.alpha(0.20))
-            .shadow(8.0, 22.0, p.shadow.alpha(0.22))
+            .fill(p.card)
+            .border(1.0, p.ink.alpha(0.11))
+            .shadow(3.0, 12.0, p.shadow.alpha(0.11))
             .center_y()
             .clip_rounded(ui::RADIUS_PILL)
             .child(ask)

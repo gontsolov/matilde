@@ -6,14 +6,12 @@
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Weekday};
 use rune::canvas;
 use rune::shape::Shape;
-use rune::{
-    Color, Curve, Cursor, Easing, El, Key, TextEdit, Transition, col, el, icon, row, text,
-    text_input,
-};
+use rune::{Cursor, El, Key, TextEdit, col, el, row, text, text_input};
 
-use crate::icons;
+use crate::model::State;
 use crate::shaders;
 use crate::theme::{BUTTON_MOTION, Paper, serif, ui_font};
+use crate::ui;
 use crate::workspace::{Result, Workspace};
 
 // MARK: - Word counting
@@ -621,6 +619,7 @@ pub mod copy {
     pub const SETUP_TITLE: &str = "Writing session";
     pub const SETUP_PROMISE: &str = "Comments step aside, and Matilde stays quiet until you ask.";
     pub const NO_GOAL: &str = "Just write";
+    pub const GOAL: &str = "Goal";
     pub const TIME_GOAL: &str = "Time";
     pub const WORD_GOAL: &str = "Words";
     pub const CUSTOM: &str = "Custom";
@@ -867,257 +866,133 @@ impl SessionController {
 
 // MARK: - Views
 
-/// The setup, summary and week modals. Callers place it above the editor when open.
+/// The setup, summary and week dialogs. Callers place it above the editor when open.
 pub fn session_overlay(s: &SessionController, p: Paper, dark: bool) -> El {
-    let dim = if dark { Color::srgba_u8(0, 0, 0, 40) } else { Color::srgba_u8(56, 36, 18, 28) };
-    let panel = col()
-        .key(format!("session-panel-{:?}", s.modal))
-        .w(440.0)
-        .radius(16.0)
-        .fill(p.frost_fill)
-        .backdrop_blur(shaders::frosted_blur())
-        .border_gradient(1.0, p.frost_border_top, p.frost_border_bottom)
-        .box_shadow(shaders::inner_highlight(p.frost_highlight))
-        .box_shadow(shaders::inner_depth(p.frost_depth))
-        .shadow(1.0, 3.0, p.shadow.alpha(if dark { 0.45 } else { 0.14 }))
-        .shadow(14.0, 52.0, p.shadow.alpha(if dark { 0.50 } else { 0.22 }))
-        .clip_rounded(16.0)
-        .padding(26.0)
-        .gap(14.0)
-        .transition(Transition::scale(0.97))
-        .transition_motion(
-            Curve::tween(0.18, Easing::EASE_OUT),
-            Curve::tween(0.12, Easing::EASE_IN),
-        )
-        .child(match s.modal {
-            SessionModal::Setup => setup_content(s, p),
-            SessionModal::Summary => summary_content(s, p),
-            SessionModal::Week => week_content(s, p),
-            SessionModal::None => el(),
-        });
-
-    col()
-        .key("session-backdrop")
-        .w_full()
-        .h_full()
-        .fill(dim)
-        .items_center()
-        .pt(96.0)
-        .transition(Transition::opacity())
-        .transition_motion(
-            Curve::tween(0.16, Easing::EASE_OUT),
-            Curve::tween(0.10, Easing::EASE_IN),
-        )
-        .modal(true, |s: &mut crate::model::State| s.session.close_modal())
-        .on_key_preview(handle_session_key)
-        .child(panel)
-        .absolute(0.0, 0.0)
+    match s.modal {
+        SessionModal::Setup => setup_dialog(s, p),
+        SessionModal::Summary => summary_dialog(s, p),
+        SessionModal::Week => week_dialog(s, p),
+        SessionModal::None => return el(),
+    }
+    .on_key(handle_session_key)
+    .build(p, dark, |s: &mut State| s.session.close_modal())
 }
 
-fn setup_content(s: &SessionController, p: Paper) -> El {
-    let choice = |goal: SessionGoal, label: String, current: bool, p: Paper| -> El {
-        el()
-            .key(format!("session-goal-{label}"))
-            .px(14.0)
-            .py(8.0)
-            .radius(999.0)
-            .fill(if current { p.button_bg } else { p.ink.alpha(0.05) })
-            .hover(if current { p.button_bg } else { p.ink.alpha(0.10) })
-            .press_scale(0.97)
-            .motion(BUTTON_MOTION)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut crate::model::State, _tx: &mut rune::Tx| s.session.goal = goal)
-            .child(
-                text(label)
-                    .font(ui_font(12.5, 500.0))
-                    .color(if current { p.button_ink } else { p.ink.alpha(0.85) }),
-            )
+fn setup_dialog(s: &SessionController, p: Paper) -> ui::Dialog {
+    let choice = |goal: SessionGoal, label: String| -> El {
+        ui::choice_chip(&label, s.goal == goal && !s.show_custom, p, move |s: &mut State, _tx| {
+            s.session.goal = goal;
+            s.session.show_custom = false;
+        })
+    };
+    let group = |label: &str| {
+        row()
+            .w_full()
+            .gap(ui::SPACE_SM)
+            .center_y()
+            .child(ui::field_label(label, p).w(52.0))
     };
 
-    let mut time_row = row().w_full().gap(8.0).center_y().child(
-        text(copy::TIME_GOAL)
-            .font(ui_font(11.5, 600.0))
-            .color(p.muted)
-            .w(56.0),
-    );
+    let mut time_row = group(copy::TIME_GOAL);
     for minutes in SessionGoal::MINUTE_PRESETS {
-        let goal = SessionGoal::Minutes(minutes);
-        time_row = time_row.child(choice(goal, format!("{minutes} min"), s.goal == goal, p));
+        time_row = time_row.child(choice(SessionGoal::Minutes(minutes), format!("{minutes} min")));
     }
-    let mut word_row = row().w_full().gap(8.0).center_y().child(
-        text(copy::WORD_GOAL)
-            .font(ui_font(11.5, 600.0))
-            .color(p.muted)
-            .w(56.0),
-    );
+    let mut word_row = group(copy::WORD_GOAL);
     for words in SessionGoal::WORD_PRESETS {
-        let goal = SessionGoal::Words(words);
-        word_row = word_row.child(choice(goal, format!("+{words} words"), s.goal == goal, p));
+        word_row = word_row.child(choice(SessionGoal::Words(words), format!("+{words}")));
     }
-
-    let mut content = col()
-        .key("session-setup")
+    let open_row = group(copy::GOAL)
+        .child(choice(SessionGoal::None, copy::NO_GOAL.to_string()))
+        .child(ui::choice_chip(copy::CUSTOM, s.show_custom, p, |s: &mut State, _tx| {
+            s.session.show_custom = !s.session.show_custom;
+        }));
+    let mut goals = col()
         .w_full()
-        .gap(14.0)
-        .transition(Transition::opacity())
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .child(icon(&icons::HOURGLASS, 22.0).color(p.ink.alpha(0.8)))
-                .child(text(copy::SETUP_TITLE).font(serif(23.0, 600.0, 28.0)).color(p.ink).grow(1.0)),
-        )
-        .child(
-            text(copy::SETUP_PROMISE)
-                .font(serif(14.5, 400.0, 21.0).italic())
-                .color(p.muted)
-                .w_full()
-                .wrap(),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(choice(SessionGoal::None, copy::NO_GOAL.to_string(), s.goal == SessionGoal::None, p))
-                .child(
-                    el()
-                        .key("session-goal-custom")
-                        .px(14.0)
-                        .py(8.0)
-                        .radius(999.0)
-                        .fill(if s.show_custom { p.button_bg } else { p.ink.alpha(0.05) })
-                        .hover(p.ink.alpha(0.10))
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut crate::model::State, _tx: &mut rune::Tx| {
-                            s.session.show_custom = !s.session.show_custom;
-                        })
-                        .child(
-                            text(copy::CUSTOM)
-                                .font(ui_font(12.5, 500.0))
-                                .color(if s.show_custom { p.button_ink } else { p.ink.alpha(0.85) }),
-                        ),
-                ),
-        )
+        .gap(ui::SPACE_MD)
+        .child(open_row)
         .child(time_row)
         .child(word_row);
 
     if s.show_custom {
-        let minutes_input = text_input(&s.custom_minutes, ui_font(13.0, 400.0))
+        let minutes_input = ui::style_input(text_input(&s.custom_minutes, ui::body_font()), p)
             .key("session-custom-minutes")
             .label("Custom minutes")
-            .placeholder("minutes", p.muted.alpha(0.6))
+            .placeholder("Minutes", p.muted.alpha(0.7))
             .single_line()
-            .w(110.0)
-            .color(p.ink)
-            .caret(p.accent, p.accent.alpha(0.2))
-            .on_edit(|s: &mut crate::model::State| &mut s.session.custom_minutes);
-        let words_input = text_input(&s.custom_words, ui_font(13.0, 400.0))
+            .on_edit(|s: &mut State| &mut s.session.custom_minutes);
+        let words_input = ui::style_input(text_input(&s.custom_words, ui::body_font()), p)
             .key("session-custom-words")
             .label("Custom words")
-            .placeholder("words", p.muted.alpha(0.6))
+            .placeholder("Words", p.muted.alpha(0.7))
             .single_line()
-            .w(110.0)
-            .color(p.ink)
-            .caret(p.accent, p.accent.alpha(0.2))
-            .on_edit(|s: &mut crate::model::State| &mut s.session.custom_words);
-        content = content.child(
+            .on_edit(|s: &mut State| &mut s.session.custom_words);
+        goals = goals.child(
             row()
                 .w_full()
-                .gap(10.0)
+                .gap(ui::SPACE_SM)
                 .center_y()
                 .child(
-                    el().px(10.0).py(6.0).radius(9.0).fill(p.card).border(1.0, p.hairline).child(minutes_input),
+                    el().grow(1.0).min_w(0.0)
+                        .child(ui::input_box(minutes_input, s.custom_minutes.focused, p)),
                 )
                 .child(
-                    el().px(10.0).py(6.0).radius(9.0).fill(p.card).border(1.0, p.hairline).child(words_input),
+                    el().grow(1.0).min_w(0.0)
+                        .child(ui::input_box(words_input, s.custom_words.focused, p)),
                 )
-                .child(session_primary_button("Use", p, |s: &mut crate::model::State, _tx: &mut rune::Tx| {
-                    s.session.apply_custom();
-                })),
+                .child(ui::ghost_button("Use", p, |s: &mut State, _tx| s.session.apply_custom())),
         );
     }
 
-    let label = format!("Start · {}", copy::goal_label(s.goal));
-    content.child(session_primary_button(&label, p, |s: &mut crate::model::State, tx| {
-        s.start_writing_session(tx);
-    }))
+    ui::Dialog::new("session", copy::SETUP_TITLE)
+        .subtitle(copy::SETUP_PROMISE)
+        .section(goals)
+        .footer(
+            None,
+            vec![
+                ui::ghost_button("Cancel", p, |s: &mut State, _tx| s.session.close_modal()),
+                ui::primary_button(
+                    &format!("Start · {}", copy::goal_label(s.goal)),
+                    true,
+                    p,
+                    |s: &mut State, tx| s.start_writing_session(tx),
+                ),
+            ],
+        )
 }
 
-fn summary_content(s: &SessionController, p: Paper) -> El {
-    let Some(record) = &s.last_record else { return el() };
-    col()
-        .key("session-summary")
-        .w_full()
-        .gap(12.0)
-        .transition(Transition::opacity())
-        .child(
-            text(copy::summary_headline(record))
-                .font(serif(24.0, 600.0, 30.0))
-                .color(p.ink)
-                .w_full()
-                .wrap(),
-        )
-        .child(
-            text(copy::summary_detail(record))
-                .font(ui_font(14.0, 500.0))
+fn summary_dialog(s: &SessionController, p: Paper) -> ui::Dialog {
+    let Some(record) = &s.last_record else {
+        return ui::Dialog::new("session", copy::SETUP_TITLE);
+    };
+    ui::Dialog::new("session", copy::summary_headline(record))
+        .subtitle(copy::summary_detail(record))
+        .section(
+            text(copy::summary_note(record))
+                .font(serif(15.0, 400.0, 21.0).italic())
                 .color(p.ink.alpha(0.85))
                 .w_full()
                 .wrap(),
         )
-        .child(
-            text(copy::summary_note(record))
-                .font(serif(14.5, 400.0, 20.0).italic())
-                .color(p.muted)
-                .w_full()
-                .wrap(),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .child(session_primary_button(copy::DONE, p, |s: &mut crate::model::State, _tx: &mut rune::Tx| {
+        .footer(
+            None,
+            vec![
+                ui::ghost_button(copy::SEE_WEEK, p, |s: &mut State, _tx| s.open_writing_week()),
+                ui::primary_button(copy::DONE, true, p, |s: &mut State, _tx| {
                     s.session.close_summary();
-                }))
-                .child(session_link_button(copy::SEE_WEEK, p, |s: &mut crate::model::State, _tx: &mut rune::Tx| {
-                    s.open_writing_week();
-                })),
+                }),
+            ],
         )
 }
 
-fn week_content(s: &SessionController, p: Paper) -> El {
-    let mut content = col()
-        .key("session-week")
-        .w_full()
-        .gap(14.0)
-        .transition(Transition::opacity())
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .child(icon(&icons::CLOCK, 22.0).color(p.ink.alpha(0.8)))
-                .child(text(copy::WEEK_TITLE).font(serif(23.0, 600.0, 28.0)).color(p.ink).grow(1.0)),
-        );
-
+fn week_dialog(s: &SessionController, p: Paper) -> ui::Dialog {
+    let done = vec![ui::primary_button(copy::DONE, true, p, |s: &mut State, _tx| {
+        s.session.close_modal();
+    })];
+    let dialog = ui::Dialog::new("session", copy::WEEK_TITLE);
     let Some(week) = &s.week else {
-        return content.child(
-            text(copy::EMPTY_WEEK)
-                .font(serif(14.5, 400.0, 21.0).italic())
-                .color(p.muted)
-                .w_full()
-                .wrap(),
-        );
+        return dialog.subtitle(copy::EMPTY_WEEK).footer(None, done);
     };
 
-    content = content.child(
-        text(copy::week_summary(week))
-            .font(ui_font(13.5, 500.0))
-            .color(p.ink.alpha(0.85))
-            .w_full()
-            .wrap(),
-    );
     let levels = week.levels();
     let day_names = ["M", "T", "W", "T", "F", "S", "S"];
     let mut chart = row().w_full().gap(10.0).items_end().h(110.0);
@@ -1144,20 +1019,11 @@ fn week_content(s: &SessionController, p: Paper) -> El {
                 ),
         );
     }
-    content = content.child(chart);
-
+    let mut dialog = dialog.subtitle(copy::week_summary(week)).section(chart);
     if let Some(record) = &s.last_record {
-        content = content.child(
-            text(copy::summary_note(record))
-                .font(serif(13.5, 400.0, 19.0).italic())
-                .color(p.muted)
-                .w_full()
-                .wrap(),
-        );
+        dialog = dialog.section(ui::caption(&copy::summary_note(record), p));
     }
-    content.child(session_primary_button(copy::DONE, p, |s: &mut crate::model::State, _tx: &mut rune::Tx| {
-        s.session.close_modal();
-    }))
+    dialog.footer(None, done)
 }
 
 /// Esc closes a session modal.
@@ -1230,41 +1096,6 @@ fn progress_ring(progress: f32, size: f32, p: Paper) -> El {
         track
     };
     canvas(shape).w(size).h(size)
-}
-
-fn session_primary_button(
-    label: &str,
-    p: Paper,
-    on_press: impl Fn(&mut crate::model::State, &mut rune::Tx) + 'static,
-) -> El {
-    el()
-        .key(format!("session-button-{label}"))
-        .px(18.0)
-        .py(9.0)
-        .radius(999.0)
-        .fill(p.button_bg)
-        .hover(p.button_bg.alpha(0.88))
-        .press_scale(0.97)
-        .motion(BUTTON_MOTION)
-        .cursor(Cursor::Pointer)
-        .on_press(on_press)
-        .child(text(label).font(ui_font(13.5, 500.0)).color(p.button_ink))
-}
-
-fn session_link_button(
-    label: &str,
-    p: Paper,
-    on_press: impl Fn(&mut crate::model::State, &mut rune::Tx) + 'static,
-) -> El {
-    el()
-        .key(format!("session-link-{label}"))
-        .px(6.0)
-        .py(4.0)
-        .radius(6.0)
-        .hover(p.ink.alpha(0.06))
-        .cursor(Cursor::Pointer)
-        .on_press(on_press)
-        .child(text(label).font(ui_font(12.5, 500.0)).color(p.muted))
 }
 
 #[cfg(test)]
