@@ -8,6 +8,7 @@ mod editor_rules;
 mod markdown;
 mod model;
 mod theme;
+mod workspace;
 
 use rune::text::FontFace;
 use rune::{
@@ -17,13 +18,13 @@ use rune::{
 
 use crate::editor_rules::handle_editor_key;
 use crate::markdown::style_markdown;
-use crate::model::{Note, Screen, State};
+use crate::model::{Note, Screen, State, note_title_label, poll_state, sidebar_goal_label};
 use crate::theme::{
     BUTTON_MOTION, CARD_MOTION, NEWSREADER_ITALIC, NEWSREADER_ROMAN, Paper, SIDEBAR_MOTION, serif,
     ui_font,
 };
 
-fn handle_global_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') {
         s.palette_open = !s.palette_open;
         if s.palette_open {
@@ -36,7 +37,11 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
         return true;
     }
     if ev.is_command('n') {
-        s.create_note();
+        s.create_note(tx);
+        return true;
+    }
+    if ev.is_command('s') {
+        s.flush_active();
         return true;
     }
     if ev.key == Key::Escape {
@@ -45,7 +50,7 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
             return true;
         }
         if s.screen == Screen::Editor {
-            s.screen = Screen::Home;
+            s.go_home();
             return true;
         }
     }
@@ -57,7 +62,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = Paper::of(dark);
     let content = match s.screen {
         Screen::Home => home_view(s, p),
-        Screen::Editor => editor_view(s, p),
+        Screen::Editor if !s.notes.is_empty() => editor_view(s, p),
+        Screen::Editor => home_view(s, p),
     };
 
     let mut root = el()
@@ -96,7 +102,7 @@ fn home_view(s: &State, p: Paper) -> El {
         .press_scale(0.97)
         .motion(BUTTON_MOTION)
         .cursor(Cursor::Pointer)
-        .on_press(|s: &mut State| s.create_note())
+        .on_press(|s: &mut State, tx: &mut Tx| s.create_note(tx))
         .child(
             text("New Note")
                 .font(ui_font(13.5, 500.0))
@@ -116,7 +122,11 @@ fn home_view(s: &State, p: Paper) -> El {
     let angles: [f32; 3] = [-0.055, 0.0, 0.055];
     let lift_y: [f32; 3] = [28.0, 6.0, 28.0];
 
-    let mut fan = row().key("home-fan").justify_center().items_end().gap(-18.0);
+    let mut fan = row()
+        .key("home-fan")
+        .justify_center()
+        .items_end()
+        .gap(-18.0);
     for (slot, note) in s.notes.iter().take(3).enumerate() {
         let idx = slot;
         let title_str = note.title.text.to_string();
@@ -202,43 +212,27 @@ fn editor_view(s: &State, p: Paper) -> El {
 
     // Collapsible Linear-style sidebar (smooth zero-bounce spring)
     let sidebar_w = if s.sidebar_open { 252.0 } else { 0.0 };
-    let mut note_rows = col().w_full().gap(2.0).px(10.0);
-    for (i, note) in s.notes.iter().enumerate() {
-        let selected = i == active_idx;
-        let title_text = {
-            let t = note.title.text.trim();
-            if t.is_empty() {
-                "Untitled".to_string()
+    let mut sidebar_list = col().w_full().gap(2.0).px(10.0);
+    for folder in &s.folders {
+        let is_root = folder.is_empty();
+        sidebar_list = sidebar_list.child(
+            text(if is_root {
+                "NOTES".to_string()
             } else {
-                t.to_string()
-            }
-        };
-        let row_el = col()
-            .key(format!("sb-note-{}", note.id))
-            .w_full()
-            .px(10.0)
-            .py(8.0)
-            .gap(3.0)
-            .radius(8.0)
-            .fill(if selected {
-                p.ink.alpha(0.07)
-            } else {
-                Color::TRANSPARENT
+                folder.clone()
             })
-            .hover(p.ink.alpha(0.045))
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State| s.open_note(i))
-            .child(
-                text(title_text)
-                    .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
-                    .color(p.ink),
-            )
-            .child(
-                text(note.edited.clone())
-                    .font(ui_font(11.5, 400.0))
-                    .color(p.muted),
-            );
-        note_rows = note_rows.child(row_el);
+            .font(ui_font(10.5, 600.0).tracking(if is_root { 0.8 } else { 0.2 }))
+            .color(p.muted.alpha(0.8))
+            .px(10.0)
+            .pt(if is_root { 8.0 } else { 12.0 })
+            .pb(6.0),
+        );
+        for (i, note) in s.notes.iter().enumerate() {
+            if note.folder != *folder {
+                continue;
+            }
+            sidebar_list = sidebar_list.child(sidebar_note_row(i, note, i == active_idx, p));
+        }
     }
 
     let sidebar_top = row()
@@ -250,12 +244,12 @@ fn editor_view(s: &State, p: Paper) -> El {
         .justify_end()
         .gap(6.0)
         .window_drag()
-        .child(icon_pill("Home", p, |s| s.screen = Screen::Home))
-        .child(icon_pill("⌘K", p, |s| {
+        .child(icon_pill("Home", p, |s, _tx| s.go_home()))
+        .child(icon_pill("⌘K", p, |s, _tx| {
             s.palette_open = true;
             s.palette_query = TextEdit::new("");
         }))
-        .child(icon_pill("+", p, |s| s.create_note()));
+        .child(icon_pill("+", p, |s, tx| s.create_note(tx)));
 
     let sidebar = col()
         .key("sidebar")
@@ -270,14 +264,11 @@ fn editor_view(s: &State, p: Paper) -> El {
         .motion(SIDEBAR_MOTION)
         .child(sidebar_top)
         .child(
-            text("NOTES")
-                .font(ui_font(10.5, 600.0).tracking(0.8))
-                .color(p.muted.alpha(0.8))
-                .px(20.0)
-                .pt(8.0)
-                .pb(6.0),
-        )
-        .child(note_rows.scroll(ScrollSpec::default()).grow(1.0).min_h(0.0));
+            sidebar_list
+                .scroll(ScrollSpec::default())
+                .grow(1.0)
+                .min_h(0.0),
+        );
 
     // Main paper surface (matched to the Home card for shared-element glide)
     let title_input = text_input(&active_note.title, serif(31.0, 600.0, 38.0))
@@ -294,7 +285,11 @@ fn editor_view(s: &State, p: Paper) -> El {
         .w_full()
         .center_y()
         .gap(8.0)
-        .child(text("⚑").font(ui_font(12.5, 500.0)).color(p.muted.alpha(0.7)))
+        .child(
+            text("⚑")
+                .font(ui_font(12.5, 500.0))
+                .color(p.muted.alpha(0.7)),
+        )
         .child(
             text_input(&active_note.goal, serif(15.5, 400.0, 22.0).italic())
                 .key(format!("goal-{}", active_note.id))
@@ -384,7 +379,7 @@ fn editor_view(s: &State, p: Paper) -> El {
                 "Sidebar"
             },
             p,
-            |s| s.sidebar_open = !s.sidebar_open,
+            |s, _tx| s.sidebar_open = !s.sidebar_open,
         )))
         .child(
             text(top_title)
@@ -401,12 +396,12 @@ fn editor_view(s: &State, p: Paper) -> El {
                         "Margin"
                     },
                     p,
-                    |s| s.margin_open = !s.margin_open,
+                    |s, _tx| s.margin_open = !s.margin_open,
                 ))
-                .child(icon_pill("Theme", p, |s| {
+                .child(icon_pill("Theme", p, |s, _tx| {
                     s.theme_override = Some(!s.theme_override.unwrap_or(false));
                 }))
-                .child(icon_pill("Home", p, |s| s.screen = Screen::Home)),
+                .child(icon_pill("Home", p, |s, _tx| s.go_home())),
         )
         .absolute(0.0, 0.0);
 
@@ -435,6 +430,52 @@ fn editor_view(s: &State, p: Paper) -> El {
         .h_full()
         .child(sidebar)
         .child(paper_stage)
+}
+
+fn sidebar_note_row(index: usize, note: &Note, selected: bool, p: Paper) -> El {
+    let title = note_title_label(&note.title.text);
+    let subtitle = sidebar_goal_label(&note.goal.text);
+    col()
+        .key(format!("sb-note-{}", note.id))
+        .w_full()
+        .px(8.0)
+        .py(8.0)
+        .gap(4.0)
+        .radius(8.0)
+        .fill(if selected {
+            p.ink.alpha(0.07)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.ink.alpha(0.045))
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State| s.open_note(index))
+        .child(
+            text(title)
+                .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
+                .color(p.ink)
+                .w_full()
+                .truncate(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(subtitle)
+                        .font(ui_font(12.0, 400.0))
+                        .color(p.muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(note.edited.clone())
+                        .font(ui_font(11.5, 400.0))
+                        .color(p.muted),
+                ),
+        )
 }
 
 fn margin_column(s: &State, note: &Note, p: Paper) -> El {
@@ -536,18 +577,13 @@ fn margin_column(s: &State, note: &Note, p: Paper) -> El {
                         }),
                 )
                 .child(
-                    el()
-                        .px(8.0)
+                    el().px(8.0)
                         .py(3.0)
                         .radius(6.0)
                         .fill(p.button_bg)
                         .cursor(Cursor::Pointer)
                         .on_press(|s: &mut State| s.submit_reply())
-                        .child(
-                            text("Send")
-                                .font(ui_font(11.0, 500.0))
-                                .color(p.button_ink),
-                        ),
+                        .child(text("Send").font(ui_font(11.0, 500.0)).color(p.button_ink)),
                 );
             card = card.child(composer);
         }
@@ -600,7 +636,7 @@ fn palette_overlay(s: &State, p: Paper) -> El {
                 .center_y()
                 .hover(p.ink.alpha(0.06))
                 .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State| s.create_note())
+                .on_press(|s: &mut State, tx: &mut Tx| s.create_note(tx))
                 .child(text("New Note").font(ui_font(13.5, 500.0)).color(p.accent))
                 .child(text("⌘N").font(ui_font(11.5, 500.0)).color(p.muted)),
         )
@@ -667,9 +703,8 @@ fn palette_overlay(s: &State, p: Paper) -> El {
         .absolute(0.0, 0.0)
 }
 
-fn icon_pill(label: &str, p: Paper, on_press: impl Fn(&mut State) + 'static) -> El {
-    el()
-        .px(9.0)
+fn icon_pill(label: &str, p: Paper, on_press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    el().px(9.0)
         .py(4.5)
         .radius(7.0)
         .hover(p.ink.alpha(0.07))
@@ -680,35 +715,90 @@ fn icon_pill(label: &str, p: Paper, on_press: impl Fn(&mut State) + 'static) -> 
         .child(text(label).font(ui_font(12.0, 500.0)).color(p.muted))
 }
 
+fn tooling_flag(argument: &str) -> bool {
+    let flag = argument.split('=').next().unwrap_or(argument);
+    matches!(
+        flag,
+        "--snap"
+            | "--scene"
+            | "--list-scenes"
+            | "--tree"
+            | "--html"
+            | "--plan"
+            | "--playground"
+            | "--list-stories"
+            | "--inspect-socket"
+            | "--record"
+            | "--replay"
+            | "--capture"
+            | "--video"
+            | "--gif"
+            | "--keys"
+            | "--stage-only"
+            | "--snap-on-patch"
+    )
+}
+
+/// Headless snapshot/tooling runs always start from deterministic sample data and never
+/// open the user's real workspace.
+fn is_tooling_run() -> bool {
+    if std::env::var_os("RUNE_HEADLESS").is_some() {
+        return true;
+    }
+    std::env::args_os()
+        .skip(1)
+        .any(|argument| tooling_flag(&argument.to_string_lossy()))
+}
+
+fn init_state() -> State {
+    if is_tooling_run() {
+        State::default()
+    } else {
+        State::launch()
+    }
+}
+
+fn flush_on_exit(s: &mut State, _tx: &mut Tx) {
+    s.flush_active();
+}
+
 fn main() {
     rune::gpu::register_wgsl_compiler();
     let spec = AppSpec::<State> {
+        init: init_state,
         scenes: &[
             ("home", |s| {
+                *s = State::default();
                 s.screen = Screen::Home;
                 s.theme_override = Some(false);
             }),
             ("editor", |s| {
+                *s = State::default();
                 s.screen = Screen::Editor;
                 s.active = 0;
                 s.theme_override = Some(false);
             }),
             ("editor-dark", |s| {
+                *s = State::default();
                 s.screen = Screen::Editor;
                 s.active = 0;
                 s.theme_override = Some(true);
             }),
             ("palette", |s| {
+                *s = State::default();
                 s.screen = Screen::Editor;
                 s.palette_open = true;
                 s.theme_override = Some(false);
             }),
         ],
-        ..AppSpec::new("Matilde (Rune)", (1240.0, 820.0), State::default, view)
+        poll: Some(poll_state),
+        ..AppSpec::new("Matilde (Rune)", (1240.0, 820.0), init_state, view)
     };
 
     App::new(spec)
         .titlebar(Titlebar::new(42.0).traffic_lights(16.0, 14.0))
+        .on_close(flush_on_exit)
+        .on_quit(flush_on_exit)
         .add_static_font_with(NEWSREADER_ROMAN, FontFace::new())
         .add_static_font_with(NEWSREADER_ITALIC, FontFace::new())
         .run();

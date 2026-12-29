@@ -4,4 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "2a7187b77569ae403e7d8da5bc0d74532243d10c", features = ["tooling"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
+serde_json = "1.0.157"
+uuid = { version = "1.30.0", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

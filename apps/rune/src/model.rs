@@ -1,9 +1,24 @@
-//! In-memory note and app state for the Rune app.
-//! Milestone 2 will back this with real `.md` workspace files and the Application Support SQLite store.
+//! Application state: notes loaded from the Markdown workspace, debounced autosave,
+//! and external-change detection.
 
-use rune::TextEdit;
+use std::fs;
+use std::time::SystemTime;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+use chrono::{DateTime, Datelike, Local, TimeZone};
+use rune::{TextEdit, Tx, WakeKey};
+
+use crate::workspace::{Draft, ScanResult, Workspace, WorkspaceError, now_seconds, unix_seconds};
+
+/// Save debounce, matching the macOS app's ~650 ms autosave cadence.
+pub const AUTOSAVE_DEBOUNCE: f64 = 0.65;
+const EXTERNAL_CHECK_INTERVAL: f64 = 1.0;
+const LABEL_REFRESH_INTERVAL: f64 = 60.0;
+
+const AUTOSAVE_WAKE: WakeKey = WakeKey::new(1);
+const EXTERNAL_WAKE: WakeKey = WakeKey::new(2);
+const LABEL_WAKE: WakeKey = WakeKey::new(3);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Home,
     Editor,
@@ -18,45 +33,283 @@ pub struct Comment {
 }
 
 pub struct Note {
+    /// Runtime identity used for element keys ("title-1", ...).
     pub id: usize,
+    /// Workspace draft ID (empty for sample/headless notes).
+    pub draft_id: String,
+    /// Workspace-relative path, e.g. "Essays/My note.md".
+    pub path: String,
+    pub folder: String,
+    #[allow(dead_code)]
+    pub family: String,
     pub title: TextEdit,
     pub goal: TextEdit,
     pub body: TextEdit,
+    /// Relative edited label shown in Home and the sidebar.
     pub edited: String,
+    pub edited_at: Option<f64>,
     pub comments: Vec<Comment>,
+    saved_title: String,
+    saved_goal: String,
+    saved_body: String,
+    observed_title: String,
+    observed_goal: String,
+    observed_body: String,
+    disk_mtime: Option<SystemTime>,
+    disk_len: u64,
+    pub untitled: bool,
+}
+
+impl Note {
+    pub fn is_dirty(&self) -> bool {
+        self.title.text.trim() != self.saved_title
+            || self.goal.text != self.saved_goal
+            || self.body.text != self.saved_body
+    }
+
+    /// Returns true when the user edited any field since the last poll.
+    pub fn observe_changes(&mut self) -> bool {
+        let mut changed = false;
+        if self.title.text != self.observed_title {
+            self.observed_title = self.title.text.clone();
+            changed = true;
+        }
+        if self.goal.text != self.observed_goal {
+            self.observed_goal = self.goal.text.clone();
+            changed = true;
+        }
+        if self.body.text != self.observed_body {
+            self.observed_body = self.body.text.clone();
+            changed = true;
+        }
+        changed
+    }
+
+    fn sync_saved_to_current(&mut self) {
+        self.saved_title = self.title.text.trim().to_string();
+        self.saved_goal = self.goal.text.clone();
+        self.saved_body = self.body.text.clone();
+        self.observed_title = self.title.text.clone();
+        self.observed_goal = self.goal.text.clone();
+        self.observed_body = self.body.text.clone();
+    }
+
+    fn refresh_disk_stamp(&mut self, workspace: &Workspace) {
+        let stamp = workspace
+            .url(&self.path)
+            .ok()
+            .and_then(|path| fs::metadata(path).ok());
+        match stamp {
+            Some(meta) => {
+                self.disk_mtime = meta.modified().ok();
+                self.disk_len = meta.len();
+            }
+            None => {
+                self.disk_mtime = None;
+                self.disk_len = 0;
+            }
+        }
+    }
+
+    fn from_draft(
+        id: usize,
+        draft: Draft,
+        title: String,
+        body: String,
+        untitled: bool,
+        now: f64,
+    ) -> Self {
+        let goal = draft.goal.clone();
+        Self {
+            id,
+            draft_id: draft.id.clone(),
+            path: draft.path.clone(),
+            folder: draft.folder(),
+            family: draft.family.clone(),
+            title: TextEdit::new(title.clone()),
+            goal: TextEdit::new(goal.clone()),
+            body: body_edit(&body),
+            edited: relative_time(draft.edited_at, now),
+            edited_at: draft.edited_at,
+            comments: Vec::new(),
+            saved_title: title.clone(),
+            saved_goal: goal.clone(),
+            saved_body: body.clone(),
+            observed_title: title,
+            observed_goal: goal,
+            observed_body: body,
+            disk_mtime: None,
+            disk_len: 0,
+            untitled,
+        }
+    }
+
+    fn sample_new(id: usize) -> Self {
+        Self {
+            id,
+            draft_id: String::new(),
+            path: String::new(),
+            folder: String::new(),
+            family: String::new(),
+            title: TextEdit::new(""),
+            goal: TextEdit::new(""),
+            body: body_edit(""),
+            edited: "Just now".into(),
+            edited_at: None,
+            comments: Vec::new(),
+            saved_title: String::new(),
+            saved_goal: String::new(),
+            saved_body: String::new(),
+            observed_title: String::new(),
+            observed_goal: String::new(),
+            observed_body: String::new(),
+            disk_mtime: None,
+            disk_len: 0,
+            untitled: true,
+        }
+    }
+
+    fn observed_changed_since_saved(&self) -> bool {
+        self.observed_title != self.title.text
+            || self.observed_goal != self.goal.text
+            || self.observed_body != self.body.text
+    }
+
+    fn sync_observed_to_current(&mut self) {
+        self.observed_title = self.title.text.clone();
+        self.observed_goal = self.goal.text.clone();
+        self.observed_body = self.body.text.clone();
+    }
 }
 
 pub struct State {
     pub screen: Screen,
     pub active: usize,
     pub notes: Vec<Note>,
+    pub folders: Vec<String>,
     pub sidebar_open: bool,
     pub margin_open: bool,
     pub palette_open: bool,
     pub palette_query: TextEdit,
     pub reply_draft: TextEdit,
+    pub workspace: Option<Workspace>,
     pub next_id: usize,
     pub theme_override: Option<bool>,
+    pub autosave_due: Option<f64>,
+    pub next_external_check: f64,
+    pub next_label_refresh: f64,
 }
 
-fn body_edit(text: &str) -> TextEdit {
+pub fn body_edit(text: &str) -> TextEdit {
     TextEdit::new(text).with_return_inserts_newline(true)
 }
 
-impl Default for State {
-    fn default() -> Self {
+fn body_edit_owned(text: String) -> TextEdit {
+    TextEdit::new(text).with_return_inserts_newline(true)
+}
+
+/// Title shown for a note whose inline title is empty (or only whitespace).
+pub fn note_title_label(title: &str) -> String {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        "Untitled".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Sidebar subtitle: the goal collapsed to one line, or "No goal set".
+pub fn sidebar_goal_label(goal: &str) -> String {
+    let goal = goal.trim();
+    if goal.is_empty() {
+        "No goal set".to_string()
+    } else {
+        goal.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// Relative edited timestamps matching the macOS app's sidebar format.
+pub fn relative_time(edited_at: Option<f64>, now: f64) -> String {
+    let Some(timestamp) = edited_at else {
+        return String::new();
+    };
+    let elapsed = (now - timestamp).max(0.0);
+    if elapsed < 60.0 {
+        return "Just now".into();
+    }
+    if elapsed < 3600.0 {
+        return format!("{}m ago", (elapsed / 60.0).floor() as i64);
+    }
+    let Some(date) = local_datetime(timestamp) else {
+        return format!("{}h ago", (elapsed / 3600.0).floor() as i64);
+    };
+    let Some(now_date) = local_datetime(now) else {
+        return format!("{}h ago", (elapsed / 3600.0).floor() as i64);
+    };
+    if date.date_naive() == now_date.date_naive() {
+        return format!("{}h ago", (elapsed / 3600.0).floor() as i64);
+    }
+    let today = now_date.date_naive();
+    if let Some(yesterday) = today.pred_opt() {
+        if date.date_naive() == yesterday {
+            return "Yesterday".into();
+        }
+    }
+    if elapsed < 7.0 * 86400.0 {
+        return weekday_name(date.weekday()).into();
+    }
+    if date.year() == now_date.year() {
+        return format!("{} {}", date.day(), month_abbreviation(date.month()));
+    }
+    format!(
+        "{} {} {}",
+        date.day(),
+        month_abbreviation(date.month()),
+        date.year()
+    )
+}
+
+fn local_datetime(timestamp: f64) -> Option<DateTime<Local>> {
+    let seconds = timestamp.floor() as i64;
+    let nanos = ((timestamp - timestamp.floor()).clamp(0.0, 0.999_999_999) * 1e9) as u32;
+    Local.timestamp_opt(seconds, nanos).single()
+}
+
+fn weekday_name(weekday: chrono::Weekday) -> &'static str {
+    use chrono::Weekday::*;
+    match weekday {
+        Mon => "Monday",
+        Tue => "Tuesday",
+        Wed => "Wednesday",
+        Thu => "Thursday",
+        Fri => "Friday",
+        Sat => "Saturday",
+        Sun => "Sunday",
+    }
+}
+
+fn month_abbreviation(month: u32) -> &'static str {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    MONTHS
+        .get(month.saturating_sub(1) as usize)
+        .copied()
+        .unwrap_or("")
+}
+
+impl State {
+    /// Deterministic sample data for headless snapshots and development scenes. It never
+    /// touches the user's real workspace or store.
+    pub fn default() -> Self {
         let notes = vec![
-            Note {
-                id: 0,
-                title: TextEdit::new("Why I Love Berlin in November"),
-                goal: TextEdit::new(
-                    "Capture the quiet shift in the city without sounding nostalgic",
-                ),
-                body: body_edit(
-                    "Most people tell you to visit Berlin in June, when the canals smell like sunscreen and every park turns into a living room. They aren't wrong, exactly — they just miss the version of the city that feels *most honest*.\n\n## When the light leaves at four\n\nIn November the streets stop performing. Cafés fog up from the inside. You can walk from Kreuzberg to Mitte without hearing a single Bluetooth speaker, and the **yellow U-Bahn trains** look like warm lanterns cutting across the canal.\n\n> Writing gets easier when the weather stops asking you to be somewhere else.\n\nA few small rituals that keep the month bright:\n\n- Walk along the Landwehrkanal before the streetlights click on\n- Keep a real notebook beside the mug\n- [x] Draft the opening without editing\n- [ ] Tighten the closing paragraph",
-                ),
-                edited: "5 minutes ago".into(),
-                comments: vec![
+            sample_note(
+                0,
+                "Why I Love Berlin in November",
+                "Capture the quiet shift in the city without sounding nostalgic",
+                "Most people tell you to visit Berlin in June, when the canals smell like sunscreen and every park turns into a living room. They aren't wrong, exactly — they just miss the version of the city that feels *most honest*.\n\n## When the light leaves at four\n\nIn November the streets stop performing. Cafés fog up from the inside. You can walk from Kreuzberg to Mitte without hearing a single Bluetooth speaker, and the **yellow U-Bahn trains** look like warm lanterns cutting across the canal.\n\n> Writing gets easier when the weather stops asking you to be somewhere else.\n\nA few small rituals that keep the month bright:\n\n- Walk along the Landwehrkanal before the streetlights click on\n- Keep a real notebook beside the mug\n- [x] Draft the opening without editing\n- [ ] Tighten the closing paragraph",
+                "5 minutes ago",
+                vec![
                     Comment {
                         author: "Matilde".into(),
                         is_matilde: true,
@@ -76,18 +329,14 @@ impl Default for State {
                         )],
                     },
                 ],
-            },
-            Note {
-                id: 1,
-                title: TextEdit::new("On Writing Without Slop"),
-                goal: TextEdit::new(
-                    "Explain why AI should challenge a draft, never replace the writer",
-                ),
-                body: body_edit(
-                    "A good editor never grabs the pen out of your hand. They sit across the table, tap a paragraph in the margin, and ask what you *actually* meant.\n\n## The cost of smooth sentences\n\nWhen a machine writes three smooth paragraphs for you, **the draft gets longer while your thinking gets thinner**. The sentences look finished before the idea has even survived a single honest question.\n\n1. Start from a messy paragraph in your own voice\n2. Ask for pushback, not replacement prose\n3. Keep every rewrite behind an explicit choice",
-                ),
-                edited: "2 hours ago".into(),
-                comments: vec![Comment {
+            ),
+            sample_note(
+                1,
+                "On Writing Without Slop",
+                "Explain why AI should challenge a draft, never replace the writer",
+                "A good editor never grabs the pen out of your hand. They sit across the table, tap a paragraph in the margin, and ask what you *actually* meant.\n\n## The cost of smooth sentences\n\nWhen a machine writes three smooth paragraphs for you, **the draft gets longer while your thinking gets thinner**. The sentences look finished before the idea has even survived a single honest question.\n\n1. Start from a messy paragraph in your own voice\n2. Ask for pushback, not replacement prose\n3. Keep every rewrite behind an explicit choice",
+                "2 hours ago",
+                vec![Comment {
                     author: "Matilde".into(),
                     is_matilde: true,
                     quote: "the draft gets longer while your thinking gets thinner".into(),
@@ -96,60 +345,309 @@ impl Default for State {
                         "Clear thesis. Consider leading with this sentence or echoing it at the end so the piece lands on a single beat.".into(),
                     )],
                 }],
-            },
-            Note {
-                id: 2,
-                title: TextEdit::new("Notes on Quiet Tools"),
-                goal: TextEdit::new("Sketch design principles for software that respects attention"),
-                body: body_edit(
-                    "Software rarely trusts silence. Every toolbar wants a badge, every empty space wants a prompt, and every save wants a toast.\n\nA notebook doesn't congratulate you for opening it. It just lies flat on the desk with good paper and waits. Even plain `Markdown` files stay readable twenty years later — see [matilde.page](https://matilde.page) for the full philosophy.",
-                ),
-                edited: "Yesterday".into(),
-                comments: vec![],
-            },
+            ),
+            sample_note(
+                2,
+                "Notes on Quiet Tools",
+                "Sketch design principles for software that respects attention",
+                "Software rarely trusts silence. Every toolbar wants a badge, every empty space wants a prompt, and every save wants a toast.\n\nA notebook doesn't congratulate you for opening it. It just lies flat on the desk with good paper and waits. Even plain \u{60}Markdown\u{60} files stay readable twenty years later — see [matilde.page](https://matilde.page) for the full philosophy.",
+                "Yesterday",
+                Vec::new(),
+            ),
         ];
 
         Self {
             screen: Screen::Home,
             active: 0,
             notes,
+            folders: vec![String::new()],
             sidebar_open: true,
             margin_open: true,
             palette_open: false,
             palette_query: TextEdit::new(""),
             reply_draft: TextEdit::new(""),
+            workspace: None,
             next_id: 3,
             theme_override: None,
+            autosave_due: None,
+            next_external_check: 0.0,
+            next_label_refresh: 0.0,
         }
     }
-}
 
-impl State {
+    pub fn empty() -> Self {
+        Self {
+            screen: Screen::Home,
+            active: 0,
+            notes: Vec::new(),
+            folders: vec![String::new()],
+            sidebar_open: true,
+            margin_open: true,
+            palette_open: false,
+            palette_query: TextEdit::new(""),
+            reply_draft: TextEdit::new(""),
+            workspace: None,
+            next_id: 0,
+            theme_override: None,
+            autosave_due: None,
+            next_external_check: 0.0,
+            next_label_refresh: 0.0,
+        }
+    }
+
+    /// Production launch: open the real workspace, seed a welcome document when empty,
+    /// and load every Markdown note.
+    pub fn launch() -> Self {
+        let workspace = match Workspace::open_default() {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                eprintln!("Matilde: could not open the workspace: {error}");
+                return Self::empty();
+            }
+        };
+        if let Err(error) = workspace.welcome_document() {
+            eprintln!("Matilde: could not prepare the welcome document: {error}");
+        }
+        match Self::loaded(workspace) {
+            Ok(state) => state,
+            Err(error) => {
+                eprintln!("Matilde: could not load the workspace: {error}");
+                Self::empty()
+            }
+        }
+    }
+
+    /// Load notes from an already-open workspace (used by launch and tests).
+    pub fn loaded(workspace: Workspace) -> Result<Self, WorkspaceError> {
+        let ScanResult { drafts, folders } = workspace.scan()?;
+        let now = now_seconds();
+        let mut notes = Vec::new();
+        for draft in drafts {
+            let body = match workspace.read(&draft) {
+                Ok(body) => body,
+                Err(error) => {
+                    eprintln!("Matilde: could not read {}: {error}", draft.path);
+                    continue;
+                }
+            };
+            let untitled = workspace
+                .state(&format!("untitled:{}", draft.id))?
+                .as_deref()
+                == Some("true");
+            let title = if untitled {
+                String::new()
+            } else {
+                draft.title()
+            };
+            let mut note = Note::from_draft(notes.len(), draft, title, body, untitled, now);
+            note.refresh_disk_stamp(&workspace);
+            notes.push(note);
+        }
+        notes.sort_by(newest_first);
+        for (index, note) in notes.iter_mut().enumerate() {
+            note.id = index;
+        }
+        let mut state = Self::empty();
+        state.next_id = notes.len();
+        state.notes = notes;
+        state.folders = folders;
+        state.workspace = Some(workspace);
+        Ok(state)
+    }
+
+    /// Keep the notes ordered newest-first (for Home's three cards and the sidebar),
+    /// following the selected note by its stable runtime ID.
+    pub fn resort_notes(&mut self) {
+        if self.notes.len() < 2 {
+            return;
+        }
+        let active_id = self.notes.get(self.active).map(|note| note.id);
+        self.notes.sort_by(newest_first);
+        if let Some(active_id) = active_id {
+            if let Some(index) = self.notes.iter().position(|note| note.id == active_id) {
+                self.active = index;
+            }
+        }
+    }
+
     pub fn open_note(&mut self, index: usize) {
         if index < self.notes.len() {
+            self.flush_active();
             self.active = index;
             self.screen = Screen::Editor;
             self.palette_open = false;
         }
     }
 
-    pub fn create_note(&mut self) {
+    pub fn go_home(&mut self) {
+        self.flush_active();
+        self.screen = Screen::Home;
+        self.palette_open = false;
+    }
+
+    pub fn create_note(&mut self, tx: &mut Tx) {
+        if let Some(id) = self.create_note_now() {
+            tx.focus(format!("title-{id}"), false);
+        }
+    }
+
+    /// Create a new note immediately (a unique Untitled.md on disk) and select it.
+    /// Returns the new note's runtime ID, so the caller can focus its inline title.
+    pub fn create_note_now(&mut self) -> Option<usize> {
+        self.flush_active();
         let id = self.next_id;
-        self.next_id += 1;
-        self.notes.insert(
-            0,
-            Note {
-                id,
-                title: TextEdit::new("Untitled"),
-                goal: TextEdit::new(""),
-                body: body_edit(""),
-                edited: "Just now".into(),
-                comments: vec![],
-            },
-        );
+        let now = now_seconds();
+        let note = if let Some(workspace) = self.workspace.as_ref() {
+            match workspace.create_untitled("") {
+                Ok(draft) => {
+                    let mut note =
+                        Note::from_draft(id, draft, String::new(), String::new(), true, now);
+                    note.refresh_disk_stamp(workspace);
+                    note
+                }
+                Err(error) => {
+                    eprintln!("Matilde: could not create a note: {error}");
+                    return None;
+                }
+            }
+        } else {
+            Note::sample_new(id)
+        };
+        self.next_id = id + 1;
+        self.notes.insert(0, note);
         self.active = 0;
         self.screen = Screen::Editor;
         self.palette_open = false;
+        Some(id)
+    }
+
+    /// Synchronously write pending edits for the active note. Returns true when something
+    /// changed on disk or in the metadata store.
+    pub fn flush_active(&mut self) -> bool {
+        self.autosave_due = None;
+        if self.active >= self.notes.len() {
+            return false;
+        }
+        let Some(workspace) = self.workspace.as_ref() else {
+            let note = &mut self.notes[self.active];
+            note.sync_saved_to_current();
+            return false;
+        };
+        let note = &mut self.notes[self.active];
+        if !note.is_dirty() {
+            if note.observed_changed_since_saved() {
+                note.sync_observed_to_current();
+            }
+            return false;
+        }
+        match flush_note(workspace, note) {
+            Ok(()) => {
+                self.resort_notes();
+                true
+            }
+            Err(error) => {
+                eprintln!("Matilde: could not save note: {error}");
+                false
+            }
+        }
+    }
+
+    /// Observe edits at logical time now; resets the debounce deadline when anything
+    /// changed since the last observation. Returns the new deadline to arm a wake for.
+    pub fn observe_edits_at(&mut self, now: f64) -> Option<f64> {
+        let mut observed = false;
+        for note in &mut self.notes {
+            if note.observe_changes() {
+                observed = true;
+            }
+        }
+        if observed {
+            let due = now + AUTOSAVE_DEBOUNCE;
+            self.autosave_due = Some(due);
+            Some(due)
+        } else {
+            None
+        }
+    }
+
+    /// Flush the active note once the debounce deadline has elapsed.
+    pub fn flush_if_due(&mut self, now: f64) -> bool {
+        if let Some(due) = self.autosave_due {
+            if now >= due {
+                self.autosave_due = None;
+                return self.flush_active();
+            }
+        }
+        false
+    }
+
+    /// Reload clean notes whose Markdown files changed on disk. Dirty notes keep their
+    /// unsaved edits.
+    pub fn check_external_changes(&mut self) -> bool {
+        let Some(workspace) = self.workspace.as_ref() else {
+            return false;
+        };
+        let now = now_seconds();
+        let mut changed = false;
+        for note in &mut self.notes {
+            if note.draft_id.is_empty() {
+                continue;
+            }
+            let Ok(path) = workspace.url(&note.path) else {
+                continue;
+            };
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            let mtime = meta.modified().ok();
+            let len = meta.len();
+            if note.disk_mtime == mtime && note.disk_len == len {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if content == note.saved_body {
+                note.disk_mtime = mtime;
+                note.disk_len = len;
+                continue;
+            }
+            if note.is_dirty() {
+                // Protect unsaved local edits; local content wins on the next save.
+                continue;
+            }
+            note.body = body_edit_owned(content.clone());
+            note.saved_body = content.clone();
+            note.observed_body = content;
+            note.observed_title = note.title.text.clone();
+            note.observed_goal = note.goal.text.clone();
+            note.disk_mtime = mtime;
+            note.disk_len = len;
+            if let Some(time) = mtime {
+                note.edited_at = Some(unix_seconds(time));
+            }
+            note.edited = relative_time(note.edited_at, now);
+            changed = true;
+        }
+        if changed {
+            self.resort_notes();
+        }
+        changed
+    }
+
+    pub fn refresh_edited_labels(&mut self) -> bool {
+        let now = now_seconds();
+        let mut changed = false;
+        for note in &mut self.notes {
+            if note.edited_at.is_some() {
+                let fresh = relative_time(note.edited_at, now);
+                if fresh != note.edited {
+                    note.edited = fresh;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     pub fn submit_reply(&mut self) {
@@ -170,5 +668,392 @@ impl State {
             }
         }
         self.reply_draft = TextEdit::new("");
+    }
+}
+
+fn flush_note(workspace: &Workspace, note: &mut Note) -> Result<(), WorkspaceError> {
+    if note.draft_id.is_empty() {
+        note.sync_saved_to_current();
+        return Ok(());
+    }
+    let Some(mut draft) = workspace.draft(&note.draft_id)? else {
+        return Err(WorkspaceError::Message(
+            "The note is no longer in the workspace database.".into(),
+        ));
+    };
+
+    let body_text = note.body.text.clone();
+    let goal_text = note.goal.text.clone();
+    let title_text = note.title.text.trim().to_string();
+
+    if body_text != note.saved_body {
+        workspace.save(&draft, &body_text)?;
+        note.saved_body = body_text;
+    }
+
+    if goal_text != note.saved_goal || draft.goal != goal_text {
+        draft = workspace.goal(&draft, &goal_text)?;
+        note.saved_goal = goal_text;
+    }
+
+    if title_text != note.saved_title {
+        if title_text.is_empty() {
+            // Like the macOS app, an empty headline keeps the existing filename.
+            note.saved_title.clear();
+        } else {
+            match workspace.rename(&draft, &title_text) {
+                Ok(renamed) => {
+                    draft = renamed;
+                    note.path = draft.path.clone();
+                    note.saved_title = title_text;
+                    if note.untitled {
+                        note.untitled = false;
+                        let _ =
+                            workspace.set_state(&format!("untitled:{}", note.draft_id), "false");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Matilde: could not rename note: {error}");
+                    // Do not overwrite existing files or retry every debounce. Until the
+                    // title changes again, keep the current filename.
+                    note.saved_title = title_text;
+                }
+            }
+        }
+    }
+
+    note.sync_observed_to_current();
+    let now = now_seconds();
+    if let Ok(Some(updated)) = workspace.draft(&note.draft_id) {
+        let folder = updated.folder();
+        note.path = updated.path;
+        note.folder = folder;
+        note.edited_at = updated.edited_at;
+    }
+    note.edited = relative_time(note.edited_at, now);
+    note.refresh_disk_stamp(workspace);
+    Ok(())
+}
+
+fn newest_first(left: &Note, right: &Note) -> std::cmp::Ordering {
+    let left_time = left.edited_at.unwrap_or(0.0);
+    let right_time = right.edited_at.unwrap_or(0.0);
+    right_time
+        .partial_cmp(&left_time)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| left.draft_id.cmp(&right.draft_id))
+        .then_with(|| left.id.cmp(&right.id))
+}
+
+/// Per-frame poll hook: detects edits, debounces autosave, checks for external changes,
+/// and refreshes relative timestamps. Returns true when visible state changed.
+pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if state.workspace.is_none() {
+        return false;
+    }
+    let mut redraw = false;
+
+    if let Some(due) = state.observe_edits_at(now) {
+        tx.wake_at_key(AUTOSAVE_WAKE, due);
+    }
+    if state.flush_if_due(now) {
+        redraw = true;
+    }
+
+    if now >= state.next_external_check {
+        state.next_external_check = now + EXTERNAL_CHECK_INTERVAL;
+        tx.wake_at_key(EXTERNAL_WAKE, state.next_external_check);
+        if state.check_external_changes() {
+            redraw = true;
+        }
+    }
+    if now >= state.next_label_refresh {
+        state.next_label_refresh = now + LABEL_REFRESH_INTERVAL;
+        tx.wake_at_key(LABEL_WAKE, state.next_label_refresh);
+        if state.refresh_edited_labels() {
+            redraw = true;
+        }
+    }
+    redraw
+}
+
+fn sample_note(
+    id: usize,
+    title: &str,
+    goal: &str,
+    body: &str,
+    edited: &str,
+    comments: Vec<Comment>,
+) -> Note {
+    Note {
+        id,
+        draft_id: String::new(),
+        path: String::new(),
+        folder: String::new(),
+        family: String::new(),
+        title: TextEdit::new(title),
+        goal: TextEdit::new(goal),
+        body: body_edit(body),
+        edited: edited.into(),
+        edited_at: None,
+        comments,
+        saved_title: title.trim().to_string(),
+        saved_goal: goal.to_string(),
+        saved_body: body.to_string(),
+        observed_title: title.to_string(),
+        observed_goal: goal.to_string(),
+        observed_body: body.to_string(),
+        disk_mtime: None,
+        disk_len: 0,
+        untitled: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Local, TimeZone};
+    use std::fs;
+    use std::time::Duration;
+    use tempfile::tempdir;
+
+    #[test]
+    fn relative_time_matches_matilde_format() {
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 29, 12, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp() as f64;
+        assert_eq!(relative_time(None, now), "");
+        assert_eq!(relative_time(Some(now - 10.0), now), "Just now");
+        assert_eq!(relative_time(Some(now - 300.0), now), "5m ago");
+        assert_eq!(relative_time(Some(now - 7200.0), now), "2h ago");
+        let yesterday = Local
+            .with_ymd_and_hms(2026, 12, 28, 12, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp() as f64;
+        assert_eq!(relative_time(Some(yesterday), now), "Yesterday");
+        let saturday = Local
+            .with_ymd_and_hms(2026, 12, 26, 12, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp() as f64;
+        assert_eq!(relative_time(Some(saturday), now), "Saturday");
+        let older = Local
+            .with_ymd_and_hms(2026, 11, 20, 12, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp() as f64;
+        assert_eq!(relative_time(Some(older), now), "20 Nov");
+        let last_year = Local
+            .with_ymd_and_hms(2025, 12, 29, 12, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp() as f64;
+        assert_eq!(relative_time(Some(last_year), now), "29 Dec 2025");
+    }
+
+    #[test]
+    fn sample_state_is_deterministic_and_never_opens_a_workspace() {
+        let state = State::default();
+        assert!(state.workspace.is_none());
+        assert_eq!(state.notes.len(), 3);
+        assert_eq!(state.notes[0].title.text, "Why I Love Berlin in November");
+        assert_eq!(state.notes[0].edited, "5 minutes ago");
+        assert_eq!(state.notes[1].edited, "2 hours ago");
+        assert_eq!(state.notes[2].edited, "Yesterday");
+        assert_eq!(state.notes[0].comments.len(), 2);
+        assert!(state.notes[2].body.text.contains("Markdown"));
+        assert_eq!(state.folders, vec![String::new()]);
+        let other = State::default();
+        assert_eq!(state.notes[0].body.text, other.notes[0].body.text);
+        assert_eq!(state.notes[0].goal.text, other.notes[0].goal.text);
+    }
+
+    #[test]
+    fn sidebar_labels_fall_back_when_title_or_goal_is_empty() {
+        assert_eq!(note_title_label("  "), "Untitled");
+        assert_eq!(note_title_label("  My note  "), "My note");
+        assert_eq!(sidebar_goal_label(""), "No goal set");
+        assert_eq!(sidebar_goal_label("  "), "No goal set");
+        assert_eq!(
+            sidebar_goal_label("First line\nsecond   line"),
+            "First line second line"
+        );
+    }
+
+    #[test]
+    fn loading_sorts_newest_first_and_flush_persists_title_goal_and_body() {
+        let root = tempdir().unwrap();
+        let store = tempdir().unwrap();
+        let workspace = Workspace::open(root.path(), store.path()).unwrap();
+        let first = workspace
+            .create("First", "", "Old goal", "old body")
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let second = workspace.create("Second", "", "", "second body").unwrap();
+
+        let mut state = State::loaded(workspace).unwrap();
+        assert_eq!(state.notes.len(), 2);
+        assert_eq!(state.notes[0].draft_id, second.id);
+        let index = state
+            .notes
+            .iter()
+            .position(|note| note.draft_id == first.id)
+            .unwrap();
+        state.active = index;
+        state.screen = Screen::Editor;
+        state.notes[index].title = TextEdit::new("Renamed note");
+        state.notes[index].goal = TextEdit::new("Finish the draft");
+        state.notes[index].body = TextEdit::new("fresh body");
+        assert!(state.notes[index].is_dirty());
+
+        assert!(state.flush_active());
+        assert_eq!(
+            fs::read_to_string(root.path().join("Renamed note.md")).unwrap(),
+            "fresh body"
+        );
+        assert!(!root.path().join("First.md").exists());
+        let index = state
+            .notes
+            .iter()
+            .position(|note| note.draft_id == first.id)
+            .unwrap();
+        assert_eq!(state.notes[index].path, "Renamed note.md");
+        assert!(!state.notes[index].is_dirty());
+        drop(state);
+
+        let reopened = Workspace::open(root.path(), store.path()).unwrap();
+        let draft = reopened.draft(&first.id).unwrap().unwrap();
+        assert_eq!(draft.path, "Renamed note.md");
+        assert_eq!(draft.goal, "Finish the draft");
+        let reloaded = State::loaded(reopened).unwrap();
+        let note = reloaded
+            .notes
+            .iter()
+            .find(|note| note.draft_id == first.id)
+            .unwrap();
+        assert_eq!(note.title.text, "Renamed note");
+        assert_eq!(note.goal.text, "Finish the draft");
+        assert_eq!(note.body.text, "fresh body");
+    }
+
+    #[test]
+    fn debounced_autosave_and_note_switch_flush() {
+        let root = tempdir().unwrap();
+        let store = tempdir().unwrap();
+        let workspace = Workspace::open(root.path(), store.path()).unwrap();
+        let first = workspace.create("First", "", "", "one").unwrap();
+        let second = workspace.create("Second", "", "", "two").unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        let first_index = state
+            .notes
+            .iter()
+            .position(|note| note.draft_id == first.id)
+            .unwrap();
+        let second_index = state
+            .notes
+            .iter()
+            .position(|note| note.draft_id == second.id)
+            .unwrap();
+
+        state.active = first_index;
+        state.notes[first_index].body = TextEdit::new("debounced edit");
+        let due = state.observe_edits_at(10.0).unwrap();
+        assert!((due - 10.65).abs() < 1e-9);
+        assert!(!state.flush_if_due(10.64));
+        assert_eq!(
+            fs::read_to_string(root.path().join("First.md")).unwrap(),
+            "one"
+        );
+        assert!(state.flush_if_due(10.66));
+        assert_eq!(
+            fs::read_to_string(root.path().join("First.md")).unwrap(),
+            "debounced edit"
+        );
+        let first_index = state
+            .notes
+            .iter()
+            .position(|note| note.draft_id == first.id)
+            .unwrap();
+        let second_index = state
+            .notes
+            .iter()
+            .position(|note| note.draft_id == second.id)
+            .unwrap();
+        state.active = first_index;
+
+        // Continued typing resets the debounce; an unchanged poll does not.
+        state.notes[first_index].body = TextEdit::new("typed again");
+        let due_again = state.observe_edits_at(20.0).unwrap();
+        assert!((due_again - 20.65).abs() < 1e-9);
+        assert!(state.observe_edits_at(20.3).is_none());
+        assert!(!state.flush_if_due(20.5));
+
+        // Switching notes flushes synchronously without waiting for the timer.
+        state.open_note(second_index);
+        assert_eq!(state.active, second_index);
+        assert_eq!(
+            fs::read_to_string(root.path().join("First.md")).unwrap(),
+            "typed again"
+        );
+    }
+
+    #[test]
+    fn creating_a_note_writes_unique_untitled_files_immediately() {
+        let root = tempdir().unwrap();
+        let store = tempdir().unwrap();
+        let workspace = Workspace::open(root.path(), store.path()).unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        assert!(state.notes.is_empty());
+
+        assert!(state.create_note_now().is_some());
+        assert_eq!(state.screen, Screen::Editor);
+        assert_eq!(state.notes.len(), 1);
+        assert_eq!(state.notes[0].path, "Untitled.md");
+        assert_eq!(state.notes[0].title.text, "");
+        assert!(state.notes[0].untitled);
+        assert!(root.path().join("Untitled.md").exists());
+
+        assert!(state.create_note_now().is_some());
+        assert_eq!(state.notes.len(), 2);
+        assert_eq!(state.notes[0].path, "Untitled 2.md");
+        assert!(root.path().join("Untitled 2.md").exists());
+    }
+
+    #[test]
+    fn external_edits_reload_clean_notes_and_protect_dirty_notes() {
+        let root = tempdir().unwrap();
+        let store = tempdir().unwrap();
+        let workspace = Workspace::open(root.path(), store.path()).unwrap();
+        workspace.create("Note", "", "", "original").unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        assert_eq!(state.notes.len(), 1);
+        assert_eq!(state.notes[0].body.text, "original");
+
+        // Clean note: an external edit reloads automatically.
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(root.path().join("Note.md"), "changed outside").unwrap();
+        assert!(state.check_external_changes());
+        assert_eq!(state.notes[0].body.text, "changed outside");
+        assert!(!state.notes[0].is_dirty());
+        assert!(!state.check_external_changes());
+
+        // Dirty note: unsaved local writing is protected from an external edit.
+        state.notes[0].body = TextEdit::new("local unsaved");
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(root.path().join("Note.md"), "another external edit").unwrap();
+        assert!(!state.check_external_changes());
+        assert_eq!(state.notes[0].body.text, "local unsaved");
+
+        // The local flush wins and settles the disk stamp.
+        assert!(state.flush_active());
+        assert_eq!(
+            fs::read_to_string(root.path().join("Note.md")).unwrap(),
+            "local unsaved"
+        );
+        assert!(!state.check_external_changes());
+        assert!(!state.notes[0].is_dirty());
     }
 }
