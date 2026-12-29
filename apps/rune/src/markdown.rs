@@ -1,0 +1,526 @@
+//! Lossless live Markdown styling and syntax concealment for Rune's `text_input`.
+//!
+//! Produces authored-byte `Span`s, `conceal` ranges, and `replace_ranges` without ever mutating
+//! the underlying Markdown string.
+
+use std::ops::Range;
+
+use rune::Span;
+
+use crate::theme::Paper;
+
+/// Heading sizes (pt) matching Matilde's Newsreader scale below the 31 pt document title.
+const HEADING_SIZES: [f32; 6] = [27.0, 23.0, 21.0, 20.0, 19.0, 19.0];
+
+#[derive(Debug, Default)]
+pub struct StyledMarkdown {
+    pub spans: Vec<Span>,
+    pub conceal: Vec<Range<usize>>,
+    pub replacements: Vec<(Range<usize>, String)>,
+}
+
+/// Analyze `text` into non-mutating visual spans, concealed syntax ranges, and marker
+/// replacements. `caret` is the active selection `(start, end)` in UTF-8 bytes when focused.
+pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -> StyledMarkdown {
+    let mut out = StyledMarkdown::default();
+    if text.is_empty() {
+        return out;
+    }
+
+    let mut in_fence = false;
+    let mut offset = 0usize;
+
+    for raw_line in text.split('\n') {
+        let line_start = offset;
+        let line_end = line_start + raw_line.len();
+        let line_has_caret = caret.is_some_and(|(a, b)| a <= line_end && b >= line_start);
+
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            if line_start < line_end {
+                if !line_has_caret {
+                    out.conceal.push(line_start..line_end);
+                } else {
+                    out.spans.push(
+                        Span::new(line_start, line_end)
+                            .mono()
+                            .size(13.5)
+                            .color(paper.muted.alpha(0.75)),
+                    );
+                }
+            }
+            offset = line_end + 1;
+            continue;
+        }
+
+        if in_fence {
+            if line_start < line_end {
+                out.spans.push(
+                    Span::new(line_start, line_end)
+                        .mono()
+                        .size(15.0)
+                        .color(paper.ink)
+                        .bg(paper.code_bg, 3.0),
+                );
+            }
+            offset = line_end + 1;
+            continue;
+        }
+
+        // Horizontal rule: `---`, `***`, or `___` (at least 3 chars, only whitespace otherwise).
+        if is_horizontal_rule(raw_line) {
+            if !line_has_caret {
+                out.replacements
+                    .push((line_start..line_end, "────────────────────────".to_string()));
+                out.spans.push(
+                    Span::new(line_start, line_end)
+                        .size(13.0)
+                        .color(paper.muted.alpha(0.45)),
+                );
+            } else {
+                out.spans
+                    .push(Span::new(line_start, line_end).color(paper.muted));
+            }
+            offset = line_end + 1;
+            continue;
+        }
+
+        // Headings: `# `..`###### `
+        if let Some((level, prefix_len)) = parse_heading(raw_line) {
+            let size = HEADING_SIZES[level - 1];
+            let content_start = line_start + prefix_len;
+            let has_text = !raw_line[prefix_len..].trim().is_empty();
+            if has_text {
+                // Conceal `# ` once the heading has text.
+                out.conceal.push(line_start..content_start);
+                out.spans.push(
+                    Span::new(content_start, line_end)
+                        .weight(600.0)
+                        .size(size)
+                        .color(paper.ink),
+                );
+                parse_inline(raw_line, line_start, prefix_len, paper, &mut out);
+            } else {
+                // Empty heading: keep `# ` visible while typing, styled subtly.
+                out.spans.push(
+                    Span::new(line_start, content_start)
+                        .weight(500.0)
+                        .size(size)
+                        .color(paper.muted.alpha(0.65)),
+                );
+            }
+            offset = line_end + 1;
+            continue;
+        }
+
+        // Blockquotes: `> `
+        if let Some(prefix_len) = parse_blockquote(raw_line) {
+            let content_start = line_start + prefix_len;
+            out.replacements
+                .push((line_start..content_start, "│ ".to_string()));
+            out.spans.push(
+                Span::new(line_start, content_start)
+                    .weight(500.0)
+                    .color(paper.accent.alpha(0.75)),
+            );
+            if content_start < line_end {
+                out.spans.push(
+                    Span::new(content_start, line_end)
+                        .italic()
+                        .color(paper.muted),
+                );
+                parse_inline(raw_line, line_start, prefix_len, paper, &mut out);
+            }
+            offset = line_end + 1;
+            continue;
+        }
+
+        // Checklists: `<indent>- [ ] ` or `<indent>- [x] `
+        if let Some((indent_len, marker_end, checked)) = parse_checklist(raw_line) {
+            let marker_start = line_start + indent_len;
+            let content_start = line_start + marker_end;
+            let glyph = if checked { "☑ " } else { "☐ " };
+            out.replacements
+                .push((marker_start..content_start, glyph.to_string()));
+            out.spans.push(
+                Span::new(marker_start, content_start).color(if checked {
+                    paper.accent
+                } else {
+                    paper.muted
+                }),
+            );
+            if content_start < line_end {
+                if checked {
+                    out.spans
+                        .push(Span::new(content_start, line_end).color(paper.muted));
+                }
+                parse_inline(raw_line, line_start, marker_end, paper, &mut out);
+            }
+            offset = line_end + 1;
+            continue;
+        }
+
+        // Bullet lists: `<indent>- ` or `<indent>* `
+        if let Some((indent_len, marker_end)) = parse_bullet_list(raw_line) {
+            let marker_start = line_start + indent_len;
+            let content_start = line_start + marker_end;
+            out.replacements
+                .push((marker_start..content_start, "• ".to_string()));
+            out.spans.push(
+                Span::new(marker_start, content_start)
+                    .weight(600.0)
+                    .color(paper.accent.alpha(0.8)),
+            );
+            if content_start < line_end {
+                parse_inline(raw_line, line_start, marker_end, paper, &mut out);
+            }
+            offset = line_end + 1;
+            continue;
+        }
+
+        // Numbered lists: `<indent>1. `
+        if let Some((indent_len, marker_end)) = parse_numbered_list(raw_line) {
+            let marker_start = line_start + indent_len;
+            let content_start = line_start + marker_end;
+            out.spans.push(
+                Span::new(marker_start, content_start)
+                    .weight(500.0)
+                    .color(paper.accent.alpha(0.85)),
+            );
+            if content_start < line_end {
+                parse_inline(raw_line, line_start, marker_end, paper, &mut out);
+            }
+            offset = line_end + 1;
+            continue;
+        }
+
+        // Normal paragraph line
+        if line_start < line_end {
+            parse_inline(raw_line, line_start, 0, paper, &mut out);
+        }
+        offset = line_end + 1;
+    }
+
+    out
+}
+
+pub fn parse_heading(line: &str) -> Option<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut hashes = 0usize;
+    while hashes < bytes.len() && hashes < 6 && bytes[hashes] == b'#' {
+        hashes += 1;
+    }
+    if hashes > 0 && hashes < bytes.len() && bytes[hashes] == b' ' {
+        Some((hashes, hashes + 1))
+    } else {
+        None
+    }
+}
+
+pub fn parse_blockquote(line: &str) -> Option<usize> {
+    if line.starts_with("> ") {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+pub fn parse_checklist(line: &str) -> Option<(usize, usize, bool)> {
+    let indent = leading_indent(line);
+    let rest = &line[indent..];
+    if rest.starts_with("- [ ] ") || rest.starts_with("* [ ] ") {
+        Some((indent, indent + 6, false))
+    } else if rest.starts_with("- [x] ")
+        || rest.starts_with("- [X] ")
+        || rest.starts_with("* [x] ")
+        || rest.starts_with("* [X] ")
+    {
+        Some((indent, indent + 6, true))
+    } else {
+        None
+    }
+}
+
+pub fn parse_bullet_list(line: &str) -> Option<(usize, usize)> {
+    if parse_checklist(line).is_some() {
+        return None;
+    }
+    let indent = leading_indent(line);
+    let rest = &line[indent..];
+    if rest.starts_with("- ") || rest.starts_with("* ") {
+        Some((indent, indent + 2))
+    } else {
+        None
+    }
+}
+
+pub fn parse_numbered_list(line: &str) -> Option<(usize, usize)> {
+    let indent = leading_indent(line);
+    let rest = &line[indent..];
+    let bytes = rest.as_bytes();
+    let mut digits = 0usize;
+    while digits < bytes.len() && bytes[digits].is_ascii_digit() {
+        digits += 1;
+    }
+    if digits > 0 && digits + 1 < bytes.len() && bytes[digits] == b'.' && bytes[digits + 1] == b' '
+    {
+        Some((indent, indent + digits + 2))
+    } else {
+        None
+    }
+}
+
+pub fn leading_indent(line: &str) -> usize {
+    line.bytes().take_while(|&b| b == b' ' || b == b'\t').count()
+}
+
+fn is_horizontal_rule(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.len() < 3 {
+        return false;
+    }
+    let first = trimmed.as_bytes()[0];
+    if !matches!(first, b'-' | b'*' | b'_') {
+        return false;
+    }
+    trimmed.bytes().all(|b| b == first)
+}
+
+/// Scan inline Markdown constructs (`code`, `***bold+italic***`, `**bold**`, `*italic*`,
+/// `[label](url)`) on a single line starting at `from` (relative to `line`).
+fn parse_inline(
+    line: &str,
+    line_start: usize,
+    from: usize,
+    paper: Paper,
+    out: &mut StyledMarkdown,
+) {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = from;
+
+    while i < len {
+        // 1. Inline code: `...`
+        if bytes[i] == b'`' {
+            if let Some(rel_end) = line[i + 1..].find('`') {
+                let close = i + 1 + rel_end;
+                if close > i + 1 {
+                    out.conceal.push((line_start + i)..(line_start + i + 1));
+                    out.conceal
+                        .push((line_start + close)..(line_start + close + 1));
+                    out.spans.push(
+                        Span::new(line_start + i + 1, line_start + close)
+                            .mono()
+                            .size(15.5)
+                            .color(paper.ink)
+                            .bg(paper.code_bg, 2.5),
+                    );
+                    i = close + 1;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        // 2. Links: [label](url)
+        if bytes[i] == b'[' {
+            if let Some((close_bracket, close_paren)) = parse_link_at(line, i) {
+                if close_bracket > i + 1 {
+                    out.conceal.push((line_start + i)..(line_start + i + 1));
+                    out.conceal
+                        .push((line_start + close_bracket)..(line_start + close_paren + 1));
+                    out.spans.push(
+                        Span::new(line_start + i + 1, line_start + close_bracket)
+                            .color(paper.accent)
+                            .underline(paper.accent.alpha(0.45)),
+                    );
+                    i = close_paren + 1;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        // 3. Bold + italic: ***...***
+        if i + 2 < len && &bytes[i..i + 3] == b"***" {
+            if let Some(close) = find_closing_delim(line, i + 3, "***") {
+                out.conceal.push((line_start + i)..(line_start + i + 3));
+                out.conceal
+                    .push((line_start + close)..(line_start + close + 3));
+                out.spans.push(
+                    Span::new(line_start + i + 3, line_start + close)
+                        .bold()
+                        .italic(),
+                );
+                i = close + 3;
+                continue;
+            }
+        }
+
+        // 4. Bold: **...**
+        if i + 1 < len && &bytes[i..i + 2] == b"**" {
+            if let Some(close) = find_closing_delim(line, i + 2, "**") {
+                out.conceal.push((line_start + i)..(line_start + i + 2));
+                out.conceal
+                    .push((line_start + close)..(line_start + close + 2));
+                out.spans
+                    .push(Span::new(line_start + i + 2, line_start + close).bold());
+                // Allow nested italic inside bold
+                parse_nested_italic(line, line_start, i + 2, close, out);
+                i = close + 2;
+                continue;
+            }
+        }
+
+        // 5. Italic: *...*
+        if bytes[i] == b'*' && (i + 1 >= len || bytes[i + 1] != b' ') {
+            if let Some(close) = find_single_star(line, i + 1) {
+                out.conceal.push((line_start + i)..(line_start + i + 1));
+                out.conceal
+                    .push((line_start + close)..(line_start + close + 1));
+                out.spans
+                    .push(Span::new(line_start + i + 1, line_start + close).italic());
+                i = close + 1;
+                continue;
+            }
+        }
+
+        // Advance by one UTF-8 character.
+        let ch = line[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+}
+
+fn parse_nested_italic(
+    line: &str,
+    line_start: usize,
+    start: usize,
+    end: usize,
+    out: &mut StyledMarkdown,
+) {
+    let sub = &line[..end];
+    let bytes = sub.as_bytes();
+    let mut i = start;
+    while i < end {
+        if bytes[i] == b'*' && (i + 1 < end && bytes[i + 1] != b' ' && bytes[i + 1] != b'*') {
+            if let Some(close) = find_single_star(sub, i + 1) {
+                out.conceal.push((line_start + i)..(line_start + i + 1));
+                out.conceal
+                    .push((line_start + close)..(line_start + close + 1));
+                out.spans
+                    .push(Span::new(line_start + i + 1, line_start + close).italic());
+                i = close + 1;
+                continue;
+            }
+        }
+        let ch = sub[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+}
+
+fn find_closing_delim(line: &str, start: usize, delim: &str) -> Option<usize> {
+    let rest = &line[start..];
+    if rest.is_empty() || rest.starts_with(' ') {
+        return None;
+    }
+    let rel = rest.find(delim)?;
+    if rel == 0 || rest.as_bytes()[rel - 1] == b' ' {
+        return None;
+    }
+    Some(start + rel)
+}
+
+fn find_single_star(line: &str, start: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = start;
+    while i < bytes.len() {
+        if bytes[i] == b'*' {
+            let prev_star = i > start && bytes[i - 1] == b'*';
+            let next_star = i + 1 < bytes.len() && bytes[i + 1] == b'*';
+            if !prev_star && !next_star && i > start && bytes[i - 1] != b' ' {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_link_at(line: &str, open_bracket: usize) -> Option<(usize, usize)> {
+    let rest = &line[open_bracket + 1..];
+    let rel_close_bracket = rest.find("](")?;
+    let close_bracket = open_bracket + 1 + rel_close_bracket;
+    let url_start = close_bracket + 2;
+    let rel_close_paren = line[url_start..].find(')')?;
+    if rel_close_paren == 0 {
+        return None;
+    }
+    Some((close_bracket, url_start + rel_close_paren))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heading_conceals_hashes_only_when_non_empty() {
+        let p = Paper::of(false);
+        let filled = style_markdown("## Quiet Tools", None, p);
+        assert_eq!(filled.conceal, vec![0..3]);
+        assert!(filled.spans.iter().any(|s| s.start == 3 && s.end == 14 && s.size == Some(23.0)));
+
+        let empty = style_markdown("## ", None, p);
+        assert!(empty.conceal.is_empty());
+        assert_eq!(empty.spans.len(), 1);
+    }
+
+    #[test]
+    fn inline_bold_italic_code_and_link_conceal_losslessly() {
+        let p = Paper::of(false);
+        let doc = "Write **bold**, *italic*, `code`, and [Matilde](https://matilde.page).";
+        let styled = style_markdown(doc, None, p);
+
+        // Bold delimiters
+        assert!(styled.conceal.contains(&(6..8)));
+        assert!(styled.conceal.contains(&(12..14)));
+        // Italic delimiters
+        assert!(styled.conceal.contains(&(16..17)));
+        assert!(styled.conceal.contains(&(23..24)));
+        // Inline code backticks
+        assert!(styled.conceal.contains(&(26..27)));
+        assert!(styled.conceal.contains(&(31..32)));
+        // Link `[` and `](url)`
+        assert!(styled.conceal.contains(&(38..39)));
+        assert!(styled.conceal.contains(&(46..69)));
+        assert!(styled.spans.iter().any(|s| s.start == 39 && s.end == 46 && s.underline.is_some()));
+    }
+
+    #[test]
+    fn unicode_and_emoji_ranges_stay_on_char_boundaries() {
+        let p = Paper::of(false);
+        let doc = "# Über **café ☕** & *naïve*\n- [x] Done 🎉";
+        let styled = style_markdown(doc, None, p);
+        for r in &styled.conceal {
+            assert!(doc.is_char_boundary(r.start) && doc.is_char_boundary(r.end));
+        }
+        for (r, _) in &styled.replacements {
+            assert!(doc.is_char_boundary(r.start) && doc.is_char_boundary(r.end));
+        }
+        for s in &styled.spans {
+            assert!(doc.is_char_boundary(s.start as usize) && doc.is_char_boundary(s.end as usize));
+        }
+    }
+
+    #[test]
+    fn fenced_code_ignores_markdown_inside_block() {
+        let p = Paper::of(false);
+        let doc = "```rust\n# not a heading\n**not bold**\n```";
+        let styled = style_markdown(doc, None, p);
+        // Only the two fence lines are concealed (caret is None).
+        assert_eq!(styled.conceal.len(), 2);
+        assert!(styled.spans.iter().all(|s| s.mono));
+    }
+}

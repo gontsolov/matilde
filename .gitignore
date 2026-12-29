@@ -12,3 +12,4 @@ __pycache__/
 *.p12
 *.p8
 node_modules/
+apps/rune/target/

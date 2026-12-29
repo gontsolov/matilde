@@ -1,0 +1,7 @@
+[package]
+name = "matilde-rune"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "2a7187b77569ae403e7d8da5bc0d74532243d10c", features = ["tooling"] }
