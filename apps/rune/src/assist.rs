@@ -2681,6 +2681,9 @@ impl State {
         let Some((review_index, comment_index)) = self.comment_location(comment_id) else {
             return false;
         };
+        if self.assist.is_running() {
+            self.assist_cancel_job(true);
+        }
         let captured = {
             let Some(note) = self.notes.get(self.active) else {
                 return false;
@@ -2692,9 +2695,6 @@ impl State {
             }
             comment.clone()
         };
-        if self.assist.is_running() {
-            self.assist_cancel_job(true);
-        }
         self.assist.error = None;
         self.assist.quiet_error = None;
         let mut thread = captured.messages.clone().unwrap_or_default();
@@ -2707,7 +2707,9 @@ impl State {
         }
         let prior: Vec<ReviewMessage> = thread
             .iter()
-            .filter(|message| message.delivery.as_deref() != Some("failed"))
+            .filter(|message| {
+                !matches!(message.delivery.as_deref(), Some("failed") | Some("pending"))
+            })
             .cloned()
             .collect();
         let conversation = captured.reply_conversation(&input, &prior, &question);
