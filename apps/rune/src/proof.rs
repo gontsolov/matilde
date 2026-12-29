@@ -3,11 +3,6 @@
 //! sentence (macOS `say`), step silently, and return straight to the sentence in the editor.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::thread;
-use std::time::Duration;
 
 use rune::{
     Color, Cursor, Cx, Curve, Easing, El, Family, Key, KeyEvent, ScrollFade, ScrollSpec, Span,
@@ -23,6 +18,7 @@ use crate::model::{Screen, State, note_title_label};
 use crate::shaders;
 use crate::theme::{BUTTON_MOTION, Paper, ui_font};
 use crate::ui;
+use crate::voice::{self, Download, Reader, Utterance};
 
 /// How much strength the rest of the page keeps while a sentence is in front.
 const SOFTENED: f32 = 0.32;
@@ -33,12 +29,18 @@ const SPEED_LABELS: [&str; 4] = ["0.8×", "1×", "1.2×", "1.5×"];
 /// Base words per minute handed to `say` at 1×.
 const BASE_WPM: f32 = 175.0;
 
+/// Sentences prepared while one is being read, so the natural voice never pauses to think.
+const AHEAD: usize = 2;
+
 /// Wakes the proof view to notice when the spoken sentence has finished.
 const PROOF_WAKE: WakeKey = WakeKey::new(72);
+const VOICE_WAKE: WakeKey = WakeKey::new(73);
 
 pub const SCROLL_KEY: &str = "proof-scroll";
 const COLUMN_KEY: &str = "proof-column";
 const OVERLAY_KEY: &str = "proof-overlay";
+const VOICE_KEY: &str = "proof-voice";
+const VOICE_MENU_WIDTH: f32 = 232.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
@@ -950,11 +952,12 @@ pub fn split_sentences(text: &str) -> Vec<Range<usize>> {
 // Speech
 // ---------------------------------------------------------------------------
 
-/// Who reads the sentences aloud. macOS uses `/usr/bin/say`; elsewhere the page stays silent
-/// and offers stepping only. Tests and headless scenes use [`Voice::Fake`].
+/// Who reads the sentences aloud. On a Mac that is [`Reader`], with the natural voice or the
+/// Mac's own; elsewhere the page stays silent and offers stepping only. Tests and headless
+/// scenes use [`Voice::Fake`].
 pub enum Voice {
     Silent,
-    Say(SayVoice),
+    Reader(Reader),
     Fake(FakeVoice),
 }
 
@@ -982,64 +985,24 @@ impl Default for FakeVoice {
     }
 }
 
-enum SayCommand {
-    Speak { generation: u64, text: String, wpm: u32 },
-    Stop,
-    Quit,
-}
-
-pub struct SayVoice {
-    commands: Sender<SayCommand>,
-    finished: Receiver<u64>,
-    worker: Option<thread::JoinHandle<()>>,
-}
-
-impl SayVoice {
-    fn start() -> Option<Self> {
-        let path = say_path()?;
-        let (command_tx, command_rx) = mpsc::channel::<SayCommand>();
-        let (finished_tx, finished_rx) = mpsc::channel::<u64>();
-        let worker = thread::Builder::new()
-            .name("proof-speech".into())
-            .spawn(move || say_worker(path, command_rx, finished_tx))
-            .ok()?;
-        Some(Self { commands: command_tx, finished: finished_rx, worker: Some(worker) })
-    }
-}
-
-impl Drop for SayVoice {
-    fn drop(&mut self) {
-        let _ = self.commands.send(SayCommand::Quit);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
 impl Voice {
     pub fn available(&self) -> bool {
         !matches!(self, Voice::Silent)
     }
 
     /// Whether the control should offer reading aloud: a voice is ready, or one can be started
-    /// lazily on the system voice path.
+    /// lazily.
     pub fn can_speak(&self) -> bool {
-        self.available() || say_path().is_some()
+        self.available() || voice::say_path().is_some()
     }
 
-    fn speak(&mut self, generation: u64, text: &str, wpm: u32) {
+    fn speak(&mut self, utterance: Utterance) {
         match self {
             Voice::Silent => {}
-            Voice::Say(say) => {
-                let _ = say.commands.send(SayCommand::Speak {
-                    generation,
-                    text: text.to_string(),
-                    wpm,
-                });
-            }
+            Voice::Reader(reader) => reader.speak(utterance),
             Voice::Fake(fake) => {
-                fake.spoken.push((text.to_string(), wpm));
-                fake.pending = Some(generation);
+                fake.pending = Some(utterance.generation);
+                fake.spoken.push((utterance.text, (BASE_WPM * utterance.speed).round() as u32));
                 fake.release = false;
             }
         }
@@ -1048,9 +1011,7 @@ impl Voice {
     fn stop(&mut self) {
         match self {
             Voice::Silent => {}
-            Voice::Say(say) => {
-                let _ = say.commands.send(SayCommand::Stop);
-            }
+            Voice::Reader(reader) => reader.stop(),
             Voice::Fake(fake) => {
                 fake.pending = None;
                 fake.release = false;
@@ -1061,7 +1022,7 @@ impl Voice {
     fn take_finished(&mut self) -> Option<u64> {
         match self {
             Voice::Silent => None,
-            Voice::Say(say) => say.finished.try_recv().ok(),
+            Voice::Reader(reader) => reader.take_finished(),
             Voice::Fake(fake) => {
                 if fake.release {
                     fake.release = false;
@@ -1074,104 +1035,30 @@ impl Voice {
     }
 }
 
-fn say_path() -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        let path = PathBuf::from("/usr/bin/say");
-        path.is_file().then_some(path)
-    } else {
-        None
-    }
-}
-
-/// One long-lived thread owns the single `say` process, so a new sentence, a pause, a close or
-/// quitting always kills the process that is speaking before anything else starts.
-fn say_worker(path: PathBuf, commands: Receiver<SayCommand>, finished: Sender<u64>) {
-    let mut current: Option<(u64, Child)> = None;
-    loop {
-        loop {
-            match commands.try_recv() {
-                Ok(SayCommand::Speak { generation, text, wpm }) => {
-                    kill_child(&mut current);
-                    match spawn_say(&path, &text, wpm) {
-                        Some(child) => current = Some((generation, child)),
-                        None => {
-                            let _ = finished.send(generation);
-                        }
-                    }
-                }
-                Ok(SayCommand::Stop) => kill_child(&mut current),
-                Ok(SayCommand::Quit) => {
-                    kill_child(&mut current);
-                    return;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    kill_child(&mut current);
-                    return;
-                }
-            }
-        }
-        if let Some((generation, child)) = current.as_mut() {
-            let done = match child.try_wait() {
-                Ok(Some(_)) => true,
-                Ok(None) => false,
-                Err(_) => true,
-            };
-            if done {
-                let generation = *generation;
-                current = None;
-                let _ = finished.send(generation);
-            }
-            thread::sleep(Duration::from_millis(4));
-        } else {
-            match commands.recv() {
-                Ok(SayCommand::Speak { generation, text, wpm }) => {
-                    match spawn_say(&path, &text, wpm) {
-                        Some(child) => current = Some((generation, child)),
-                        None => {
-                            let _ = finished.send(generation);
-                        }
-                    }
-                }
-                Ok(SayCommand::Stop) => {}
-                Ok(SayCommand::Quit) => return,
-                Err(_) => return,
-            }
-        }
-    }
-}
-
-fn spawn_say(path: &Path, text: &str, wpm: u32) -> Option<Child> {
-    use std::io::Write;
-    let mut child = Command::new(path)
-        .arg("-r")
-        .arg(wpm.to_string())
-        .arg("-f")
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(text.as_bytes());
-        let _ = stdin.write_all(b"\n");
-    }
-    Some(child)
-}
-
-fn kill_child(current: &mut Option<(u64, Child)>) {
-    if let Some((_, mut child)) = current.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
 fn ensure_voice(proof: &mut ProofState) {
-    if matches!(proof.voice, Voice::Silent) {
-        if let Some(say) = SayVoice::start() {
-            proof.voice = Voice::Say(say);
-        }
+    if matches!(proof.voice, Voice::Silent)
+        && let Some(reader) = Reader::start()
+    {
+        proof.voice = Voice::Reader(reader);
+    }
+}
+
+/// The natural voice for this note: chosen, downloaded, and in a language it can read.
+fn natural_voice(s: &State) -> Option<voice::Natural> {
+    if !s.proof.english {
+        return None;
+    }
+    voice::natural(&s.prefs.reading_voice)
+}
+
+/// Get the first sentence ready as the page opens, so reading starts when Play is pressed.
+fn warm_up(s: &mut State) {
+    let Some(natural) = natural_voice(s) else { return };
+    ensure_voice(&mut s.proof);
+    let Some(sentence) = s.proof.doc.sentences.get(s.proof.current) else { return };
+    let text = sentence.speech.trim();
+    if let (Voice::Reader(reader), false) = (&s.proof.voice, text.is_empty()) {
+        reader.prepare(natural, text.to_string());
     }
 }
 
@@ -1199,6 +1086,11 @@ pub struct ProofState {
     speaking: Option<(u64, usize)>,
     generation: u64,
     voice: Voice,
+    /// Whether the note reads as English, the one language the natural voice speaks.
+    english: bool,
+    pub voice_menu: bool,
+    /// How far the natural voice is; None where it cannot be offered.
+    pub download: Option<Download>,
 }
 
 impl Default for ProofState {
@@ -1219,6 +1111,9 @@ impl Default for ProofState {
             speaking: None,
             generation: 0,
             voice: Voice::Silent,
+            english: true,
+            voice_menu: false,
+            download: None,
         }
     }
 }
@@ -1306,6 +1201,8 @@ pub fn open(s: &mut State, tx: &mut Tx) {
     s.proof.open = true;
     s.proof.note_id = Some(note_id);
     s.proof.title = title;
+    s.proof.english = voice::reads_as_english(&text);
+    s.proof.voice_menu = false;
     s.proof.text = text;
     s.proof.doc = doc;
     s.proof.current = current;
@@ -1316,6 +1213,7 @@ pub fn open(s: &mut State, tx: &mut Tx) {
     s.proof.speaking = None;
     s.proof.generation += 1;
     s.proof.voice.stop();
+    warm_up(s);
 
     tx.blur();
     tx.focus_when_shown(OVERLAY_KEY, false);
@@ -1324,6 +1222,7 @@ pub fn open(s: &mut State, tx: &mut Tx) {
 
 fn close_state(s: &mut State) {
     s.proof.open = false;
+    s.proof.voice_menu = false;
     s.proof.playing = false;
     s.proof.hover = None;
     s.proof.center_pending = false;
@@ -1391,9 +1290,8 @@ fn speak_current(s: &mut State) {
     }
     s.proof.generation += 1;
     let generation = s.proof.generation;
-    s.proof.voice.stop();
     let speed = SPEEDS[s.proof.speed.min(SPEEDS.len() - 1)];
-    let wpm = (BASE_WPM * speed).round().max(60.0) as u32;
+    let natural = natural_voice(s);
     loop {
         let Some(sentence) = s.proof.doc.sentences.get(s.proof.current) else {
             s.proof.playing = false;
@@ -1402,12 +1300,21 @@ fn speak_current(s: &mut State) {
         };
         let speech = sentence.speech.trim();
         if !speech.is_empty() {
-            s.proof.voice.speak(generation, speech, wpm);
+            let next = s.proof.doc.sentences[s.proof.current + 1..]
+                .iter()
+                .map(|sentence| sentence.speech.trim())
+                .filter(|speech| !speech.is_empty())
+                .take(AHEAD)
+                .map(str::to_string)
+                .collect();
+            let text = speech.to_string();
+            s.proof.voice.speak(Utterance { generation, text, speed, natural, next });
             s.proof.speaking = Some((generation, s.proof.current));
             return;
         }
         // A sentence that is only a placeholder has nothing to say; move on.
         if s.proof.current + 1 >= s.proof.doc.sentences.len() {
+            s.proof.voice.stop();
             s.proof.playing = false;
             s.proof.speaking = None;
             return;
@@ -1507,6 +1414,24 @@ pub fn set_speed(s: &mut State, index: usize, tx: &mut Tx) {
     tx.animated();
 }
 
+/// Choose who reads; takes effect at once when reading, and is remembered.
+pub fn choose_voice(s: &mut State, name: &str, tx: &mut Tx) {
+    s.proof.voice_menu = false;
+    if s.prefs.reading_voice != name {
+        let mut prefs = s.prefs.clone();
+        prefs.reading_voice = name.to_string();
+        s.set_prefs(prefs);
+        s.save_prefs();
+        s.post_change(crate::windows::Change::Preferences(s.prefs.clone()));
+        if s.proof.playing {
+            speak_current(s);
+        } else {
+            warm_up(s);
+        }
+    }
+    tx.animated();
+}
+
 pub fn set_look(s: &mut State, look: Look, tx: &mut Tx) {
     if s.proof.look == look {
         return;
@@ -1527,7 +1452,12 @@ pub fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let plain = !ev.mods.shift;
     match &ev.key {
         Key::Escape => {
-            close(s, tx);
+            if s.proof.voice_menu {
+                s.proof.voice_menu = false;
+                tx.animated();
+            } else {
+                close(s, tx);
+            }
             true
         }
         Key::Enter => {
@@ -1574,6 +1504,7 @@ fn rebuild(s: &mut State, text: String) {
             .unwrap_or(0)
             .min(doc.sentences.len() - 1)
     };
+    s.proof.english = voice::reads_as_english(&text);
     s.proof.text = text;
     s.proof.doc = doc;
     s.proof.current = current;
@@ -1635,6 +1566,17 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if s.proof.playing {
             tx.wake_at_key(PROOF_WAKE, now + 0.025);
         }
+    }
+    let download = if voice::supported() { Some(voice::download_state()) } else { s.proof.download };
+    if s.proof.download != download {
+        if download == Some(Download::Ready) && !s.proof.playing {
+            warm_up(s);
+        }
+        s.proof.download = download;
+        redraw = true;
+    }
+    if voice::supported() && matches!(download, Some(Download::Running(_))) {
+        tx.wake_at_key(VOICE_WAKE, now + 0.2);
     }
     redraw
 }
@@ -1993,7 +1935,7 @@ fn header(s: &State, paper: &ProofPaper) -> El {
                 .key("proof-close")
                 .size(30.0, 30.0)
                 .center()
-                .radius(8.0)
+                .radius(ui::RADIUS_PILL)
                 .hover(paper.ink.alpha(0.06))
                 .press_scale(0.94)
                 .motion(BUTTON_MOTION)
@@ -2021,7 +1963,7 @@ fn look_switch(s: &State, paper: &ProofPaper) -> El {
                 .key(key)
                 .px(8.0)
                 .py(4.0)
-                .radius(6.0)
+                .radius(ui::RADIUS_PILL)
                 .fill(if active { paper.ink.alpha(0.07) } else { Color::TRANSPARENT })
                 .hover(paper.ink.alpha(0.05))
                 .press_scale(0.96)
@@ -2053,7 +1995,7 @@ fn proof_icon_button(
         .key(key)
         .size(30.0, 30.0)
         .center()
-        .radius(8.0)
+        .radius(ui::RADIUS_PILL)
         .hover(if enabled { paper.ink.alpha(0.06) } else { Color::TRANSPARENT })
         .press_scale(0.94)
         .motion(BUTTON_MOTION)
@@ -2101,7 +2043,7 @@ fn speed_button(index: usize, paper: &ProofPaper, speed: usize) -> El {
         .key(format!("proof-speed-{index}"))
         .h(26.0)
         .px(7.0)
-        .radius(7.0)
+        .radius(ui::RADIUS_PILL)
         .center()
         .fill(if active { paper.ink.alpha(0.08) } else { Color::TRANSPARENT })
         .hover(paper.ink.alpha(0.05))
@@ -2117,6 +2059,144 @@ fn speed_button(index: usize, paper: &ProofPaper, speed: usize) -> El {
                 .font(ui_font(11.5, if active { 600.0 } else { 450.0 }))
                 .color(if active { paper.ink } else { paper.muted }),
         )
+}
+
+/// Who is reading, or how far the download is; opens the list of voices.
+fn voice_button(s: &State, paper: &ProofPaper) -> El {
+    let label = match s.proof.download {
+        Some(Download::Running(percent)) => format!("{percent}%"),
+        Some(Download::Ready) if s.proof.english => {
+            voice::label(&s.prefs.reading_voice).to_string()
+        }
+        _ => voice::label(voice::MAC_VOICE).to_string(),
+    };
+    el()
+        .key(VOICE_KEY)
+        .h(26.0)
+        .px(9.0)
+        .radius(ui::RADIUS_PILL)
+        .center()
+        .fill(if s.proof.voice_menu { paper.ink.alpha(0.08) } else { Color::TRANSPARENT })
+        .hover(paper.ink.alpha(0.05))
+        .press_scale(0.95)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label("Voice")
+        .help("Voice")
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.proof.voice_menu = !s.proof.voice_menu;
+            tx.animated();
+        })
+        .child(text(label).font(ui_font(11.5, 450.0)).color(paper.muted))
+}
+
+/// The voices, above the reading control. Before the natural one is there, a row fetches it.
+fn voice_menu(s: &State, cx: &Cx<State>, p: Paper) -> Option<El> {
+    if !s.proof.voice_menu {
+        return None;
+    }
+    let anchor = cx.layout(VOICE_KEY)?;
+    let page = cx.layout(OVERLAY_KEY)?;
+    let download = s.proof.download?;
+    let chosen = if download == Download::Ready && s.proof.english {
+        s.prefs.reading_voice.as_str()
+    } else {
+        voice::MAC_VOICE
+    };
+    let choice = |id: &'static str, label: &str| {
+        let mark = row().size(14.0, 14.0).center();
+        let mark = if chosen == id { mark.child(icon(&icons::CHECK, 13.0).color(p.accent)) } else { mark };
+        ui::menu_row_base(Some(mark), label, "", false, false, p)
+            .key(format!("proof-voice-{id}"))
+            .role("button")
+            .label(label.to_string())
+            .on_press(move |s: &mut State, tx: &mut Tx| choose_voice(s, id, tx))
+    };
+    let mut card = ui::popover_card(VOICE_MENU_WIDTH, p).key("proof-voice-menu");
+    match download {
+        Download::Ready if s.proof.english => {
+            for (id, label) in voice::VOICES {
+                card = card.child(choice(id, label));
+            }
+            card = card.child(ui::menu_divider(p));
+        }
+        Download::Ready => {
+            card = card.child(voice_note("The natural voices only read English.", p));
+        }
+        Download::Absent | Download::Failed | Download::Running(_) => {
+            let running = matches!(download, Download::Running(_));
+            let (label, hint) = match download {
+                Download::Running(percent) => ("Cancel download", format!("{percent}%")),
+                Download::Failed => ("Try again", String::new()),
+                _ => ("Get a natural voice", format!("{} MB", voice::download_bytes() / 1_000_000)),
+            };
+            card = card
+                .child(
+                    ui::menu_row_base(
+                        Some(row().size(14.0, 14.0).center()),
+                        label,
+                        &hint,
+                        false,
+                        false,
+                        p,
+                    )
+                    .key("proof-voice-get")
+                    .role("button")
+                    .label(label)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if running {
+                            voice::cancel_download();
+                        } else {
+                            voice::start_download();
+                            s.proof.download = Some(voice::download_state());
+                        }
+                        tx.animated();
+                    }),
+                )
+                .child(voice_note(
+                    if download == Download::Failed {
+                        "The download didn’t finish."
+                    } else {
+                        "English only. It runs on your Mac."
+                    },
+                    p,
+                ))
+                .child(ui::menu_divider(p));
+        }
+    }
+    card = card.child(choice(voice::MAC_VOICE, "Mac voice"));
+    let left = (anchor[0] + anchor[2] - VOICE_MENU_WIDTH + 8.0).max(12.0);
+    let bottom = page[3] - anchor[1] + 14.0;
+    Some(
+        ui::floating(el())
+            .key("proof-voice-layer")
+            .w_full()
+            .h_full()
+            .absolute(0.0, 0.0)
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.proof.voice_menu = false;
+                tx.animated();
+            })
+            .child(
+                col()
+                    .w_full()
+                    .h_full()
+                    .justify_end()
+                    .pl(left)
+                    .pb(bottom)
+                    .child(card),
+            ),
+    )
+}
+
+fn voice_note(copy: &str, p: Paper) -> El {
+    row()
+        .w_full()
+        .pl(30.0)
+        .pr(10.0)
+        .pb(5.0)
+        .child(text(copy.to_string()).font(ui::subtle_hint_font()).color(p.muted.alpha(0.8)))
 }
 
 fn controls_bar(s: &State, p: Paper, paper: &ProofPaper, cx: &Cx<State>) -> Option<El> {
@@ -2171,6 +2251,11 @@ fn controls_bar(s: &State, p: Paper, paper: &ProofPaper, cx: &Cx<State>) -> Opti
             .child(speed_button(1, paper, s.proof.speed))
             .child(speed_button(2, paper, s.proof.speed))
             .child(speed_button(3, paper, s.proof.speed));
+        if s.proof.download.is_some() {
+            pill = pill
+                .child(el().w(1.0).h(16.0).fill(paper.hairline).mx(4.0))
+                .child(voice_button(s, paper));
+        }
     }
     let height = cx.layout(OVERLAY_KEY).map_or(820.0, |rect| rect[3]);
     Some(
@@ -2327,6 +2412,9 @@ pub fn overlay(s: &State, cx: &Cx<State>, p: Paper, dark: bool) -> El {
     if let Some(chip) = fix_chip(s, cx, &paper) {
         root = root.child(chip);
     }
+    if let Some(menu) = voice_menu(s, cx, p) {
+        root = root.child(menu);
+    }
     root
 }
 
@@ -2353,6 +2441,14 @@ pub fn scene(dark: bool) -> State {
     state.proof.text = text;
     state.proof.current = 1.min(state.proof.doc.sentences.len().saturating_sub(1));
     state.proof.voice = Voice::Fake(FakeVoice::new());
+    state
+}
+
+/// `--scene proof-voice…`: the list of voices open, at one stage of getting the natural one.
+pub fn voice_scene(dark: bool, download: Download) -> State {
+    let mut state = scene(dark);
+    state.proof.download = Some(download);
+    state.proof.voice_menu = true;
     state
 }
 

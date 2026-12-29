@@ -1,0 +1,13 @@
+The natural voice in Read it Back is downloaded only when someone asks for it.
+
+Model: Pocket TTS (English, 2026-10) by Kyutai, https://huggingface.co/kyutai/pocket-tts
+Licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+Unmodified. Kyutai asks that it is not used for impersonation without consent, deception,
+or anything unlawful or harmful.
+
+Voices, from https://huggingface.co/kyutai/tts-voices, both sources CC BY 4.0:
+  Alba                 Alba MacKenna
+  Mary, George, Paul   Voice Cloning Toolkit (VCTK), University of Edinburgh,
+                       speakers p333, p315 and p259
+
+Speech program: pocket-tts, MIT licence, see Voice-LICENSE.txt.

@@ -87,6 +87,8 @@ pub struct Preferences {
     pub soften_paragraphs: bool,
     /// The global shortcut that drops a slip of paper over other apps.
     pub slip_shortcut: bool,
+    /// Who reads a note back: a natural voice, used once it is downloaded, or the Mac's own.
+    pub reading_voice: String,
     /// The chosen notes folder, resolved when it was picked or first opened.
     pub workspace: Option<String>,
 }
@@ -100,6 +102,7 @@ impl Default for Preferences {
             spellcheck: DEFAULT_SPELLCHECK,
             soften_paragraphs: false,
             slip_shortcut: true,
+            reading_voice: crate::voice::DEFAULT_VOICE.to_string(),
             workspace: None,
         }
     }
@@ -154,6 +157,9 @@ impl Preferences {
         }
         if let Some(slip) = object.get("slipShortcut").and_then(|value| value.as_bool()) {
             prefs.slip_shortcut = slip;
+        }
+        if let Some(voice) = object.get("readingVoice").and_then(|value| value.as_str()) {
+            prefs.reading_voice = crate::voice::sanitized(voice);
         }
         if let Some(workspace) = object.get("workspace").and_then(|value| value.as_str()) {
             if !workspace.trim().is_empty() {
@@ -447,6 +453,7 @@ mod tests {
             spellcheck: false,
             soften_paragraphs: true,
             slip_shortcut: false,
+            reading_voice: "george".into(),
             workspace: Some("/tmp/notes".into()),
         }
         .sanitized();

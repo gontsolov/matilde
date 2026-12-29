@@ -871,7 +871,7 @@ fn mini_button(
     el()
         .size(23.0, 23.0)
         .center()
-        .radius(ui::RADIUS_SM)
+        .radius(ui::RADIUS_PILL)
         .hover(paper.ink.alpha(0.07))
         .press_scale(0.94)
         .motion(BUTTON_MOTION)

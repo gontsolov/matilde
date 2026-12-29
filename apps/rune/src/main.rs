@@ -46,6 +46,7 @@ mod trash;
 mod ui;
 mod updates;
 mod versions;
+mod voice;
 mod welcome;
 mod whats_new;
 mod windows;
@@ -3594,6 +3595,11 @@ The light goes at four and the trams glow against the grey.";
 
 fn main() {
     updates::packaging_self_test();
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--voice-selftest") {
+        let voice = args.next().unwrap_or_default();
+        std::process::exit(i32::from(!voice::self_test(&voice)));
+    }
     rune::gpu::register_wgsl_compiler();
     let spec = AppSpec::<State> {
         init: init_state,
@@ -3619,6 +3625,10 @@ fn main() {
             ("outline-dark", |s| *s = outline_scene(true)),
             ("proof", |s| *s = proof::scene(false)),
             ("proof-dark", |s| *s = proof::scene(true)),
+            ("proof-voice", |s| *s = proof::voice_scene(false, voice::Download::Absent)),
+            ("proof-voice-loading", |s| *s = proof::voice_scene(false, voice::Download::Running(42))),
+            ("proof-voices", |s| *s = proof::voice_scene(false, voice::Download::Ready)),
+            ("proof-voices-dark", |s| *s = proof::voice_scene(true, voice::Download::Ready)),
             ("editor", |s| {
                 *s = State::default();
                 s.screen = Screen::Editor;

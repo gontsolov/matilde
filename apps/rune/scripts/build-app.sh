@@ -11,6 +11,8 @@ EXECUTABLE=$(python3 -c 'import json;print(json.load(open("Config/release.json")
 
 source scripts/sparkle.sh
 ensure_sparkle
+source scripts/voice.sh
+ensure_voice_helper
 
 cargo build --release --locked --bin matilde-rune
 BIN="$PWD/target/release/matilde-rune"
@@ -18,8 +20,11 @@ BIN="$PWD/target/release/matilde-rune"
 
 # This is exclusively the generated app bundle, never a user's installation.
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks" "$APP/Contents/Helpers"
 cp "$BIN" "$APP/Contents/MacOS/$EXECUTABLE"
+cp "$VOICE_HELPER" "$APP/Contents/Helpers/matilde-voice"
+cp "$VOICE_LICENSE" "$APP/Contents/Resources/Voice-LICENSE.txt"
+cp assets/Voice-NOTICE.txt "$APP/Contents/Resources/Voice-NOTICE.txt"
 ditto "$SPARKLE_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 cp "$SPARKLE_DIR/LICENSE" "$APP/Contents/Resources/Sparkle-LICENSE.txt"
 cp "$DIST/Sources/Matilde/Resources/Fonts/OFL.txt" "$APP/Contents/Resources/Newsreader-OFL.txt"
@@ -49,6 +54,7 @@ for part in XPCServices/Installer.xpc XPCServices/Downloader.xpc Autoupdate Upda
     codesign "${SIGN_FLAGS[@]}" "$FRAMEWORK/Versions/B/$part"
 done
 codesign "${SIGN_FLAGS[@]}" "$FRAMEWORK"
+codesign "${SIGN_FLAGS[@]}" --identifier app.matilde.beta.voice "$APP/Contents/Helpers/matilde-voice"
 codesign "${SIGN_FLAGS[@]}" "$APP"
 codesign --verify --deep --strict "$APP"
 echo "Built $APP"
