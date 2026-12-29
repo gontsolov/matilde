@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use rune::{AppHandle, WindowHandle, WindowPlacement};
 
 use crate::model::{Screen, State};
+use crate::prefs::Preferences;
 
 pub const MAIN: &str = "main";
 
@@ -20,7 +21,8 @@ pub enum Change {
     Note(String),
     /// Many notes or folders may have changed.
     Library,
-    Theme(Option<bool>),
+    /// Device-local preferences changed in one window; every window adopts them.
+    Preferences(Preferences),
     /// Carries the API key once it is unlocked, so other windows need not ask for it again.
     AssistSettings(Option<String>),
     SyncAccount,
@@ -215,7 +217,7 @@ impl State {
                     }
                 }
                 Change::Library => self.refresh_library(),
-                Change::Theme(theme) => self.theme_override = theme,
+                Change::Preferences(prefs) => self.set_prefs(prefs),
                 Change::AssistSettings(key) => {
                     self.load_assist_config();
                     if key.is_some() || !self.assist.key_present {
@@ -250,6 +252,9 @@ impl State {
         };
         state.window = key.into();
         state.theme_override = self.theme_override;
+        state.prefs = self.prefs.clone();
+        state.spellcheck = self.spellcheck;
+        state.prefs_path = self.prefs_path.clone();
         state.assist.authorized_key = self.assist.authorized_key.clone();
         state.sidebar_open = self.sidebar_open;
         state.collapsed_folders = self.collapsed_folders.clone();

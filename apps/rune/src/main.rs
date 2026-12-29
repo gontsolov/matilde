@@ -17,6 +17,7 @@ mod icons;
 mod markdown;
 mod sessions;
 mod model;
+mod prefs;
 mod shaders;
 mod slash;
 mod stash;
@@ -40,14 +41,13 @@ use crate::sessions::{session_chip, session_overlay, SessionModal};
 use crate::sync::ui::{sync_overlay, SyncStage};
 use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
-use crate::markdown::style_markdown;
+use crate::markdown::style_markdown_with;
 use crate::model::{Note, Notice, Screen, SidebarContextMenu, State, note_title_label, poll_state, sidebar_goal_label};
 use crate::theme::{
     BUTTON_MOTION, CARD_MOTION, NEWSREADER_ITALIC, NEWSREADER_ROMAN, Paper, SIDEBAR_MOTION, serif,
     ui_font,
 };
 use crate::trash::should_trash_on_shortcut;
-use crate::windows::Change;
 
 fn open_palette(s: &mut State) {
     s.palette_open = true;
@@ -647,8 +647,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                     15.5,
                     p,
                     move |s, _tx| {
-                        s.theme_override = Some(!dark);
-                        s.post_change(Change::Theme(s.theme_override));
+                        s.toggle_appearance(dark);
                     },
                 )),
         );
@@ -1099,7 +1098,10 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
 }
 
 fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note, p: Paper) -> El {
-    let title_input = text_input(&active_note.title, serif(31.0, 600.0, 38.0))
+    let title_input = text_input(
+        &active_note.title,
+        serif(s.prefs.title_size(), 600.0, s.prefs.title_leading()),
+    )
         .key(format!("title-{}", active_note.id))
         .label("Title")
         .placeholder("Untitled", p.muted.alpha(0.5))
@@ -1123,7 +1125,10 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .color(p.muted.alpha(0.7)),
         )
         .child(
-            text_input(&active_note.goal, serif(15.5, 400.0, 22.0).italic())
+            text_input(
+                &active_note.goal,
+                serif(s.prefs.goal_size(), 400.0, s.prefs.goal_leading()).italic(),
+            )
                 .key(format!("goal-{}", active_note.id))
                 .label("Goal")
                 .placeholder("Add a writing goal…", p.muted.alpha(0.55))
@@ -1140,11 +1145,14 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         );
 
     let body_caret = active_note.body.focused.then(|| active_note.body.range());
-    let mut styled = style_markdown(&active_note.body.text, body_caret, p);
+    let mut styled = style_markdown_with(&active_note.body.text, body_caret, p, s.prefs.scale());
     comments::apply_highlights(&mut styled, s, active_idx, p);
 
     let body_key = format!("body-{}", active_note.id);
-    let body_input = text_input(&active_note.body, serif(19.0, 400.0, 31.0))
+    let body_input = text_input(
+        &active_note.body,
+        serif(s.prefs.body_size(), 400.0, s.prefs.body_leading()),
+    )
         .key(body_key.clone())
         .label("Note body")
         .placeholder("Start writing…", p.muted.alpha(0.45))
@@ -1189,6 +1197,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         &styled.checkboxes,
         cx,
         p,
+        s.prefs.scale(),
         move |s: &mut State| s.notes.get_mut(active_idx).map(|note| &mut note.body),
     );
 
@@ -1642,7 +1651,11 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         );
 
     let title = text(comparison.title.clone())
-        .font(serif(26.0, 600.0, 32.0))
+        .font(serif(
+            s.prefs.comparison_title_size(),
+            600.0,
+            s.prefs.comparison_title_leading(),
+        ))
         .color(p.ink)
         .w_full()
         .wrap();
@@ -1651,7 +1664,14 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
     } else {
         Some(
             text(comparison.goal.clone())
-                .font(serif(14.5, 400.0, 21.0).italic())
+                .font(
+                    serif(
+                        s.prefs.comparison_goal_size(),
+                        400.0,
+                        s.prefs.comparison_goal_leading(),
+                    )
+                    .italic(),
+                )
                 .color(p.muted)
                 .w_full()
                 .wrap(),
@@ -1659,9 +1679,16 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
     };
 
     let body_caret = comparison.body.focused.then(|| comparison.body.range());
-    let styled = style_markdown(&comparison.body.text, body_caret, p);
+    let styled = style_markdown_with(&comparison.body.text, body_caret, p, s.prefs.scale());
     let body_key = format!("comparison-body-{}", comparison.draft_id);
-    let body_input = text_input(&comparison.body, serif(18.0, 400.0, 29.0))
+    let body_input = text_input(
+        &comparison.body,
+        serif(
+            s.prefs.comparison_body_size(),
+            400.0,
+            s.prefs.comparison_body_leading(),
+        ),
+    )
         .key(body_key.clone())
         .text_highlights(checklist::marker_highlights(&body_key, &styled.checkboxes))
         .label("Comparison editor")
@@ -1693,6 +1720,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         &styled.checkboxes,
         cx,
         p,
+        s.prefs.scale(),
         |s: &mut State| s.comparison.as_mut().map(|comparison| &mut comparison.body),
     );
 
@@ -2057,8 +2085,7 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
             s.palette_open = false;
         }
         PaletteTarget::ToggleTheme => {
-            s.theme_override = Some(!s.theme_override.unwrap_or(false));
-            s.post_change(Change::Theme(s.theme_override));
+            s.toggle_appearance(s.theme_override.unwrap_or(false));
             s.palette_open = false;
         }
         PaletteTarget::OpenSync => {

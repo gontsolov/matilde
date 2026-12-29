@@ -53,8 +53,13 @@ pub fn with_boxes(
     boxes: &[Checkbox],
     cx: &Cx<State>,
     paper: Paper,
+    scale: f32,
     edit: impl Fn(&mut State) -> Option<&mut TextEdit> + Copy + 'static,
 ) -> El {
+    let scale = if scale.is_finite() { scale.clamp(0.5, 2.0) } else { 1.0 };
+    let box_size = BOX_SIZE * scale;
+    let hit_size = HIT_SIZE * scale;
+    let nudge = CAPITALS_NUDGE * scale;
     let stack_key = format!("{field}-stack");
     let origin = cx.layout(&stack_key);
     let mut stack = el().key(stack_key).w_full().child(input);
@@ -62,16 +67,16 @@ pub fn with_boxes(
         let (Some(origin), Some(rect)) = (origin, cx.layout(&marker_key(field, task.line))) else {
             continue;
         };
-        let x = rect[0] - origin[0] - (HIT_SIZE - BOX_SIZE) / 2.0 + 1.0;
-        let y = rect[1] - origin[1] + (rect[3] - HIT_SIZE) / 2.0 + CAPITALS_NUDGE;
+        let x = rect[0] - origin[0] - (hit_size - box_size) / 2.0 + 1.0 * scale;
+        let y = rect[1] - origin[1] + (rect[3] - hit_size) / 2.0 + nudge;
         let mark = task.mark;
         let mut face = el()
-            .size(BOX_SIZE, BOX_SIZE)
-            .radius(4.5)
+            .size(box_size, box_size)
+            .radius(4.5 * scale)
             .center();
         face = if task.checked {
             face.fill(paper.ink)
-                .child(icon(&icons::CHECK_BOLD, 12.0).color(paper.bg))
+                .child(icon(&icons::CHECK_BOLD, 12.0 * scale).color(paper.bg))
         } else {
             face.fill(paper.ink.alpha(0.04))
                 .border(1.25, paper.ink.alpha(0.34))
@@ -79,9 +84,9 @@ pub fn with_boxes(
         stack = stack.child(
             el()
                 .key(format!("task-{field}-{}", task.line))
-                .size(HIT_SIZE, HIT_SIZE)
+                .size(hit_size, hit_size)
                 .center()
-                .radius(7.0)
+                .radius(7.0 * scale)
                 .hover(paper.ink.alpha(0.06))
                 .cursor(Cursor::Pointer)
                 .role("checkbox")

@@ -1538,12 +1538,13 @@ pub fn margin_column(state: &State, cx: &Cx<State>, note_index: usize, paper: Pa
     let page_top = cx.layout_with("page-group", |rect| rect[1]).unwrap_or(0.0);
 
     let items = margin_items(note);
+    let lift = CARD_LIFT * state.prefs.scale();
     let mut anchors = Vec::with_capacity(items.len());
     let mut heights = Vec::with_capacity(items.len());
     let mut last_anchor = CARD_MIN_TOP;
     for (key, _) in &items {
         if let Some(rect) = cx.layout(&passage_key(*key)) {
-            last_anchor = rect[1] - page_top - CARD_LIFT;
+            last_anchor = rect[1] - page_top - lift;
         }
         anchors.push(last_anchor);
         heights.push(cx.layout_size(&card_key(*key)).map_or(110.0, |size| size[1]));

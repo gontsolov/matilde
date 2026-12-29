@@ -12,6 +12,7 @@ use crate::assist::AssistRuntime;
 use crate::feedback::{FeedbackResult, FeedbackState, SAVED_NOTICE, SENT_NOTICE};
 use crate::comments::{UserComment, seed_sample_comments};
 use crate::comparison::Comparison;
+use crate::prefs::Preferences;
 use crate::assist::WritingReview;
 use crate::exchange::{self, ExportDocument, ExportFormat, ExportOptions, NoteExport, PageSize};
 use crate::sessions::{SessionController, WritingWeek, word_count};
@@ -289,6 +290,12 @@ pub struct State {
     pub workspace: Option<Workspace>,
     pub next_id: usize,
     pub theme_override: Option<bool>,
+    /// Device-local preferences: appearance, writing typography, spellcheck, notes folder.
+    pub prefs: Preferences,
+    /// Spelling while typing, driven by the preferences.
+    pub spellcheck: bool,
+    /// Where this session writes rune-preferences.json; None in headless samples and tests.
+    pub prefs_path: Option<std::path::PathBuf>,
     pub autosave_due: Option<f64>,
     pub next_external_check: f64,
     pub next_label_refresh: f64,
@@ -484,6 +491,9 @@ impl State {
             workspace: None,
             next_id: 3,
             theme_override: None,
+            prefs: Preferences::default(),
+            spellcheck: true,
+            prefs_path: None,
             autosave_due: None,
             next_external_check: 0.0,
             next_label_refresh: 0.0,
@@ -523,6 +533,9 @@ impl State {
             workspace: None,
             next_id: 0,
             theme_override: None,
+            prefs: Preferences::default(),
+            spellcheck: true,
+            prefs_path: None,
             autosave_due: None,
             next_external_check: 0.0,
             next_label_refresh: 0.0,
