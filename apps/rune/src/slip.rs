@@ -37,10 +37,12 @@ pub const SHEET_TILT: f32 = -0.0262;
 /// How long typing is debounced before the slip is written to disk.
 pub const SLIP_DEBOUNCE: f64 = 0.4;
 /// How long the sheet's tuck-away motion gets before its window hides.
-const TUCK_MS: f64 = 0.17;
+const TUCK_MS: f64 = 0.12;
+/// How long the sheet takes to land, and to leave. Short, so it is there as the keys come up.
+const ENTER: f32 = 0.11;
+const LEAVE: f32 = 0.09;
 
 pub const PLACEHOLDER: &str = "Jot it down…";
-pub const HINT: &str = "⌘↩ to keep it";
 /// The global shortcut. Every Space chord may already belong to macOS (Spotlight, Finder search,
 /// input sources), which takes the key without telling us it is in use, so this one is a letter.
 pub const SHORTCUT_ACCEL: &str = "ctrl+alt+n";
@@ -539,7 +541,7 @@ impl SlipState {
         edit.focused = true;
         self.text = edit;
         self.tucked = false;
-        self.tilt.snap(SHEET_TILT - 0.032);
+        self.tilt.snap(SHEET_TILT - 0.02);
         self.tilt.set(SHEET_TILT);
         if let Some(window) = LIVE.with(|live| live.borrow().as_ref().and_then(|live| live.window.clone())) {
             place_near_top_right(&window);
@@ -645,12 +647,14 @@ fn slip_focus(slip: &mut SlipState, focused: bool, tx: &mut Tx) {
     if focused {
         slip.focused_once = true;
     } else if slip.focused_once && slip.is_shown() {
-        // Clicking elsewhere keeps the slip, like ⌘↩.
+        // Clicking elsewhere keeps the slip, like Esc.
         slip.keep(tx);
     }
 }
 
 fn slip_key(slip: &mut SlipState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    // Some Macs switch the keyboard language with ⌘↩, so it is never the only way: Esc, the
+    // shortcut again, the sheet's Keep button and clicking elsewhere all do the same.
     if event.key == Key::Enter && event.mods.cmd && !event.mods.shift {
         slip.keep(tx);
         return true;
@@ -733,7 +737,7 @@ fn sheet_shell(p: Paper, dark: bool) -> El {
     sheet
 }
 
-/// The live slip's sheet, with a focused editor and a quiet hint that fades once you write.
+/// The live slip's sheet, with a focused editor and a Keep button once there are words.
 fn live_sheet(s: &SlipState, p: Paper, dark: bool, reduced: bool) -> El {
     let editor = text_input(&s.text, serif(16.5, 400.0, 25.5))
         .key("slip-editor")
@@ -755,7 +759,7 @@ fn live_sheet(s: &SlipState, p: Paper, dark: bool, reduced: bool) -> El {
         .pl(26.0)
         .pr(24.0)
         .pt(20.0)
-        .pb(30.0)
+        .pb(42.0)
         .child(
             col()
                 .w_full()
@@ -765,19 +769,31 @@ fn live_sheet(s: &SlipState, p: Paper, dark: bool, reduced: bool) -> El {
                 .scroll(rune::ScrollSpec::default())
                 .child(editor),
         );
-    if s.text.text.is_empty() {
-        content = content.child(hint(false, p, reduced));
+    if !s.text.text.trim().is_empty() {
+        let mut keep = keep_button(p)
+            .hover(p.ink.alpha(0.09))
+            .press_scale(0.97)
+            .motion(BUTTON_MOTION)
+            .cursor(Cursor::Pointer)
+            .no_window_drag()
+            .label("Keep")
+            .help("Keep this slip · Esc")
+            .on_press(|slip: &mut SlipState, tx: &mut Tx| slip.keep(tx));
+        if !reduced {
+            keep = keep.transition(Transition::opacity());
+        }
+        content = content.child(keep);
     }
 
     let tilt: Binding<f32> = if reduced {
         Binding::from(&s.tilt)
     } else {
-        s.tilt.smooth_with(Curve::tween(0.22, Easing::EASE_OUT))
+        s.tilt.smooth_with(Curve::tween(ENTER, Easing::EASE_OUT))
     };
     let appear = if reduced {
         Transition::none()
     } else {
-        Transition::opacity().combined(Transition::offset(0.0, 9.0))
+        Transition::opacity().combined(Transition::offset(0.0, 5.0))
     };
     wrap_sheet(sheet_shell(p, dark).child(content), tilt, appear, dark)
 }
@@ -792,27 +808,24 @@ fn wrap_sheet(sheet: El, tilt: Binding<f32>, appear: Transition, dark: bool) -> 
         .shadow(2.0, 9.0, tones.contact)
         .shadow(8.0, 24.0, tones.ambient)
         .transition(appear)
-        .transition_motion(Curve::tween(0.22, Easing::EASE_OUT), Curve::tween(0.14, Easing::EASE_IN))
+        .transition_motion(Curve::tween(ENTER, Easing::EASE_OUT), Curve::tween(LEAVE, Easing::EASE_IN))
         .window_drag()
         .child(sheet)
 }
 
-fn hint(static_hint: bool, p: Paper, reduced: bool) -> El {
-    let mut row = row()
-        .key("slip-hint")
-        .pin(None, None, Some(22.0), Some(13.0))
-        .gap(4.0)
+/// Keeps the slip and puts it away. The key beside it is Esc, which no input method claims.
+fn keep_button(p: Paper) -> El {
+    row()
+        .key("slip-keep")
+        .pin(None, None, Some(22.0), Some(12.0))
+        .h(24.0)
+        .px(10.0)
+        .gap(6.0)
         .center_y()
-        .inert()
-        .child(
-            text(HINT.to_string())
-                .font(ui_font(10.5, 500.0))
-                .color(p.muted.alpha(0.42)),
-        );
-    if !static_hint && !reduced {
-        row = row.transition(Transition::opacity());
-    }
-    row
+        .radius(999.0)
+        .fill(p.ink.alpha(0.05))
+        .child(text("Keep").font(ui_font(11.5, 550.0)).color(p.ink.alpha(0.8)))
+        .child(text("esc").font(ui_font(10.5, 450.0)).color(p.muted.alpha(0.7)))
 }
 
 /// The slip window's view: just the sheet, everything else transparent.
@@ -853,10 +866,10 @@ fn preview_sheet(text_text: &str, p: Paper, dark: bool) -> El {
         .pl(26.0)
         .pr(24.0)
         .pt(20.0)
-        .pb(30.0)
+        .pb(42.0)
         .child(body.grow(1.0).min_h(0.0));
-    if text_text.is_empty() {
-        content = content.child(hint(true, p, true));
+    if !text_text.is_empty() {
+        content = content.child(keep_button(p));
     }
     let tones = slip_paper(dark);
     el()
@@ -1472,7 +1485,7 @@ mod tests {
     }
 
     #[test]
-    fn the_live_sheet_lands_edits_hides_its_hint_and_tucks_itself_away() {
+    fn the_live_sheet_lands_edits_and_tucks_itself_away() {
         use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
         let root = tempdir().unwrap();
@@ -1484,13 +1497,13 @@ mod tests {
         });
         let mut runtime = Runtime::new(slip, window_view, (WINDOW_W, WINDOW_H), Env::new(true, 1.0));
         runtime.frame(0.0);
-        for _ in 0..90 {
+        // It is there almost at once.
+        for _ in 0..9 {
             runtime.frame(1.0 / 60.0);
         }
         let (_, opacity) = runtime.presented("slip-sheet").expect("the sheet is on screen");
         assert!(opacity > 0.99, "the sheet landed at {opacity} opacity");
-        let (_hint, hint_opacity) = runtime.presented("slip-hint").expect("the quiet hint is there while empty");
-        assert!(hint_opacity > 0.9);
+        assert!(runtime.presented("slip-keep").is_none(), "there is nothing to keep yet");
 
         runtime.update(|s, tx| {
             tx.focus("slip-editor", false);
@@ -1502,8 +1515,6 @@ mod tests {
             runtime.frame(1.0 / 60.0);
         }
         assert_eq!(runtime.state.text.text, "Jot this");
-        // The hint fades out as soon as there are words, without moving the writing.
-        assert!(runtime.presented("slip-hint").is_none());
         // The turned text still lays out inside the sheet.
         let rects = runtime.text_range_rects("slip-editor", 0..8);
         assert!(!rects.is_empty(), "the slip text has laid-out glyphs");
@@ -1521,6 +1532,31 @@ mod tests {
         let slips = read_slips(root.path()).unwrap();
         assert_eq!(slips.len(), 1);
         assert_eq!(slips[0].text, "Jot this");
+    }
+
+    #[test]
+    fn the_keep_button_puts_the_slip_away_with_its_words() {
+        use rune::{Env, Runtime};
+
+        let root = tempdir().unwrap();
+        let mut slip = SlipState::new(None, false);
+        slip.begin(Context {
+            root: Some(root.path().to_path_buf()),
+            theme_override: Some(false),
+            spellcheck: false,
+        });
+        slip.text.insert("Call the framer");
+        let mut runtime = Runtime::new(slip, window_view, (WINDOW_W, WINDOW_H), Env::new(true, 1.0));
+        for _ in 0..30 {
+            runtime.frame(1.0 / 60.0);
+        }
+        assert!(runtime.find_by_role("button", "Keep").is_ok());
+        runtime.click("slip-keep");
+        for _ in 0..30 {
+            runtime.frame(1.0 / 60.0);
+        }
+        assert!(runtime.state.tucked);
+        assert_eq!(read_slips(root.path()).unwrap()[0].text, "Call the framer");
     }
 
     #[test]
