@@ -147,6 +147,7 @@ pub struct Dialog {
     footer: Option<El>,
     on_key: Option<KeyHandler>,
     top: Option<f32>,
+    picture: Option<El>,
 }
 
 impl Dialog {
@@ -162,7 +163,14 @@ impl Dialog {
             footer: None,
             on_key: None,
             top: None,
+            picture: None,
         }
+    }
+
+    /// An illustration above the title.
+    pub fn picture(mut self, picture: El) -> Self {
+        self.picture = Some(picture);
+        self
     }
 
     pub fn wide(mut self) -> Self {
@@ -235,8 +243,11 @@ impl Dialog {
             .shadow(18.0, 56.0, p.shadow.alpha(if dark { 0.35 } else { 0.16 }))
             .padding(SPACE_XL)
             .gap(DIALOG_SECTION_GAP)
-            .instant_entrances()
-            .child(dialog_header(
+            .instant_entrances();
+        if let Some(picture) = self.picture {
+            panel = panel.child(picture);
+        }
+        panel = panel.child(dialog_header(
                 &self.title,
                 self.subtitle.as_deref(),
                 self.closable.then(|| close.clone()),

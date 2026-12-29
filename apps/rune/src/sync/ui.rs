@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use rune::{Color, Cursor, El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 use crate::icons;
+use crate::ink::{SyncInk, ink_targets};
 use crate::model::State;
 use crate::ui;
 use crate::sync::crypto::{
@@ -75,6 +76,7 @@ pub struct SyncManager {
     pub last_report: Option<SyncReport>,
     pub suggestions: Vec<String>,
     pub settings_path: PathBuf,
+    pub ink: SyncInk,
     rx: Option<Receiver<SyncEvent>>,
     pub next_auto_sync: f64,
     pub edit_due: Option<f64>,
@@ -102,6 +104,7 @@ impl Default for SyncManager {
             last_report: None,
             suggestions: Vec::new(),
             settings_path,
+            ink: SyncInk::default(),
             rx: None,
             next_auto_sync: 0.0,
             edit_due: None,
@@ -648,7 +651,9 @@ pub fn sync_overlay(s: &SyncManager, p: Paper, dark: bool) -> El {
         ),
         SyncStage::Status | SyncStage::Closed => ("Sync is on", PRIVACY_COPY.to_string()),
     };
+    let ink = ink_targets(s.stage, s.email.text.trim().chars().count(), s.code.len());
     let dialog = ui::Dialog::new("sync", title)
+        .picture(s.ink.view(ink, p, dark))
         .subtitle(subtitle)
         .closable(s.stage != SyncStage::KeyShow)
         .error(s.error.as_deref())

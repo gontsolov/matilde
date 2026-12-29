@@ -17,6 +17,7 @@ mod folders;
 mod greeting;
 mod icons;
 mod images;
+mod ink;
 mod library;
 mod links;
 mod margin_links;
@@ -57,7 +58,7 @@ use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
 use crate::markdown::{current_paragraphs, style_markdown_with};
 use crate::pane::Pane;
-use crate::model::{Note, Notice, Screen, SidebarContextMenu, State, note_title_label, poll_state, sidebar_goal_label};
+use crate::model::{Note, Notice, Screen, SidebarContextMenu, State, note_title_label, poll_state};
 use crate::theme::{
     BUTTON_MOTION, CARD_MOTION, NEWSREADER_ITALIC, NEWSREADER_ROMAN, Paper, SIDEBAR_MOTION, serif,
     ui_font,
@@ -602,6 +603,36 @@ fn plain_preview(md: &str, max_chars: usize) -> String {
     cleaned.chars().take(max_chars).collect()
 }
 
+/// Sidebar subtitle: how the note begins, on one line. Reads only as far as it needs, since
+/// every row asks again while you type.
+fn sidebar_excerpt(md: &str) -> String {
+    const ENOUGH: usize = 90;
+    let mut out = String::new();
+    for line in md.lines() {
+        let line = line.trim();
+        let fence = line.starts_with("```");
+        let divider = line.len() >= 3 && line.chars().all(|c| matches!(c, '-' | '*' | '_' | ' '));
+        if line.is_empty() || fence || divider {
+            continue;
+        }
+        // One paragraph can be the whole note.
+        let start: String = line.chars().take(ENOUGH * 4).collect();
+        let plain = plain_preview(&start, ENOUGH);
+        let plain = plain.trim_start_matches('#').trim();
+        let plain = plain.strip_prefix("- ").or_else(|| plain.strip_prefix("+ ")).unwrap_or(plain);
+        for word in plain.split_whitespace() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+        if out.chars().count() >= ENOUGH {
+            break;
+        }
+    }
+    if out.is_empty() { "No text yet".into() } else { out }
+}
+
 fn editor_view(s: &State, cx: &Cx<State>, p: Paper) -> El {
     let active_idx = s.active.min(s.notes.len().saturating_sub(1));
     let active_note = &s.notes[active_idx];
@@ -949,7 +980,7 @@ fn sidebar_family_row(
     p: Paper,
 ) -> El {
     let title = note_title_label(&note.title.text);
-    let subtitle = sidebar_goal_label(&note.goal.text);
+    let subtitle = sidebar_excerpt(&note.body.text);
     let mut title_row = row().w_full().center_y().gap(6.0).child(
         text(title)
             .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
@@ -3174,6 +3205,14 @@ fn paragraphs_scene(dark: bool) -> State {
     state
 }
 
+fn sync_start_scene(dark: bool) -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.theme_override = Some(dark);
+    state.sync.stage = SyncStage::Email;
+    state
+}
+
 fn session_scene(soften: bool) -> State {
     let mut s = State::default();
     s.screen = Screen::Editor;
@@ -3286,6 +3325,14 @@ fn main() {
                 s.theme_override = Some(false);
                 s.sync.stage = SyncStage::Email;
                 s.sync.email = TextEdit::new("anna@example.com");
+            }),
+            ("sync-start", |s| *s = sync_start_scene(false)),
+            ("sync-start-dark", |s| *s = sync_start_scene(true)),
+            ("sync-code-half", |s| {
+                *s = sync_start_scene(false);
+                s.sync.stage = SyncStage::Code;
+                s.sync.email = TextEdit::new("anna@example.com");
+                s.sync.code = "123".into();
             }),
             ("sync-code", |s| {
                 *s = State::default();
@@ -4254,6 +4301,15 @@ mod surface_tests {
         // Escape closes the dialog again.
         press(&mut runtime, Key::Escape);
         assert!(!runtime.state.whats_new.open);
+    }
+
+    #[test]
+    fn sidebar_rows_show_how_the_note_begins() {
+        assert_eq!(sidebar_excerpt(""), "No text yet");
+        assert_eq!(sidebar_excerpt("\n---\n  \n"), "No text yet");
+        assert_eq!(sidebar_excerpt("![a](b.png)\n\n## The *cold*\nIs   good"), "The cold Is good");
+        assert_eq!(sidebar_excerpt("- [ ] See [é](u)\n- Soup"), "See é Soup");
+        assert!(sidebar_excerpt(&"Über alles. ".repeat(5000)).chars().count() < 200);
     }
 
     #[test]
