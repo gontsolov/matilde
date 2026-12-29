@@ -129,6 +129,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
     }
+    if ev.is_command(',') && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
+        s.open_settings();
+        return true;
+    }
     if ev.is_command('\\') {
         s.sidebar_open = !s.sidebar_open;
         return true;
@@ -3413,6 +3417,20 @@ mod surface_tests {
         assert!(runtime.presented("library-dialog-panel").is_some());
         click_button(&mut runtime, "library-dialog-panel", "Cancel");
         assert!(runtime.state.library.dialog.is_none());
+    }
+
+    #[test]
+    fn command_comma_opens_settings() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| tx.focus(format!("body-{}", s.notes[0].id), false));
+        settle(&mut runtime);
+        runtime.key(KeyEvent {
+            key: Key::Command(','),
+            mods: rune::Mods { cmd: true, ..rune::Mods::NONE },
+        });
+        settle(&mut runtime);
+        assert!(runtime.state.assist.settings.open);
+        assert!(runtime.presented("settings-panel").is_some());
     }
 
     #[test]
