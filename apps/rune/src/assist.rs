@@ -23,6 +23,7 @@ use crate::comments::{
     context_of, current_review, current_review_index, selection_or_paragraph, track,
 };
 use crate::icons;
+use crate::keychain;
 use crate::model::{State, relative_time};
 use crate::ui;
 use crate::theme::{Paper, serif, ui_font};
@@ -1350,6 +1351,9 @@ impl ReviewComment {
 // Credentials (Keychain on macOS; env/config file fallback on Linux)
 // ---------------------------------------------------------------------------
 
+const KEY_SERVICE: &str = "app.matilde.assist";
+const KEY_ACCOUNT: &str = "langdock";
+
 #[derive(Clone, Debug)]
 pub enum ApiKeyStore {
     System,
@@ -1383,7 +1387,7 @@ impl ApiKeyStore {
     }
 
     /// Loads a key. On Linux an explicit `LANGDOCK_API_KEY` environment variable wins;
-    /// otherwise the config file is read. macOS reads the login Keychain through `security`.
+    /// otherwise the config file is read. macOS reads the login Keychain.
     pub fn load(&self) -> Result<Option<String>, String> {
         match self {
             Self::File(path) => {
@@ -1404,22 +1408,8 @@ impl ApiKeyStore {
             }
             Self::System => {
                 if cfg!(target_os = "macos") {
-                    let output = std::process::Command::new("security")
-                        .args([
-                            "find-generic-password",
-                            "-s",
-                            "app.matilde.assist",
-                            "-a",
-                            "langdock",
-                            "-w",
-                        ])
-                        .output()
-                        .map_err(|_| "The Langdock API key could not be read from Keychain.".to_string())?;
-                    if output.status.success() {
-                        let key = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        return Ok((!key.is_empty()).then_some(key));
-                    }
-                    Ok(None)
+                    keychain::read(KEY_SERVICE, KEY_ACCOUNT)
+                        .map_err(|_| "The Langdock API key could not be read from Keychain.".to_string())
                 } else {
                     ApiKeyStore::File(linux_key_path()).load()
                 }
@@ -1435,24 +1425,8 @@ impl ApiKeyStore {
         }
         match self {
             Self::System if cfg!(target_os = "macos") => {
-                let status = std::process::Command::new("security")
-                    .args([
-                        "add-generic-password",
-                        "-U",
-                        "-s",
-                        "app.matilde.assist",
-                        "-a",
-                        "langdock",
-                        "-w",
-                        key,
-                    ])
-                    .status()
-                    .map_err(|_| "The Langdock API key could not be saved to Keychain.".to_string())?;
-                if status.success() {
-                    Ok(())
-                } else {
-                    Err("The Langdock API key could not be saved to Keychain.".to_string())
-                }
+                keychain::write(KEY_SERVICE, KEY_ACCOUNT, key)
+                    .map_err(|_| "The Langdock API key could not be saved to Keychain.".to_string())
             }
             Self::System => ApiKeyStore::File(linux_key_path()).save(key),
             Self::File(path) => {
@@ -1475,16 +1449,8 @@ impl ApiKeyStore {
     pub fn delete(&self) -> Result<(), String> {
         match self {
             Self::System if cfg!(target_os = "macos") => {
-                let _ = std::process::Command::new("security")
-                    .args([
-                        "delete-generic-password",
-                        "-s",
-                        "app.matilde.assist",
-                        "-a",
-                        "langdock",
-                    ])
-                    .status();
-                Ok(())
+                keychain::delete(KEY_SERVICE, KEY_ACCOUNT)
+                    .map_err(|_| "The Langdock API key could not be removed from Keychain.".to_string())
             }
             Self::System => ApiKeyStore::File(linux_key_path()).delete(),
             Self::File(path) => match fs::remove_file(path) {
@@ -3029,7 +2995,10 @@ impl State {
     }
 
     pub fn remove_api_key(&mut self) {
-        let _ = self.assist.key_store.delete();
+        if let Err(message) = self.assist.key_store.delete() {
+            self.assist.settings.status = Some(message);
+            return;
+        }
         self.assist.key_present = false;
         self.assist.authorized_key = None;
         if let Some(workspace) = self.workspace.as_ref() {

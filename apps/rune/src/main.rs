@@ -13,9 +13,11 @@ mod editor_rules;
 mod exchange;
 mod feedback;
 mod folders;
+mod greeting;
 mod icons;
 mod markdown;
 mod sessions;
+mod keychain;
 mod model;
 mod shaders;
 mod slash;
@@ -322,11 +324,11 @@ fn home_view(s: &State, p: Paper) -> El {
             .child(collapsed_controls)
     };
 
-    let date = text("Tuesday, December 29")
+    let date = text(greeting::today())
         .font(ui_font(12.5, 500.0).tracking(0.4))
         .color(p.muted);
 
-    let greeting = text("Good evening. Time to write?")
+    let greeting = text(greeting::line())
         .font(serif(38.0, 500.0, 46.0))
         .color(p.ink);
 

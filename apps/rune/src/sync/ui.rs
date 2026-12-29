@@ -21,7 +21,7 @@ use crate::sync::crypto::{
 };
 use crate::sync::engine::{SyncEngine, SyncReport};
 use crate::sync::https::HttpSyncTransport;
-use crate::sync::settings::{default_settings_path, load_settings};
+use crate::sync::settings::{default_settings_path, is_signed_in};
 use crate::sync::store::WorkspaceSyncStore;
 use crate::sync::wire::{SyncError, SyncServerError, SyncTransport};
 use crate::theme::{Paper, serif, ui_font};
@@ -85,7 +85,7 @@ pub struct SyncManager {
 impl Default for SyncManager {
     fn default() -> Self {
         let settings_path = default_settings_path();
-        let signed_in = load_settings(&settings_path).signed_in();
+        let signed_in = is_signed_in(&settings_path);
         Self {
             stage: SyncStage::Closed,
             email: TextEdit::new(""),
@@ -118,7 +118,7 @@ impl SyncManager {
     /// Another window signed in or out.
     pub fn refresh_account(&mut self) {
         if !self.busy {
-            self.signed_in = load_settings(&self.settings_path).signed_in();
+            self.signed_in = is_signed_in(&self.settings_path);
         }
     }
 

@@ -1,6 +1,6 @@
 //! HTTPS transport and email-code sessions (SYNC-07, `HTTPSyncTransport.swift`).
 //!
-//! Tokens live only in the device-local settings file (`sync.json`), never in logs. Release
+//! Tokens live only in the device-local settings (`settings.rs`), never in logs. Release
 //! builds always talk to `https://sync.matilde.page`; there is no server picker.
 
 use std::io::Read;
