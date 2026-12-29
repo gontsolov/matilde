@@ -3332,6 +3332,28 @@ mod surface_tests {
     }
 
     #[test]
+    fn the_rename_dialog_renames_the_note_file() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("Old name.md"), "words").unwrap();
+        let workspace = crate::workspace::Workspace::open(root.path(), store.path()).unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        state.screen = Screen::Editor;
+        state.open_note(0);
+        state.theme_override = Some(false);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, _tx| s.open_rename_note_dialog(0));
+        runtime.update(|s, _tx| *s.library_dialog_name_mut() = TextEdit::new("New name"));
+        settle(&mut runtime);
+        click_button(&mut runtime, "library-dialog-panel", "Rename");
+        assert!(root.path().join("New name.md").exists());
+        assert!(!root.path().join("Old name.md").exists());
+        assert_eq!(runtime.state.notes[runtime.state.active].title.text, "New name");
+        assert!(runtime.state.library.dialog.is_none());
+    }
+
+    #[test]
     fn first_launch_shows_a_calm_welcome_and_start_writing_opens_the_welcome_note() {
         let temp = tempfile::tempdir().unwrap();
         let mut state = crate::welcome::welcome_state();
