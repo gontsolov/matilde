@@ -7,13 +7,14 @@
 mod editor_rules;
 mod markdown;
 mod model;
+mod shaders;
 mod theme;
 mod workspace;
 
 use rune::text::FontFace;
 use rune::{
-    App, AppSpec, Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, Titlebar, Transition,
-    Tx, col, el, row, text, text_input,
+    App, AppSpec, Color, Cursor, Cx, El, Key, KeyEvent, ScrollFade, ScrollSpec, TextEdit, Titlebar,
+    Transition, Tx, col, el, row, text, text_input,
 };
 
 use crate::editor_rules::handle_editor_key;
@@ -132,25 +133,11 @@ fn home_view(s: &State, p: Paper) -> El {
         let title_str = note.title.text.to_string();
         let preview = plain_preview(&note.body.text, 150);
 
-        let card = col()
-            .key(format!("card-{}", note.id))
-            .matched(format!("note-surface-{}", note.id))
-            .w(290.0)
-            .h(255.0)
+        let card_content = col()
+            .w_full()
+            .h_full()
             .padding(24.0)
             .gap(10.0)
-            .radius(14.0)
-            .fill(p.card)
-            .border(1.0, p.hairline)
-            .shadow(14.0, 32.0, p.shadow)
-            .rotate(angles[slot])
-            .offset(0.0, lift_y[slot])
-            .hover_scale(1.02)
-            .press_scale(0.99)
-            .motion(CARD_MOTION)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State| s.open_note(idx))
-            .clip_rounded(14.0)
             .child(
                 text(if title_str.is_empty() {
                     "Untitled".into()
@@ -178,6 +165,31 @@ fn home_view(s: &State, p: Paper) -> El {
                     .color(p.muted.alpha(0.75)),
             );
 
+        let card = col()
+            .key(format!("card-{}", note.id))
+            .matched(format!("note-surface-{}", note.id))
+            .w(290.0)
+            .h(255.0)
+            .radius(14.0)
+            .fill(p.card)
+            .border(1.0, p.hairline)
+            .shadow(14.0, 32.0, p.shadow)
+            .rotate(angles[slot])
+            .offset(0.0, lift_y[slot])
+            .hover_scale(1.02)
+            .press_scale(0.99)
+            .motion(CARD_MOTION)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut State| s.open_note(idx))
+            .clip_rounded(14.0)
+            .child(shaders::paper_surface(
+                format!("card-paper-{}", note.id),
+                p.card,
+                p.preset,
+                true,
+            ))
+            .child(card_content);
+
         fan = fan.child(card);
     }
 
@@ -187,6 +199,12 @@ fn home_view(s: &State, p: Paper) -> El {
         .key("home-screen")
         .w_full()
         .h_full()
+        .child(shaders::paper_surface(
+            "home-paper",
+            p.bg,
+            p.preset,
+            false,
+        ))
         .child(drag_bar)
         .child(hero)
         .child(fan_wrap)
@@ -350,6 +368,7 @@ fn editor_view(s: &State, p: Paper) -> El {
         .w_full()
         .h_full()
         .scroll(ScrollSpec::default())
+        .scroll_fade(ScrollFade::strength(30.0).blur(14.0))
         .child(page_group);
 
     let top_title = {
@@ -369,8 +388,8 @@ fn editor_view(s: &State, p: Paper) -> El {
         .pr(16.0)
         .center_y()
         .justify_between()
-        .backdrop_blur(12.0)
-        .gradient(p.bg.alpha(0.92), p.bg.alpha(0.0))
+        .backdrop_blur(shaders::frosted_blur())
+        .gradient(p.frost_fill, p.bg.alpha(0.0))
         .window_drag()
         .child(row().gap(6.0).child(icon_pill(
             if s.sidebar_open {
@@ -405,13 +424,6 @@ fn editor_view(s: &State, p: Paper) -> El {
         )
         .absolute(0.0, 0.0);
 
-    let bottom_fade = el()
-        .w_full()
-        .h(44.0)
-        .gradient(p.bg.alpha(0.0), p.bg.alpha(0.92))
-        .inert()
-        .pin(Some(0.0), None, Some(0.0), Some(0.0));
-
     let paper_stage = el()
         .key(format!("paper-stage-{}", active_note.id))
         .matched(format!("note-surface-{}", active_note.id))
@@ -420,9 +432,14 @@ fn editor_view(s: &State, p: Paper) -> El {
         .h_full()
         .fill(p.bg)
         .motion(CARD_MOTION)
+        .child(shaders::paper_surface(
+            format!("editor-paper-{}", active_note.id),
+            p.bg,
+            p.preset,
+            false,
+        ))
         .child(scroll_canvas)
-        .child(top_bar)
-        .child(bottom_fade);
+        .child(top_bar);
 
     row()
         .key("editor-screen")
@@ -669,9 +686,11 @@ fn palette_overlay(s: &State, p: Paper) -> El {
         .padding(14.0)
         .gap(10.0)
         .radius(14.0)
-        .fill(p.card.alpha(0.95))
-        .backdrop_blur(18.0)
-        .border(1.0, p.hairline)
+        .fill(p.frost_fill)
+        .backdrop_blur(shaders::frosted_blur())
+        .border_gradient(1.0, p.frost_border_top, p.frost_border_bottom)
+        .box_shadow(shaders::inner_highlight(p.frost_highlight))
+        .box_shadow(shaders::inner_depth(p.frost_depth))
         .shadow(20.0, 48.0, p.shadow)
         .transition(Transition::opacity())
         .child(
@@ -684,7 +703,7 @@ fn palette_overlay(s: &State, p: Paper) -> El {
                 .px(10.0)
                 .py(8.0)
                 .radius(8.0)
-                .fill(p.sidebar)
+                .fill(p.sidebar.alpha(0.72))
                 .color(p.ink)
                 .caret(p.accent, p.accent.alpha(0.2))
                 .on_edit(|s: &mut State| &mut s.palette_query),
@@ -704,10 +723,14 @@ fn palette_overlay(s: &State, p: Paper) -> El {
 }
 
 fn icon_pill(label: &str, p: Paper, on_press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    el().px(9.0)
-        .py(4.5)
-        .radius(7.0)
-        .hover(p.ink.alpha(0.07))
+    el().px(10.0)
+        .py(5.0)
+        .radius(8.0)
+        .fill(p.frost_fill)
+        .border_gradient(1.0, p.frost_border_top, p.frost_border_bottom)
+        .box_shadow(shaders::inner_highlight(p.frost_highlight))
+        .box_shadow(shaders::inner_depth(p.frost_depth))
+        .hover(p.frost_fill.alpha((p.frost_fill.a + 0.10).min(1.0)))
         .press_scale(0.96)
         .motion(BUTTON_MOTION)
         .cursor(Cursor::Pointer)
