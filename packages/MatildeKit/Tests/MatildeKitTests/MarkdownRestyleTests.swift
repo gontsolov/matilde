@@ -92,7 +92,10 @@ final class MarkdownRestyleTests: XCTestCase {
         let depths = MarkdownEditing.listDepths(in: text)
         var lines: [(start: Int, text: String, code: Bool)] = []
         var start = 0
-        for line in text.components(separatedBy: "\n") {
+        // Split on the newline unit itself: Foundation doesn't match a newline that a combining
+        // mark follows, while the editor always ends the line there.
+        let units = text.utf16.split(separator: 10, omittingEmptySubsequences: false)
+        for line in units.map({ String(decoding: $0, as: UTF16.self) }) {
             lines.append((start, line, fences.isCode(lineStart: start)))
             start += (line as NSString).length + 1
         }
