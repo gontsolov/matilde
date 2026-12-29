@@ -1521,7 +1521,7 @@ fn note_for_draft(
     let mut note = Note::from_draft(id, draft, title, body, untitled, now);
     note.refresh_disk_stamp(workspace);
     let (private_comments, archived_comments, reviews) =
-        crate::comments::load_note_comments(workspace, &note.draft_id);
+        crate::comments::load_note_comments(workspace, &note.draft_id, &note.body.text);
     note.private_comments = private_comments;
     note.archived_comments = archived_comments;
     note.reviews = reviews;

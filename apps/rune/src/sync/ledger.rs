@@ -14,9 +14,11 @@ use std::time::UNIX_EPOCH;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::comments::stored_id;
 use crate::sync::records::{
-    BodyPayload, DraftPayload, FolderPayload, Hlc, HybridClock, JsonValue, SnapshotPayload,
-    SyncRecord, SyncRecordType, SyncId, TrashedPayload, payload_fields,
+    AssetPayload, BodyPayload, CommentPayload, DraftPayload, FolderPayload, Hlc, HybridClock,
+    JsonValue, MessagePayload, ReadMarkerPayload, SnapshotPayload, StashPayload, SyncId, SyncRecord,
+    SyncRecordType, ThreadPayload, TrashedPayload, payload_fields,
 };
 use crate::workspace::{Workspace, WorkspaceError};
 
@@ -90,6 +92,18 @@ impl Source {
         match self {
             Self::Present { rtype, .. } | Self::Unavailable { rtype, .. } => *rtype,
         }
+    }
+}
+
+/// An image in an `.assets` folder: its size and fingerprint, or None while it can't be read.
+struct AssetFile {
+    path: String,
+    file: Option<(i64, String)>,
+}
+
+fn push_fields<T: Serialize>(sources: &mut Vec<Source>, rtype: SyncRecordType, id: String, entity: String, payload: &T) {
+    if let Ok(fields) = payload_fields(payload) {
+        sources.push(Source::Present { id, rtype, entity, fingerprint: None, fields });
     }
 }
 
@@ -329,8 +343,30 @@ impl Workspace {
             }
         }
 
-        // Folders (relative paths, hidden folders and symlinks skipped).
-        for folder in self.sync_folders()? {
+        self.stash_sources(&mut sources)?;
+        self.comment_sources(&mut sources)?;
+        self.review_sources(&mut sources)?;
+
+        // Folders and images (relative paths; hidden folders and symlinks skipped).
+        let (folders, assets) = self.sync_files()?;
+        for asset in assets {
+            let id = SyncId::derived("asset", &asset.path);
+            let present = asset.file.and_then(|(size, fingerprint)| {
+                let fields = payload_fields(&AssetPayload { path: asset.path.clone(), size }).ok()?;
+                Some((fingerprint, fields))
+            });
+            sources.push(match present {
+                Some((fingerprint, fields)) => Source::Present {
+                    id,
+                    rtype: SyncRecordType::Asset,
+                    entity: asset.path,
+                    fingerprint: Some(fingerprint),
+                    fields,
+                },
+                None => Source::Unavailable { id, rtype: SyncRecordType::Asset },
+            });
+        }
+        for folder in folders {
             let id = SyncId::derived("folder", &folder);
             if let Ok(fields) = payload_fields(&FolderPayload { path: folder.clone() }) {
                 sources.push(Source::Present { id, rtype: SyncRecordType::Folder, entity: folder, fingerprint: None, fields });
@@ -374,26 +410,187 @@ impl Workspace {
         Ok(count > 0)
     }
 
-    fn sync_folders(&self) -> Result<Vec<String>, WorkspaceError> {
+    /// Stashes: one file per family in `.matilde/stashes`.
+    fn stash_sources(&self, sources: &mut Vec<Source>) -> Result<(), WorkspaceError> {
+        let Ok(directory) = self.stash_directory() else {
+            return Ok(());
+        };
+        let Ok(entries) = fs::read_dir(&directory) else { return Ok(()) };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            // A stash file iCloud evicted (`.name.md.icloud`) is still there.
+            let evicted = name.strip_prefix('.').and_then(|name| name.strip_suffix(".md.icloud"));
+            if let Some(family) = evicted.and_then(SyncId::canonical) {
+                sources.push(Source::Unavailable { id: SyncId::derived("stash", &family), rtype: SyncRecordType::Stash });
+                continue;
+            }
+            let Some(family) = name.strip_suffix(".md").and_then(SyncId::canonical) else { continue };
+            let path = entry.path();
+            if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                continue;
+            }
+            let id = SyncId::derived("stash", &family);
+            let fields = fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| payload_fields(&StashPayload { family: family.clone(), text }).ok());
+            sources.push(match (file_fingerprint(&path), fields) {
+                (Some(fingerprint), Some(fields)) => Source::Present {
+                    id,
+                    rtype: SyncRecordType::Stash,
+                    entity: family,
+                    fingerprint: Some(fingerprint),
+                    fields,
+                },
+                _ => Source::Unavailable { id, rtype: SyncRecordType::Stash },
+            });
+        }
+        Ok(())
+    }
+
+    fn comment_sources(&self, sources: &mut Vec<Source>) -> Result<(), WorkspaceError> {
+        if !self.sync_table_exists("user_comments")? {
+            return Ok(());
+        }
+        self.ensure_user_comments()?;
+        let mut statement = self.db.prepare(
+            "SELECT id, draft_id, body, location, length, quote, prefix, suffix, created, modified, archived, author FROM user_comments",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let raw: String = row.get(0)?;
+            let draft: String = row.get(1)?;
+            Ok((
+                raw,
+                CommentPayload {
+                    draft,
+                    body: row.get(2)?,
+                    location: row.get(3)?,
+                    length: row.get(4)?,
+                    quote: row.get(5)?,
+                    prefix: row.get(6)?,
+                    suffix: row.get(7)?,
+                    created: (row.get::<_, f64>(8)? * 1000.0).round(),
+                    modified: (row.get::<_, f64>(9)? * 1000.0).round(),
+                    archived: row.get::<_, i64>(10)? != 0,
+                    author: row.get::<_, Option<String>>(11)?.filter(|author| !author.is_empty()),
+                },
+            ))
+        })?;
+        for row in rows {
+            let (raw, mut payload) = row?;
+            let (Some(id), Some(draft)) = (SyncId::canonical(&raw), SyncId::canonical(&payload.draft)) else {
+                continue;
+            };
+            payload.draft = draft;
+            push_fields(sources, SyncRecordType::Comment, id, raw, &payload);
+        }
+        Ok(())
+    }
+
+    /// Ask Matilde reviews, normalised into threads, messages and read markers.
+    fn review_sources(&self, sources: &mut Vec<Source>) -> Result<(), WorkspaceError> {
+        if !self.sync_table_exists("writing_reviews")? {
+            return Ok(());
+        }
+        for review in self.stored_reviews(None)? {
+            let Some(draft) = SyncId::canonical(&review.draft_id) else { continue };
+            for comment in &review.comments {
+                let thread = comment.id.to_string();
+                let entity = stored_id(&comment.id);
+                push_fields(
+                    sources,
+                    SyncRecordType::Thread,
+                    thread.clone(),
+                    entity.clone(),
+                    &ThreadPayload {
+                        review: review.id.to_string(),
+                        draft: draft.clone(),
+                        review_created: (review.created * 1000.0).round(),
+                        model: review.model.clone(),
+                        revision: review.revision.clone(),
+                        stale: review.stale,
+                        quote: comment.suggestion.quote.clone(),
+                        prefix: comment.suggestion.prefix.clone(),
+                        suffix: comment.suggestion.suffix.clone(),
+                        explanation: comment.suggestion.explanation.clone(),
+                        replacement: comment.suggestion.replacement.clone(),
+                        location: comment.location as i64,
+                        length: comment.length as i64,
+                        status: comment.status.clone(),
+                        user_initiated: comment.user_initiated,
+                        rewrite_quote: comment.rewrite_quote.clone(),
+                        rewrite_message: comment.rewrite_message_id.map(|id| id.to_string()),
+                        initial_replacement: comment.initial_replacement.clone(),
+                    },
+                );
+                push_fields(
+                    sources,
+                    SyncRecordType::ReadMarker,
+                    SyncId::derived("read", &thread),
+                    entity,
+                    &ReadMarkerPayload { thread: thread.clone(), unread: comment.is_unread() },
+                );
+                for (index, message) in comment.messages.iter().flatten().enumerate() {
+                    push_fields(
+                        sources,
+                        SyncRecordType::Message,
+                        message.id.to_string(),
+                        stored_id(&message.id),
+                        &MessagePayload {
+                            thread: thread.clone(),
+                            index: index as i64,
+                            role: message.role.clone(),
+                            text: message.text.clone(),
+                            delivery: message.delivery.clone(),
+                            replacement: message.replacement.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Folders, and the files in every `.assets` folder.
+    fn sync_files(&self) -> Result<(Vec<String>, Vec<AssetFile>), WorkspaceError> {
         let mut folders = Vec::new();
+        let mut assets = Vec::new();
         let mut pending: Vec<(std::path::PathBuf, String)> = vec![(self.root.clone(), String::new())];
         while let Some((directory, relative)) = pending.pop() {
             let Ok(entries) = fs::read_dir(&directory) else { continue };
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') {
+                if name.starts_with('.') && name != ".assets" {
                     continue;
                 }
                 let Ok(meta) = fs::symlink_metadata(entry.path()) else { continue };
                 if meta.file_type().is_symlink() || !meta.is_dir() {
                     continue;
                 }
-                let path = if relative.is_empty() { name } else { format!("{relative}/{name}") };
+                let path = if relative.is_empty() { name.clone() } else { format!("{relative}/{name}") };
+                if name == ".assets" {
+                    for file in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+                        let file_name = file.file_name().to_string_lossy().to_string();
+                        if let Some(hidden) = file_name.strip_prefix('.') {
+                            // `.name.png.icloud`: an evicted image keeps its record.
+                            if let Some(original) = hidden.strip_suffix(".icloud").filter(|name| !name.is_empty()) {
+                                assets.push(AssetFile { path: format!("{path}/{original}"), file: None });
+                            }
+                            continue;
+                        }
+                        let Some(fingerprint) = file_fingerprint(&file.path()) else { continue };
+                        let Ok(meta) = fs::metadata(file.path()) else { continue };
+                        assets.push(AssetFile {
+                            path: format!("{path}/{file_name}"),
+                            file: Some((meta.len() as i64, fingerprint)),
+                        });
+                    }
+                    continue;
+                }
                 folders.push(path.clone());
                 pending.push((entry.path(), path));
             }
         }
-        Ok(folders)
+        Ok((folders, assets))
     }
 
     // MARK: Tracking
@@ -466,7 +663,16 @@ impl Workspace {
                 result.updated += 1;
             }
 
-            let mut vanished: Vec<&LedgerEntry> = entries.values().filter(|entry| !entry.deleted && !seen.contains(&entry.id)).collect();
+            // Threads of a review this version can't read are still there.
+            let unreadable_reviews = self.has_unreadable_reviews()?;
+            let hidden = |rtype: SyncRecordType| {
+                unreadable_reviews
+                    && matches!(rtype, SyncRecordType::Thread | SyncRecordType::Message | SyncRecordType::ReadMarker)
+            };
+            let mut vanished: Vec<&LedgerEntry> = entries
+                .values()
+                .filter(|entry| !entry.deleted && !seen.contains(&entry.id) && !hidden(entry.rtype))
+                .collect();
             vanished.sort_by(|a, b| (a.rtype.raw(), &a.id).cmp(&(b.rtype.raw(), &b.id)));
             for entry in vanished {
                 let hlc = clock.next(now_ms);

@@ -349,6 +349,10 @@ impl JsonValue {
         match self {
             Self::Null => serde_json::Value::Null,
             Self::Bool(flag) => serde_json::Value::Bool(*flag),
+            // Whole numbers stay whole, or integer fields could not be read back.
+            Self::Number(value) if value.fract() == 0.0 && value.abs() < 9e15 => {
+                serde_json::Value::Number((*value as i64).into())
+            }
             Self::Number(value) => serde_json::Number::from_f64(*value)
                 .map(serde_json::Value::Number)
                 .unwrap_or(serde_json::Value::Null),

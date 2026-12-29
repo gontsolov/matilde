@@ -423,6 +423,51 @@ impl UserComment {
     }
 }
 
+/// The Mac and iPhone apps, the database and synced records count passages in UTF-16 units;
+/// this app's text is UTF-8. Everything crossing the storage boundary is converted.
+pub fn utf16_offset(text: &str, byte: usize) -> usize {
+    let mut end = byte.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].encode_utf16().count()
+}
+
+pub fn byte_offset(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (at, character) in text.char_indices() {
+        if units >= utf16 {
+            return at;
+        }
+        units += character.len_utf16();
+    }
+    text.len()
+}
+
+fn to_storage<T: AnchoredPassage>(passage: &mut T, text: &str) {
+    let mut anchor = passage.anchor();
+    let start = utf16_offset(text, anchor.location);
+    let end = utf16_offset(text, anchor.location + anchor.length);
+    anchor.location = start;
+    anchor.length = end - start;
+    passage.set_anchor(anchor);
+}
+
+fn from_storage<T: AnchoredPassage>(passage: &mut T, text: &str) {
+    let mut anchor = passage.anchor();
+    let start = byte_offset(text, anchor.location);
+    let end = byte_offset(text, anchor.location + anchor.length);
+    // Early builds of this app stored byte offsets.
+    let saved_as_bytes = text[start..end] != anchor.quote
+        && anchor.length > 0
+        && text.get(anchor.range()) == Some(anchor.quote.as_str());
+    if !saved_as_bytes {
+        anchor.location = start;
+        anchor.length = end - start;
+        passage.set_anchor(anchor);
+    }
+}
+
 impl Workspace {
     pub fn ensure_user_comments(&self) -> Result<()> {
         self.db.execute_batch(
@@ -452,16 +497,16 @@ impl Workspace {
     }
 
     /// Active private comments, ordered by passage position.
-    pub fn user_comments(&self, draft_id: &str) -> Result<Vec<UserComment>> {
-        self.user_comments_where(draft_id, false)
+    pub fn user_comments(&self, draft_id: &str, body: &str) -> Result<Vec<UserComment>> {
+        self.user_comments_where(draft_id, body, false)
     }
 
     /// Archived private comments: hidden from the margin, still visible to Ask Matilde.
-    pub fn archived_user_comments(&self, draft_id: &str) -> Result<Vec<UserComment>> {
-        self.user_comments_where(draft_id, true)
+    pub fn archived_user_comments(&self, draft_id: &str, body: &str) -> Result<Vec<UserComment>> {
+        self.user_comments_where(draft_id, body, true)
     }
 
-    fn user_comments_where(&self, draft_id: &str, archived: bool) -> Result<Vec<UserComment>> {
+    fn user_comments_where(&self, draft_id: &str, text: &str, archived: bool) -> Result<Vec<UserComment>> {
         self.ensure_user_comments()?;
         let mut statement = self.db.prepare(
             "SELECT id, draft_id, body, location, length, quote, prefix, suffix, created, modified, author, archived FROM user_comments WHERE draft_id = ?1 AND archived = ?2 ORDER BY location, created",
@@ -504,7 +549,7 @@ impl Workspace {
             if location < 0 || length < 0 {
                 continue;
             }
-            comments.push(UserComment {
+            let mut comment = UserComment {
                 id,
                 draft_id,
                 editor: TextEdit::new(body.clone()).with_return_inserts_newline(true),
@@ -520,12 +565,20 @@ impl Workspace {
                 modified,
                 author: author.filter(|value| !value.is_empty()),
                 archived: archived != 0,
-            });
+            };
+            from_storage(&mut comment, text);
+            if comment.attached() && text[comment.anchor.range()] != comment.anchor.quote {
+                match relocate(&comment, text) {
+                    Some(range) => comment.apply_range(range, text),
+                    None => comment.anchor.length = 0,
+                }
+            }
+            comments.push(comment);
         }
         Ok(comments)
     }
 
-    pub fn save_user_comments(&self, comments: &[UserComment]) -> Result<()> {
+    pub fn save_user_comments(&self, comments: &[UserComment], text: &str) -> Result<()> {
         if comments.is_empty() {
             return Ok(());
         }
@@ -533,10 +586,21 @@ impl Workspace {
         self.db.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| -> Result<()> {
             for comment in comments {
+                let mut comment = comment.clone();
+                to_storage(&mut comment, text);
+                let id = stored_id(&comment.id);
                 self.db.execute(
-                    "INSERT OR REPLACE INTO user_comments (id, draft_id, body, location, length, quote, prefix, suffix, created, modified, author) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    "DELETE FROM user_comments WHERE id = ?1 AND id <> ?2",
+                    params![comment.id.to_string(), id],
+                )?;
+                // An archive made by another window or app stays.
+                self.db.execute(
+                    "INSERT INTO user_comments (id, draft_id, body, location, length, quote, prefix, suffix, created, modified, author) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     ON CONFLICT(id) DO UPDATE SET draft_id = excluded.draft_id, body = excluded.body, location = excluded.location,
+                        length = excluded.length, quote = excluded.quote, prefix = excluded.prefix, suffix = excluded.suffix,
+                        created = excluded.created, modified = excluded.modified, author = excluded.author",
                     params![
-                        comment.id.to_string(),
+                        id,
                         comment.draft_id,
                         comment.text,
                         comment.anchor.location as i64,
@@ -567,7 +631,7 @@ impl Workspace {
     /// Copies a draft's active private comments onto a branch, anchored to the same passages.
     /// Each copy gets its own id, so editing or archiving one draft leaves the other alone.
     pub fn copy_user_comments(&self, from: &str, to: &str, text: &str) -> Result<()> {
-        let comments = self.user_comments(from)?;
+        let comments = self.user_comments(from, text)?;
         if comments.is_empty() {
             return Ok(());
         }
@@ -589,10 +653,11 @@ impl Workspace {
                         copy.anchor.length = 0;
                     }
                 }
+                to_storage(&mut copy, text);
                 self.db.execute(
                     "INSERT INTO user_comments (id, draft_id, body, location, length, quote, prefix, suffix, created, modified, author) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
-                        copy.id.to_string(),
+                        stored_id(&copy.id),
                         copy.draft_id,
                         copy.text,
                         copy.anchor.location as i64,
@@ -623,7 +688,7 @@ impl Workspace {
     pub fn archive_user_comment(&self, id: &Uuid) -> Result<()> {
         self.ensure_user_comments()?;
         self.db.execute(
-            "UPDATE user_comments SET archived = 1 WHERE id = ?1",
+            "UPDATE user_comments SET archived = 1 WHERE lower(id) = ?1",
             params![id.to_string()],
         )?;
         Ok(())
@@ -633,7 +698,7 @@ impl Workspace {
     pub fn delete_user_comment(&self, id: &Uuid) -> Result<()> {
         self.ensure_user_comments()?;
         self.db.execute(
-            "DELETE FROM user_comments WHERE id = ?1",
+            "DELETE FROM user_comments WHERE lower(id) = ?1",
             params![id.to_string()],
         )?;
         Ok(())
@@ -646,17 +711,48 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn review_history(&self, draft_id: &str) -> Result<Vec<WritingReview>> {
+    /// A note's reviews. Passages in a review that keeps its own copy of the text are counted in
+    /// that copy; the others, which arrived through sync, in the note's body.
+    pub fn review_history(&self, draft_id: &str, body: &str) -> Result<Vec<WritingReview>> {
+        let mut reviews = self.stored_reviews(Some(draft_id))?;
+        for review in &mut reviews {
+            let own = review.source.as_ref().map(|source| source.body.clone());
+            let text = own.as_deref().unwrap_or(body);
+            for comment in &mut review.comments {
+                from_storage(comment, text);
+                if own.is_none()
+                    && comment.status == "open"
+                    && !comment.matches(text)
+                    && let Some(range) = relocate(comment, text)
+                {
+                    comment.apply_range(range, text);
+                }
+            }
+        }
+        Ok(reviews)
+    }
+
+    pub fn save_review(&self, review: &WritingReview, body: &str) -> Result<()> {
+        let mut stored = review.clone();
+        let own = stored.source.as_ref().map(|source| source.body.clone());
+        for comment in &mut stored.comments {
+            to_storage(comment, own.as_deref().unwrap_or(body));
+        }
+        self.save_stored_review(&stored)
+    }
+
+    /// Reviews as the database holds them, with passages in UTF-16 units; newest first.
+    pub fn stored_reviews(&self, draft_id: Option<&str>) -> Result<Vec<WritingReview>> {
         self.ensure_reviews()?;
         let mut statement = self.db.prepare(
-            "SELECT payload FROM writing_reviews WHERE draft_id = ?1 ORDER BY created DESC",
+            "SELECT payload FROM writing_reviews WHERE ?1 IS NULL OR draft_id = ?1 ORDER BY created DESC",
         )?;
         let rows = statement.query_map(params![draft_id], |row| row.get::<_, String>(0))?;
         let mut reviews = Vec::new();
         for row in rows {
-            let payload = row?;
-            let Ok(mut review) = serde_json::from_str::<WritingReview>(&payload) else {
-                return Err(message("A saved review could not be read."));
+            // One unreadable review must not hide the others.
+            let Ok(mut review) = serde_json::from_str::<WritingReview>(&row?) else {
+                continue;
             };
             for comment in &mut review.comments {
                 comment.attach_legacy_rewrite();
@@ -666,22 +762,44 @@ impl Workspace {
         Ok(reviews)
     }
 
-    pub fn save_review(&self, review: &WritingReview) -> Result<()> {
+    pub fn has_unreadable_reviews(&self) -> Result<bool> {
+        self.ensure_reviews()?;
+        let mut statement = self.db.prepare("SELECT payload FROM writing_reviews")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            if serde_json::from_str::<WritingReview>(&row?).is_err() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn save_stored_review(&self, review: &WritingReview) -> Result<()> {
         self.ensure_reviews()?;
         let payload = serde_json::to_string(review).map_err(|error| message(error.to_string()))?;
+        let id = stored_id(&review.id);
+        self.db.execute(
+            "DELETE FROM writing_reviews WHERE id = ?1 AND id <> ?2",
+            params![review.id.to_string(), id],
+        )?;
         self.db.execute(
             "INSERT OR REPLACE INTO writing_reviews (id, draft_id, created, payload) VALUES (?1, ?2, ?3, ?4)",
-            params![review.id.to_string(), review.draft_id, review.created, payload],
+            params![id, review.draft_id, review.created, payload],
         )?;
         Ok(())
     }
 }
 
+/// The Mac app writes ids in capitals; the same row must be found from either app.
+pub fn stored_id(id: &Uuid) -> String {
+    id.to_string().to_uppercase()
+}
+
 /// Read all persisted comments and review history for a newly loaded note.
-pub fn load_note_comments(workspace: &Workspace, draft_id: &str) -> (Vec<UserComment>, Vec<UserComment>, Vec<WritingReview>) {
-    let active = workspace.user_comments(draft_id).unwrap_or_default();
-    let archived = workspace.archived_user_comments(draft_id).unwrap_or_default();
-    let reviews = workspace.review_history(draft_id).unwrap_or_default();
+pub fn load_note_comments(workspace: &Workspace, draft_id: &str, body: &str) -> (Vec<UserComment>, Vec<UserComment>, Vec<WritingReview>) {
+    let active = workspace.user_comments(draft_id, body).unwrap_or_default();
+    let archived = workspace.archived_user_comments(draft_id, body).unwrap_or_default();
+    let reviews = workspace.review_history(draft_id, body).unwrap_or_default();
     (active, archived, reviews)
 }
 
@@ -771,6 +889,9 @@ impl State {
 
     /// Persist the inline-edited text of a private comment.
     pub fn persist_private_comment(&mut self, id: Uuid) {
+        let Some(body) = self.notes.get(self.active).map(|note| note.body.text.clone()) else {
+            return;
+        };
         let Some(comment) = self.private_comment_mut(id) else {
             return;
         };
@@ -781,7 +902,7 @@ impl State {
         comment.modified = now_seconds();
         let saved = comment.clone();
         if let Some(workspace) = self.workspace.as_ref() {
-            if let Err(error) = workspace.save_user_comments(std::slice::from_ref(&saved)) {
+            if let Err(error) = workspace.save_user_comments(std::slice::from_ref(&saved), &body) {
                 eprintln!("Matilde: could not save comment: {error}");
             }
         }
@@ -863,7 +984,7 @@ impl State {
             note.private_comments.push(comment.clone());
         }
         if let Some(workspace) = self.workspace.as_ref() {
-            if let Err(error) = workspace.save_user_comments(std::slice::from_ref(&comment)) {
+            if let Err(error) = workspace.save_user_comments(std::slice::from_ref(&comment), &body) {
                 eprintln!("Matilde: could not save comment: {error}");
             }
         }
@@ -966,12 +1087,12 @@ impl State {
         }
         if let Some(workspace) = self.workspace.as_ref() {
             if !changed_comments.is_empty() {
-                if let Err(error) = workspace.save_user_comments(&changed_comments) {
+                if let Err(error) = workspace.save_user_comments(&changed_comments, new_body) {
                     eprintln!("Matilde: could not save tracked comments: {error}");
                 }
             }
             for review in &changed_reviews {
-                if let Err(error) = workspace.save_review(review) {
+                if let Err(error) = workspace.save_review(review, new_body) {
                     eprintln!("Matilde: could not save tracked review: {error}");
                 }
             }
@@ -1829,9 +1950,9 @@ mod tests {
             c
         };
         workspace
-            .save_user_comments(&[comment.clone(), empty.clone()])
+            .save_user_comments(&[comment.clone(), empty.clone()], "Hello brave world")
             .unwrap();
-        let loaded = workspace.user_comments(&source.id).unwrap();
+        let loaded = workspace.user_comments(&source.id, "Hello brave world").unwrap();
         assert_eq!(loaded.len(), 2);
         let loaded_comment = loaded.iter().find(|c| c.id == comment.id).unwrap();
         assert_eq!(loaded_comment.text, comment.text);
@@ -1839,14 +1960,14 @@ mod tests {
         assert_eq!(loaded_comment.author.as_deref(), Some("Claude"));
 
         workspace.archive_user_comment(&comment.id).unwrap();
-        assert!(workspace.user_comments(&source.id).unwrap().iter().all(|c| c.id != comment.id));
-        let archived = workspace.archived_user_comments(&source.id).unwrap();
+        assert!(workspace.user_comments(&source.id, "Hello brave world").unwrap().iter().all(|c| c.id != comment.id));
+        let archived = workspace.archived_user_comments(&source.id, "Hello brave world").unwrap();
         assert_eq!(archived.len(), 1);
         assert_eq!(archived[0].id, comment.id);
 
         // Branch copies skip empty and archived notes, keep author, and get fresh ids.
         let branch = workspace.branch(&source, "Hello brave world").unwrap();
-        let copies = workspace.user_comments(&branch.id).unwrap();
+        let copies = workspace.user_comments(&branch.id, "Hello brave world").unwrap();
         assert!(copies.is_empty());
 
         // With an active non-empty comment, copying relocates it to the branch text.
@@ -1855,16 +1976,16 @@ mod tests {
         active.id = Uuid::new_v4();
         active.draft_id = source.id.clone();
         active.text = "Keep this passage".into();
-        workspace.save_user_comments(&[active.clone()]).unwrap();
+        workspace.save_user_comments(&[active.clone()], "Hello brave world").unwrap();
         let branch2 = workspace.branch(&source, "Hello brave world").unwrap();
-        let copies = workspace.user_comments(&branch2.id).unwrap();
+        let copies = workspace.user_comments(&branch2.id, "Hello brave world").unwrap();
         assert_eq!(copies.len(), 1);
         assert_eq!(copies[0].text, "Keep this passage");
         assert_eq!(copies[0].anchor.quote, "brave world");
         assert_ne!(copies[0].id, active.id);
 
         workspace.delete_user_comment(&active.id).unwrap();
-        assert!(workspace.user_comments(&source.id).unwrap().is_empty());
+        assert!(workspace.user_comments(&source.id, "Hello brave world").unwrap().is_empty());
     }
 
     #[test]
@@ -1990,7 +2111,7 @@ mod tests {
         assert_eq!(&state.notes[0].body.text[comment.anchor.range()], "beta");
         assert_eq!(comment.anchor.location, 11);
         let workspace = state.workspace.as_ref().unwrap();
-        assert_eq!(workspace.user_comments(&draft.id).unwrap()[0].anchor.location, 11);
+        assert_eq!(workspace.user_comments(&draft.id, "Very Alpha beta gamma").unwrap()[0].anchor.location, 11);
     }
 
     #[test]

@@ -14,11 +14,14 @@ use std::path::Path;
 
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{OptionalExtension, params};
+use uuid::Uuid;
 
+use crate::assist::{ReviewComment, ReviewMessage, ReviewSuggestion, WritingReview};
 use crate::sync::ledger::{Source, file_fingerprint, now_ms};
 use crate::sync::records::{
-    AssetPayload, BodyPayload, DraftPayload, FolderPayload, Hlc, JsonValue, SnapshotPayload,
-    SyncBlobReference, SyncLocalState, SyncRecord, SyncRecordType, SyncStep, TrashedPayload,
+    AssetPayload, BodyPayload, CommentPayload, DraftPayload, FolderPayload, Hlc, JsonValue,
+    MessagePayload, ReadMarkerPayload, SnapshotPayload, StashPayload, SyncBlobReference,
+    SyncLocalState, SyncRecord, SyncRecordType, SyncStep, ThreadPayload, TrashedPayload,
 };
 use crate::sync::wire::{SyncError, SyncLimits};
 use crate::trash::native_trash_move;
@@ -187,21 +190,22 @@ impl WorkspaceSyncStore {
 
     fn trash_file(&self, path: &str) {
         if let Ok(url) = self.workspace.url(path) {
-            if fs::symlink_metadata(&url).is_ok() {
-                match &self.trash_override {
-                    Some(directory) => {
-                        let _ = fs::create_dir_all(directory);
-                        let name = url
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .unwrap_or("Untitled.md");
-                        let destination = crate::trash::unique_trash_destination(directory, name);
-                        let _ = fs::rename(&url, destination);
-                    }
-                    None => {
-                        let _ = native_trash_move(&url);
-                    }
-                }
+            self.trash_url(&url);
+        }
+    }
+
+    fn trash_url(&self, url: &Path) {
+        if fs::symlink_metadata(url).is_err() {
+            return;
+        }
+        match &self.trash_override {
+            Some(directory) => {
+                let _ = fs::create_dir_all(directory);
+                let name = url.file_name().and_then(|name| name.to_str()).unwrap_or("Untitled.md");
+                let _ = fs::rename(url, crate::trash::unique_trash_destination(directory, name));
+            }
+            None => {
+                let _ = native_trash_move(url);
             }
         }
     }
@@ -286,7 +290,12 @@ impl WorkspaceSyncStore {
             SyncRecordType::Snapshot => self.write_snapshot(record),
             SyncRecordType::Asset => self.write_asset(record, blob),
             SyncRecordType::Trashed => self.write_trashed(record),
-            _ => Ok(Outcome::Skipped),
+            SyncRecordType::Stash => self.write_stash(record),
+            SyncRecordType::Comment => self.write_comment(record),
+            SyncRecordType::Thread => self.write_thread(record),
+            SyncRecordType::Message => self.write_message(record),
+            SyncRecordType::ReadMarker => self.write_read_marker(record),
+            SyncRecordType::Settings => Ok(Outcome::Skipped),
         }
     }
 
@@ -458,6 +467,210 @@ impl WorkspaceSyncStore {
         if fs::read(&url).ok().as_deref() != Some(blob) {
             crate::workspace::write_atomic(&url, blob)?;
         }
+        Ok(Outcome::Written)
+    }
+
+    /// The stash file of a family, keeping an existing file's spelling of the family id.
+    fn stash_file(&self, family: &str) -> Result<std::path::PathBuf, SyncError> {
+        let directory = self.workspace.stash_directory()?;
+        for entry in fs::read_dir(&directory).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.strip_suffix(".md").is_some_and(|stem| stem.eq_ignore_ascii_case(family)) {
+                return Ok(self.workspace.stash_url(name.trim_end_matches(".md"))?);
+            }
+        }
+        Ok(self.workspace.stash_url(&family.to_uppercase())?)
+    }
+
+    fn write_stash(&self, record: &SyncRecord) -> Result<Outcome, SyncError> {
+        if record.deleted {
+            let Some(entry) = self.workspace.sync_ledger_entries(Some(&record.id))?.into_iter().next() else {
+                return Ok(Outcome::Skipped);
+            };
+            let url = self.stash_file(&entry.entity)?;
+            if !self.file_unchanged(&record.id, &url)? {
+                return Ok(Outcome::Skipped);
+            }
+            self.trash_url(&url);
+            return Ok(Outcome::Written);
+        }
+        let payload: StashPayload = record.payload().map_err(|_| SyncError::Protocol("invalid stash payload"))?;
+        let url = self.stash_file(&payload.family)?;
+        if !self.file_unchanged(&record.id, &url)? {
+            return Ok(Outcome::Skipped);
+        }
+        if fs::read_to_string(&url).ok().as_deref() != Some(payload.text.as_str()) {
+            if let Some(parent) = url.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            crate::workspace::write_atomic(&url, payload.text.as_bytes())?;
+        }
+        Ok(Outcome::Written)
+    }
+
+    fn write_comment(&self, record: &SyncRecord) -> Result<Outcome, SyncError> {
+        self.workspace.ensure_user_comments()?;
+        let delete = "DELETE FROM user_comments WHERE lower(id) = ?1";
+        if record.deleted {
+            self.workspace.db.execute(delete, params![record.id])?;
+            return Ok(Outcome::Written);
+        }
+        let payload: CommentPayload = record.payload().map_err(|_| SyncError::Protocol("invalid comment payload"))?;
+        self.workspace.db.execute(delete, params![record.id])?;
+        self.workspace.db.execute(
+            "INSERT INTO user_comments (id, draft_id, body, location, length, quote, prefix, suffix, created, modified, archived, author)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                record.id.to_uppercase(),
+                payload.draft.to_uppercase(),
+                payload.body,
+                payload.location,
+                payload.length,
+                payload.quote,
+                payload.prefix,
+                payload.suffix,
+                payload.created / 1000.0,
+                payload.modified / 1000.0,
+                i64::from(payload.archived),
+                payload.author,
+            ],
+        )?;
+        Ok(Outcome::Written)
+    }
+
+    /// The review holding a thread, and the thread's place in it.
+    fn locate_thread(&self, thread: Uuid) -> Result<Option<(WritingReview, usize)>, SyncError> {
+        for review in self.workspace.stored_reviews(None)? {
+            if let Some(index) = review.comments.iter().position(|comment| comment.id == thread) {
+                return Ok(Some((review, index)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn write_thread(&self, record: &SyncRecord) -> Result<Outcome, SyncError> {
+        let Ok(thread_id) = Uuid::parse_str(&record.id) else { return Ok(Outcome::Skipped) };
+        let found = self.locate_thread(thread_id)?;
+        if record.deleted {
+            if let Some((mut review, index)) = found {
+                review.comments.remove(index);
+                if review.comments.is_empty() {
+                    self.workspace.db.execute(
+                        "DELETE FROM writing_reviews WHERE lower(id) = ?1",
+                        params![review.id.to_string()],
+                    )?;
+                } else {
+                    self.workspace.save_stored_review(&review)?;
+                }
+            }
+            return Ok(Outcome::Written);
+        }
+        let payload: ThreadPayload = record.payload().map_err(|_| SyncError::Protocol("invalid thread payload"))?;
+        let Ok(review_id) = Uuid::parse_str(&payload.review) else { return Ok(Outcome::Skipped) };
+        let draft_id = payload.draft.to_uppercase();
+        let mut review = self
+            .workspace
+            .stored_reviews(None)?
+            .into_iter()
+            .find(|review| review.id == review_id)
+            .unwrap_or_else(|| WritingReview {
+                id: review_id,
+                draft_id,
+                created: payload.review_created / 1000.0,
+                model: payload.model.clone(),
+                revision: payload.revision.clone(),
+                stale: payload.stale,
+                comments: Vec::new(),
+                source: None,
+            });
+        // A thread that moved to another review leaves the old one.
+        if let Some((mut other, index)) = found
+            && other.id != review_id
+        {
+            other.comments.remove(index);
+            self.workspace.save_stored_review(&other)?;
+        }
+        if review.revision != payload.revision {
+            // The passages now belong to a text this device's copy no longer matches.
+            review.source = None;
+        }
+        review.revision = payload.revision;
+        review.stale = payload.stale;
+        let suggestion = ReviewSuggestion {
+            quote: payload.quote,
+            prefix: payload.prefix,
+            suffix: payload.suffix,
+            explanation: payload.explanation,
+            replacement: payload.replacement,
+        };
+        let index = match review.comments.iter().position(|comment| comment.id == thread_id) {
+            Some(index) => index,
+            None => {
+                let mut comment = ReviewComment::new(suggestion.clone(), 0, 0);
+                comment.id = thread_id;
+                review.comments.push(comment);
+                review.comments.len() - 1
+            }
+        };
+        let comment = &mut review.comments[index];
+        comment.suggestion = suggestion;
+        comment.location = payload.location.max(0) as usize;
+        comment.length = payload.length.max(0) as usize;
+        comment.status = payload.status;
+        comment.user_initiated = payload.user_initiated;
+        comment.rewrite_quote = payload.rewrite_quote;
+        comment.rewrite_message_id = payload.rewrite_message.as_deref().and_then(|id| Uuid::parse_str(id).ok());
+        comment.initial_replacement = payload.initial_replacement;
+        self.workspace.save_stored_review(&review)?;
+        Ok(Outcome::Written)
+    }
+
+    fn write_message(&self, record: &SyncRecord) -> Result<Outcome, SyncError> {
+        let Ok(message_id) = Uuid::parse_str(&record.id) else { return Ok(Outcome::Skipped) };
+        if record.deleted {
+            for mut review in self.workspace.stored_reviews(None)? {
+                let mut removed = false;
+                for messages in review.comments.iter_mut().filter_map(|comment| comment.messages.as_mut()) {
+                    let before = messages.len();
+                    messages.retain(|message| message.id != message_id);
+                    removed |= messages.len() != before;
+                }
+                if removed {
+                    self.workspace.save_stored_review(&review)?;
+                    break;
+                }
+            }
+            return Ok(Outcome::Written);
+        }
+        let payload: MessagePayload = record.payload().map_err(|_| SyncError::Protocol("invalid message payload"))?;
+        let Ok(thread_id) = Uuid::parse_str(&payload.thread) else { return Ok(Outcome::Skipped) };
+        let Some((mut review, index)) = self.locate_thread(thread_id)? else {
+            return Ok(Outcome::Parked);
+        };
+        let messages = review.comments[index].messages.get_or_insert_with(Vec::new);
+        let mut message = ReviewMessage::new(&payload.role, &payload.text);
+        message.id = message_id;
+        message.delivery = payload.delivery;
+        message.replacement = payload.replacement;
+        if let Some(existing) = messages.iter().position(|message| message.id == message_id) {
+            message.prompt = messages.remove(existing).prompt;
+        }
+        messages.insert((payload.index.max(0) as usize).min(messages.len()), message);
+        self.workspace.save_stored_review(&review)?;
+        Ok(Outcome::Written)
+    }
+
+    fn write_read_marker(&self, record: &SyncRecord) -> Result<Outcome, SyncError> {
+        if record.deleted {
+            return Ok(Outcome::Written);
+        }
+        let payload: ReadMarkerPayload = record.payload().map_err(|_| SyncError::Protocol("invalid read marker payload"))?;
+        let Ok(thread_id) = Uuid::parse_str(&payload.thread) else { return Ok(Outcome::Skipped) };
+        let Some((mut review, index)) = self.locate_thread(thread_id)? else {
+            return Ok(Outcome::Parked);
+        };
+        review.comments[index].unread = payload.unread.then_some(true);
+        self.workspace.save_stored_review(&review)?;
         Ok(Outcome::Written)
     }
 

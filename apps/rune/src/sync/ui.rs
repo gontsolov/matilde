@@ -44,7 +44,7 @@ enum SyncEvent {
     Synced(Result<SyncReport, String>),
 }
 
-enum VerifyOutcome {
+pub(crate) enum VerifyOutcome {
     KeyReady,
     NeedsPhrase(Option<RecoveryKeyFormat>),
     CreatedKey(Vec<String>),
@@ -552,7 +552,7 @@ fn describe_server_error(server: &SyncServerError) -> String {
 
 // MARK: - Worker jobs
 
-fn run_verify(path: PathBuf, email: String, code: String) -> Result<VerifyOutcome, String> {
+pub(crate) fn run_verify(path: PathBuf, email: String, code: String) -> Result<VerifyOutcome, String> {
     let transport = HttpSyncTransport::new(path);
     transport.email_verify(&email, &code).map_err(|error| describe_error(&error))?;
     let user_id = transport
@@ -594,7 +594,7 @@ fn run_verify(path: PathBuf, email: String, code: String) -> Result<VerifyOutcom
     Ok(VerifyOutcome::NeedsPhrase(keys.recovery_key_format()))
 }
 
-fn run_recover(path: PathBuf, recovery: SyncRecoveryKey) -> Result<(), SyncError> {
+pub(crate) fn run_recover(path: PathBuf, recovery: SyncRecoveryKey) -> Result<(), SyncError> {
     let transport = HttpSyncTransport::new(path);
     let user_id = transport
         .settings_snapshot()
@@ -606,7 +606,7 @@ fn run_recover(path: PathBuf, recovery: SyncRecoveryKey) -> Result<(), SyncError
     transport.store_ring(&ring)
 }
 
-fn run_sync(path: PathBuf, root: PathBuf, store_base: PathBuf) -> Result<SyncReport, SyncError> {
+pub(crate) fn run_sync(path: PathBuf, root: PathBuf, store_base: PathBuf) -> Result<SyncReport, SyncError> {
     let transport = HttpSyncTransport::new(path);
     let settings = transport.settings_snapshot();
     let user_id = settings.user_id.clone().ok_or(SyncError::Protocol("not signed in"))?;

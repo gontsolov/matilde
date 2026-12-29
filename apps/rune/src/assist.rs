@@ -2087,19 +2087,19 @@ impl State {
     }
 
     fn persist_reviews(&self, reviews: &[WritingReview]) {
-        let Some(workspace) = self.workspace.as_ref() else {
-            return;
-        };
         for review in reviews {
-            if let Err(error) = workspace.save_review(review) {
-                eprintln!("Matilde: could not save review: {error}");
-            }
+            self.persist_review(review);
         }
     }
 
     fn persist_review(&self, review: &WritingReview) {
         if let Some(workspace) = self.workspace.as_ref() {
-            if let Err(error) = workspace.save_review(review) {
+            let body = self
+                .notes
+                .iter()
+                .find(|note| note.draft_id == review.draft_id)
+                .map_or("", |note| note.body.text.as_str());
+            if let Err(error) = workspace.save_review(review, body) {
                 eprintln!("Matilde: could not save review: {error}");
             }
         }
@@ -3922,7 +3922,7 @@ mod tests {
         assert!(quotes.contains(&"delta"));
         assert_eq!(current.comments.len(), 2);
         let workspace = state.workspace.as_ref().unwrap();
-        let history = workspace.review_history(&state.notes[0].draft_id).unwrap();
+        let history = workspace.review_history(&state.notes[0].draft_id, &state.notes[0].body.text).unwrap();
         assert_eq!(history.len(), 2);
         assert!(!history[0].stale);
         assert_eq!(history[0].comments.len(), 2);
