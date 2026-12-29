@@ -256,7 +256,7 @@ export function initReader(options: ReaderOptions = {}): void {
 
     const textarea = doc.createElement("textarea");
     textarea.className = "reader-composer-text";
-    textarea.rows = 3;
+    textarea.rows = 6;
     textarea.maxLength = MAX_NOTE_LENGTH;
     textarea.placeholder = "Add a note…";
     textarea.setAttribute("aria-label", "Your note");
@@ -265,10 +265,16 @@ export function initReader(options: ReaderOptions = {}): void {
     name.className = "reader-composer-name";
     name.type = "text";
     name.maxLength = MAX_NAME_LENGTH;
-    name.placeholder = "Your name";
+    name.placeholder = "Your name (optional)";
     name.value = rememberedName;
     name.autocomplete = "name";
-    name.setAttribute("aria-label", "Your name");
+    name.setAttribute("aria-label", "Your name (optional)");
+    // Return in the name goes on to the note instead of sending an empty one.
+    name.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      textarea.focus();
+    });
 
     const error = doc.createElement("p");
     error.className = "reader-composer-error";
@@ -287,7 +293,7 @@ export function initReader(options: ReaderOptions = {}): void {
     cancel.addEventListener("click", () => closeComposer());
     actions.append(send, cancel);
 
-    form.append(quote, textarea, name, error, actions);
+    form.append(quote, name, textarea, error, actions);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       void submitNote(anchor, form);

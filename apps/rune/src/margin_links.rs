@@ -37,7 +37,6 @@ const SIGNED_OUT: &str = "Turn on Sync and sign in on this Mac, then create a li
 const REVOKE_TITLE: &str = "Revoke this link?";
 const REVOKE_COPY: &str = "Anyone with the link won’t be able to read this note anymore. Notes already left on it stay with you.";
 const LINK_COPIED: &str = "Link copied to the clipboard";
-const NOTES_ARRIVE: &str = "Notes from readers appear in the margin.";
 const GENERIC_ERROR: &str = "Something went wrong. Try again.";
 
 const KEY_STATE: &str = "marginLink.key.";
@@ -469,8 +468,8 @@ impl ShareState {
     }
 }
 
-/// Two links in the dialog, for screenshots.
-pub fn seed_sample_links(state: &mut State) {
+/// A shared note in the dialog, for screenshots.
+pub fn seed_sample_link(state: &mut State) {
     let now = (now_seconds() * 1000.0) as i64;
     let day = 24 * 3600 * 1000;
     let link = |id: &str, expires_at, created_at| Link {
@@ -479,7 +478,7 @@ pub fn seed_sample_links(state: &mut State) {
     };
     state.sync.signed_in = true;
     state.share.open = true;
-    state.share.links = vec![link("first", Some(now + 7 * day), now), link("second", None, now - 12 * day)];
+    state.share.links = vec![link("first", Some(now + 7 * day), now)];
 }
 
 /// The snapshot, sealed with a new key that is on this Mac before anything is sent, so a link
@@ -551,7 +550,9 @@ impl State {
     }
 
     fn create_share(&mut self) {
-        if self.share.creating || !self.can_share() {
+        // One link per note; until the list is in, there may already be one.
+        let taken = self.share.links.iter().any(|link| !link.expired(now_seconds()));
+        if taken || self.share.creating || self.share.loading || !self.can_share() {
             return;
         }
         self.flush_active();
@@ -713,7 +714,8 @@ impl State {
                 if let (Ok(share), Some(workspace)) = (result, self.workspace.as_ref()) {
                     let link = Link::load(share, workspace);
                     copy = link.url();
-                    status = copy.as_ref().map(|_| LINK_COPIED.to_string());
+                    // In the open dialog the button itself says so.
+                    status = copy.as_ref().filter(|_| !shown).map(|_| LINK_COPIED.to_string());
                     if current {
                         self.share.links.retain(|known| known.share.id != share_id);
                         self.share.links.insert(0, link);
@@ -872,40 +874,36 @@ pub fn modal(s: &State, p: Paper, dark: bool) -> El {
     }
 
     let now = now_seconds();
-    let titles = Expiry::ALL.map(Expiry::title);
-    let selected = Expiry::ALL.iter().position(|expiry| *expiry == share.expiry).unwrap_or(0);
-    let create = row()
-        .w_full()
-        .center_y()
-        .gap(ui::SPACE_MD)
-        .child(el().grow(1.0).min_w(0.0).child(ui::segmented_control(&titles, selected, p, |s, index| {
-            s.share.expiry = Expiry::ALL[index];
-        })))
-        .child(ui::primary_button(
-            if share.creating { "Creating…" } else { "Create Link" },
-            !share.creating,
-            p,
-            |s, _tx| s.create_share(),
-        ));
-    let mut dialog = ui::Dialog::new("share", TITLE).section(
-        col().w_full().gap(6.0).child(ui::field_label("Link expires after", p)).child(create),
-    );
-    let mut links = col().w_full();
-    for (index, link) in share.links.iter().enumerate() {
-        if index > 0 {
-            links = links.child(el().w_full().h(1.0).fill(p.hairline));
+    // One link per note. Notes shared before that rule may still have a few, each to be revoked.
+    let active: Vec<&Link> = share.links.iter().filter(|link| !link.expired(now)).collect();
+    let dialog = ui::Dialog::new("share", TITLE);
+    let dialog = if active.is_empty() {
+        let titles = Expiry::ALL.map(Expiry::title);
+        let selected = Expiry::ALL.iter().position(|expiry| *expiry == share.expiry).unwrap_or(0);
+        let create = row()
+            .w_full()
+            .center_y()
+            .gap(ui::SPACE_MD)
+            .child(el().grow(1.0).min_w(0.0).child(ui::segmented_control(&titles, selected, p, |s, index| {
+                s.share.expiry = Expiry::ALL[index];
+            })))
+            .child(ui::primary_button(
+                if share.creating { "Creating…" } else { "Create Link" },
+                !share.creating && !share.loading,
+                p,
+                |s, _tx| s.create_share(),
+            ));
+        dialog.section(col().w_full().gap(6.0).child(ui::field_label("Link expires after", p)).child(create))
+    } else {
+        let mut links = col().key("share-links").w_full();
+        for (index, link) in active.into_iter().enumerate() {
+            if index > 0 {
+                links = links.child(el().w_full().h(1.0).my(ui::SPACE_MD).fill(p.hairline));
+            }
+            links = links.child(link_row(share, link, now, p));
         }
-        links = links.child(link_row(share, link, now, p));
-    }
-    if !share.links.is_empty() {
-        dialog = dialog.section(
-            col()
-                .w_full()
-                .gap(ui::SPACE_XS)
-                .child(ui::field_label("Links for this note", p))
-                .child(links.key("share-links").scroll(ScrollSpec::default()).max_h(230.0)),
-        );
-    }
+        dialog.section(links.scroll(ScrollSpec::default()).max_h(230.0))
+    };
 
     let (error, quiet) = match &share.status {
         Some(Status::Error(message)) => (Some(message.as_str()), None),
@@ -916,20 +914,16 @@ pub fn modal(s: &State, p: Paper, dark: bool) -> El {
     if let Some(message) = quiet {
         let status = text(message.to_string()).font(ui::modal_subtitle_font()).color(p.muted);
         dialog = dialog.footer(Some(status), vec![]);
-    } else if !share.links.is_empty() {
-        let hint = text(NOTES_ARRIVE).font(ui::modal_subtitle_font()).color(p.muted);
-        dialog = dialog.footer(Some(hint), vec![]);
     }
     dialog.build(p, dark, close)
 }
 
 fn link_row(share: &ShareState, link: &Link, now: f64, p: Paper) -> El {
     let id = link.share.id.clone();
-    let expired = link.expired(now);
+    let detail = if link.key.is_some() { created_text(link) } else { "Made on another device".into() };
     let mut line = row()
         .key(format!("share-link-{id}"))
         .w_full()
-        .py(ui::SPACE_SM)
         .center_y()
         .gap(ui::SPACE_XS)
         .child(
@@ -937,28 +931,21 @@ fn link_row(share: &ShareState, link: &Link, now: f64, p: Paper) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(
-                    text(expiry_text(link, now))
-                        .font(ui_font(13.0, 500.0))
-                        .color(if expired { p.muted } else { p.ink }),
-                )
-                .child(ui::caption(&created_text(link), p)),
+                .child(text(expiry_text(link, now)).font(ui_font(13.0, 500.0)).color(p.ink))
+                .child(ui::caption(&detail, p)),
         );
-    if link.key.is_none() {
-        line = line.child(
-            text("Made on another device").font(ui_font(11.5, 400.0)).color(p.muted.alpha(0.8)),
-        );
-    } else if !expired {
-        let copy = id.clone();
-        let label = if share.just_copied(&id) { "Copied" } else { "Copy Link" };
-        line = line.child(ui::link_button(label, p, move |s, tx| s.copy_share(&copy, tx)));
-    }
     let label = if share.revoking.as_deref() == Some(id.as_str()) { "Revoking…" } else { "Revoke" };
-    line.child(ui::link_button(label, p, move |s, _tx| {
+    let revoke = id.clone();
+    line = line.child(ui::ghost_button(label, p, move |s, _tx| {
         if s.share.revoking.is_none() {
-            s.share.confirm_revoke = Some(id.clone());
+            s.share.confirm_revoke = Some(revoke.clone());
         }
-    }))
+    }));
+    if link.key.is_some() {
+        let label = if share.just_copied(&id) { "Copied" } else { "Copy Link" };
+        line = line.child(ui::primary_button(label, true, p, move |s, tx| s.copy_share(&id, tx)));
+    }
+    line
 }
 
 #[cfg(test)]
@@ -1181,6 +1168,11 @@ mod tests {
         assert_eq!(requests.recv().unwrap().0, format!("GET /shares?draftId={draft_id}"));
         assert_eq!(state.share.links[0].url().unwrap(), format!("https://matilde.page/r/{SHARE}#k={KEY}"));
 
+        // The note has its one link already.
+        state.create_share();
+        assert!(!state.share.creating);
+        let shared = std::mem::take(&mut state.share.links);
+
         state.create_share();
         let url = settle(&mut state);
         let (line, sent) = requests.recv().unwrap();
@@ -1201,7 +1193,7 @@ mod tests {
         assert_eq!((snapshot.title.as_str(), snapshot.body.as_str(), snapshot.goal), ("Letter", body, None));
         // The scripted server answered with another id, which has no key here.
         assert_eq!(url, None);
-        state.share.links.remove(0);
+        state.share.links = shared;
 
         // Every link is asked for in one go; the one without a key here is left alone.
         state.watch_for_reader_notes();

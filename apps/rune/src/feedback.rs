@@ -29,7 +29,6 @@ const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 // Copy, shared with the macOS app (FeedbackCopy).
 pub const TITLE: &str = "Send feedback";
-pub const PROMISE: &str = "Your notes are never included.";
 pub const MESSAGE_PLACEHOLDER: &str = "What’s on your mind?";
 pub const EMAIL_LABEL: &str = "Email for a reply";
 pub const EMAIL_PLACEHOLDER: &str = "Optional";
@@ -582,7 +581,6 @@ pub fn feedback_modal(s: &State, p: Paper, dark: bool) -> El {
             p,
             dark,
         ))
-        .subtitle(PROMISE)
         .section(segmented)
         .section(body)
         .section(email_section)

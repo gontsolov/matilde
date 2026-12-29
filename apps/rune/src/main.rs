@@ -3556,7 +3556,14 @@ fn main() {
                 *s = State::default();
                 s.screen = Screen::Editor;
                 s.theme_override = Some(false);
-                margin_links::seed_sample_links(s);
+                margin_links::seed_sample_link(s);
+            }),
+            ("share-new", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.signed_in = true;
+                s.share.open = true;
             }),
             ("feedback-dark", |s| {
                 *s = State::default();
