@@ -9,15 +9,18 @@ mod branching;
 mod checklist;
 mod comments;
 mod comparison;
+mod divider;
 mod editor_rules;
 mod exchange;
 mod feedback;
 mod find;
 mod folders;
+mod gaps;
 mod greeting;
 mod icons;
 mod images;
 mod ink;
+mod keep_going;
 mod library;
 mod links;
 mod margin_links;
@@ -25,13 +28,18 @@ mod markdown;
 mod menubar;
 mod palette_match;
 mod pane;
+mod place;
 mod sessions;
 mod keychain;
 mod model;
 mod outline;
+mod paper_motion;
+mod proof;
 mod prefs;
+mod ribbon;
 mod settings;
 mod shaders;
+mod slip;
 mod slash;
 mod spellcheck;
 mod stash;
@@ -40,6 +48,8 @@ mod theme;
 mod trash;
 mod ui;
 mod updates;
+mod versions;
+mod voice;
 mod welcome;
 mod whats_new;
 mod windows;
@@ -79,6 +89,7 @@ pub(crate) fn open_palette(s: &mut State) {
 /// Whether a dialog, the palette or a context menu covers the page.
 fn modal_open(s: &State) -> bool {
     s.palette_open
+        || s.proof.open
         || s.links.editor.is_some()
         || s.sidebar_context_menu.is_some()
         || s.library.dialog.is_some()
@@ -93,6 +104,9 @@ fn modal_open(s: &State) -> bool {
 }
 
 fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.proof.open && proof::handle_key(s, ev, tx) {
+        return true;
+    }
     if should_trash_on_shortcut(ev, s.sidebar_focused && !modal_open(s)) {
         if s.screen == Screen::Editor {
             s.trash_active();
@@ -111,7 +125,11 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == Screen::Welcome {
         return false;
     }
-    if s.screen == Screen::Editor && !s.palette_open {
+    if s.screen == Screen::Editor && !s.palette_open && !s.proof.open {
+        if ev.is_command('p') && ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !modal_open(s) {
+            proof::open(s, tx);
+            return true;
+        }
         if ev.is_command('j') && ev.mods.shift {
             s.stash_toggle(tx);
             return true;
@@ -136,9 +154,40 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.ask_matilde_shortcut(tx);
             return true;
         }
+        if ev.is_command('t') && ev.mods.shift && !modal_open(s) {
+            gaps::insert_at_caret(s, tx);
+            return true;
+        }
+        if ev.is_command('t') && ev.mods.alt && !modal_open(s) {
+            gaps::next(s, tx);
+            return true;
+        }
+        if ev.is_command('r') && ev.mods.shift && !modal_open(s) {
+            ribbon::leave(s, tx);
+            return true;
+        }
         if ev.is_command('b') && ev.mods.shift {
             s.branch_active();
             return true;
+        }
+        if !modal_open(s) && s.notes.get(s.active).is_some_and(|note| note.body.focused) {
+            if ev.is_command('v') && ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl {
+                versions::try_another_version(s, tx, None);
+                return true;
+            }
+            if ev.mods.cmd && ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl {
+                match ev.key {
+                    Key::Left => {
+                        versions::flip_at_caret(s, tx, -1);
+                        return true;
+                    }
+                    Key::Right => {
+                        versions::flip_at_caret(s, tx, 1);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
         }
     }
     if ev.is_command('k') && !ev.mods.shift {
@@ -256,11 +305,15 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.theme_override.unwrap_or_else(|| cx.system_dark());
     let p = Paper::of(dark);
+    if s.slip_scene.is_some() {
+        return crate::slip::scene_view(s, cx);
+    }
+    s.paper_motion.look(cx.window_size().1, cx.is_reduced_motion());
     let content = match s.screen {
         Screen::Welcome => welcome::welcome_view(s, p),
-        Screen::Home => home_view(s, p),
+        Screen::Home => home_view(s, cx, p),
         Screen::Editor if !s.notes.is_empty() => editor_view(s, cx, p),
-        Screen::Editor => home_view(s, p),
+        Screen::Editor => home_view(s, cx, p),
     };
 
     let mut root = el()
@@ -269,6 +322,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(p.bg)
         .on_key_preview(handle_global_key)
+        .on_pointer_move(|s: &mut State, at: PointerPress| {
+            versions::pointer_moved(s, at.x, at.y);
+        })
         .on_spellcheck(s.spellcheck, |s: &mut State, on, _tx| {
             let mut prefs = s.prefs.clone();
             prefs.spellcheck = on;
@@ -276,6 +332,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.save_prefs();
             s.post_change(windows::Change::Preferences(s.prefs.clone()));
         })
+        .child(paper_motion::ready())
         .child(content);
 
     // Floating editor chrome: the selection pill and slash menu are overlay layers anchored to
@@ -288,6 +345,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(menu) = slash::floating_menu(s, cx, p) {
             root = root.child(menu);
         }
+        if let Some(control) = versions::floating_control(s, cx, p) {
+            root = root.child(control);
+        }
+    }
+
+    if s.proof.open {
+        root = root.child(proof::overlay(s, cx, p, dark));
     }
 
     if let Some(menu) = s.sidebar_context_menu {
@@ -385,7 +449,19 @@ fn notice_toast(notice: &Notice, sidebar_open: bool, p: Paper) -> El {
         )
 }
 
-fn home_view(s: &State, p: Paper) -> El {
+fn home_view(s: &State, cx: &Cx<State>, p: Paper) -> El {
+    // The same outer shell and sidebar key as the editor so switching between Home and a note
+    // leaves the sidebar steady in place.
+    row()
+        .key("workspace-shell")
+        .w_full()
+        .h_full()
+        .child(sidebar_view(s, p))
+        .child(home_stage(s, None, paper_motion::over(s, cx, p, ribbon::is_dark(p)), p))
+}
+
+/// Home beside the sidebar. A note that is only just being made has no card yet.
+fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> El {
     let drag_bar = el().key("home-drag").w_full().h(42.0).window_drag();
     let collapsed_controls = if s.sidebar_open {
         row()
@@ -467,8 +543,8 @@ fn home_view(s: &State, p: Paper) -> El {
         .justify_center()
         .items_end()
         .gap(-18.0);
-    for (slot, note) in s.notes.iter().take(3).enumerate() {
-        let idx = slot;
+    let notes = s.notes.iter().enumerate().filter(|(_, note)| Some(note.id) != unborn);
+    for (slot, (idx, note)) in notes.take(3).enumerate() {
         let title_str = note.title.text.to_string();
         let preview = plain_preview(&note.body.text, 150);
 
@@ -489,6 +565,7 @@ fn home_view(s: &State, p: Paper) -> El {
                 .wrap()
                 .max_lines(2),
             )
+            .children(s.ribbons.of(note).and_then(|ribbon| ribbon::line(ribbon, p)))
             .child(
                 text(preview)
                     .font(serif(14.0, 400.0, 21.0))
@@ -505,8 +582,10 @@ fn home_view(s: &State, p: Paper) -> El {
             );
 
         let card = col()
-            .key(format!("card-{}", note.id))
-            .matched(format!("note-surface-{}", note.id))
+            .key(format!("card-{}", note.id));
+        // Beneath a new sheet the cards only lie there.
+        let card = if unborn.is_some() { card } else { card.matched(format!("note-surface-{}", note.id)) };
+        let card = card
             .w(290.0)
             .h(255.0)
             .radius(14.0)
@@ -527,7 +606,8 @@ fn home_view(s: &State, p: Paper) -> El {
                 p.preset,
                 true,
             ))
-            .child(card_content);
+            .child(card_content)
+            .children(s.ribbons.of(note).map(|_| ribbon::hanging(p).absolute(248.0, 0.0)));
 
         fan = fan.child(card);
     }
@@ -536,7 +616,7 @@ fn home_view(s: &State, p: Paper) -> El {
     // flush with the window so the cards rise cleanly out of it.
     let fan_wrap = el().w_full().h(300.0).clip_y().child(fan.w_full());
 
-    let stage = col()
+    let mut stage = col()
         .key("home-stage")
         .grow(1.0)
         .min_w(0.0)
@@ -550,16 +630,12 @@ fn home_view(s: &State, p: Paper) -> El {
         .child(drag_bar)
         .child(hero)
         .child(fan_wrap)
+        .children(over)
         .child(top_controls);
-
-    // The same outer shell and sidebar key as the editor so switching between Home and a note
-    // leaves the sidebar steady in place.
-    row()
-        .key("workspace-shell")
-        .w_full()
-        .h_full()
-        .child(sidebar_view(s, p))
-        .child(stage)
+    if let Some(slips) = crate::slip::home_slips(s, p) {
+        stage = stage.child(slips);
+    }
+    stage
 }
 
 /// Leave images out and keep only the words of links: `[words](address)` becomes `words`.
@@ -585,7 +661,7 @@ fn without_link_syntax(line: &str) -> String {
 fn plain_preview(md: &str, max_chars: usize) -> String {
     let mut lines: Vec<String> = Vec::new();
     for line in md.lines() {
-        let words = without_link_syntax(line);
+        let words = without_link_syntax(&gaps::without_brackets(line));
         // An image on its own line leaves nothing behind, and blank lines never pile up.
         let blank = words.trim().is_empty();
         if blank && lines.last().is_none_or(|last| last.trim().is_empty()) {
@@ -661,6 +737,8 @@ fn editor_view(s: &State, cx: &Cx<State>, p: Paper) -> El {
 }
 
 const SIDEBAR_WIDTH: f32 = 252.0;
+/// The row of buttons at the sidebar's foot, which the notes fade out under.
+const SIDEBAR_FOOTER: f32 = 40.0;
 
 fn sidebar_view(s: &State, p: Paper) -> El {
     let active_family = s
@@ -672,15 +750,23 @@ fn sidebar_view(s: &State, p: Paper) -> El {
     let mut sidebar_list = col()
         .key("sidebar-list")
         .w_full()
+        .h_full()
         .gap(2.0)
         .px(8.0)
-        .pt(4.0)
-        .pb(16.0)
+        // The last note scrolls clear of the buttons it otherwise passes under.
+        .pb(SIDEBAR_FOOTER + 12.0)
         // Right-clicking the empty space below the notes offers the same as "Documents".
         .on_secondary_press(|s: &mut State, pt: PointerPress, _tx: &mut Tx| {
             open_folder_menu(s, "", pt)
         });
-    sidebar_list = sidebar_list
+    // What stays put while the notes scroll.
+    let sidebar_head = col()
+        .key("sidebar-head")
+        .w_full()
+        .gap(2.0)
+        .px(8.0)
+        .pt(4.0)
+        .pb(2.0)
         .child(sidebar_nav_row(
             "sb-home",
             &icons::HOME,
@@ -718,7 +804,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         |s: &mut State, _tx: &mut Tx| s.open_new_folder_dialog(""),
     ));
     documents_header = library::accept_note_drop(documents_header, "");
-    sidebar_list = sidebar_list.child(documents_header);
+    let sidebar_head = sidebar_head.child(documents_header);
     for folder in &s.sidebar_folders() {
         let collapsed = s.is_folder_collapsed(folder);
         if !folder.is_empty() {
@@ -790,8 +876,11 @@ fn sidebar_view(s: &State, p: Paper) -> El {
     let sidebar_footer = row()
         .key("sidebar-footer")
         .w_full()
-        .h(40.0)
+        .h(SIDEBAR_FOOTER)
         .px(10.0)
+        // The notes fading out underneath still scroll here, but never take a click.
+        .wheel_passes_below()
+        .on_press(|_s: &mut State, _tx: &mut Tx| {})
         .center_y()
         .justify_between()
         .child(settings_button)
@@ -843,14 +932,30 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         })
         .motion(SIDEBAR_MOTION)
         .child(sidebar_top)
+        .child(sidebar_head)
         .child(
-            sidebar_list
-                .scroll(ScrollSpec::default())
+            col()
+                .w_full()
                 .grow(1.0)
-                .min_h(0.0),
-        )
-        .child(el().w_full().h(1.0).fill(p.hairline))
-        .child(sidebar_footer);
+                .min_h(0.0)
+                .child(
+                    sidebar_list
+                        .scroll(ScrollSpec::default())
+                        .scroll_fade(
+                            ScrollFade::strength(22.0)
+                                .blur(6.0)
+                                .with_end(ScrollFade::strength(SIDEBAR_FOOTER * 2.0).blur(12.0)),
+                        ),
+                )
+                .child(
+                    col()
+                        .w_full()
+                        .h_full()
+                        .absolute(0.0, 0.0)
+                        .justify_end()
+                        .child(sidebar_footer),
+                ),
+        );
     sidebar = library::accept_file_import(sidebar);
     sidebar.child(sidebar_fold(dark))
 }
@@ -1369,45 +1474,19 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         })
         .on_edit(move |s: &mut State| &mut s.notes[active_idx].title);
 
-    let goal_row = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(
-            text("⚑")
-                .font(ui_font(12.5, 500.0))
-                .color(p.muted.alpha(0.7)),
-        )
-        .child(
-            text_input(
-                &active_note.goal,
-                serif(s.prefs.goal_size(), 400.0, s.prefs.goal_leading()).italic(),
-            )
-                .key(format!("goal-{}", active_note.id))
-                .label("Goal")
-                .placeholder("Add a writing goal…", p.muted.alpha(0.55))
-                .single_line()
-                .grow(1.0)
-                .color(p.muted)
-                .caret(p.accent, p.accent.alpha(0.20))
-                .spellcheck(s.spellcheck)
-                .on_focus_change(|s: &mut State, focused, _tx| {
-                    if focused {
-                        s.sidebar_focused = false;
-                    }
-                })
-                .on_edit(move |s: &mut State| &mut s.notes[active_idx].goal),
-        );
-
     let body_caret = active_note.body.focused.then(|| active_note.body.range());
     let mut styled = style_markdown_with(&active_note.body.text, body_caret, p, s.prefs.scale());
     comments::apply_highlights(&mut styled, s, active_idx, p);
     // A focus session can soften every paragraph but the one being written.
     let keep = (s.session.is_active() && s.prefs.soften_paragraphs)
         .then(|| current_paragraphs(&active_note.body.text, active_note.body.range()));
+    let keep_going_fade = keep_going::fade_ranges(s, active_idx);
     let gaps = styled.gaps(s.prefs.body_size(), s.prefs.body_leading());
     if let Some(keep) = &keep {
         styled.soften_outside(keep.clone(), active_note.body.text.len(), p.ink);
+    }
+    if !keep_going_fade.is_empty() {
+        styled.fade_ranges(&keep_going_fade, p.ink);
     }
     styled
         .conceal
@@ -1432,11 +1511,14 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .spans(styled.spans)
         .conceal(styled.conceal)
         .replace_ranges(styled.replacements)
+        .text_decorations(versions::decorations(s, active_idx, p))
         .spellcheck(s.spellcheck)
         .spellcheck_skip(spellcheck::skipped(&active_note.body))
-        .line_widgets(paragraph_gaps(&body_key, gaps, move |s: &mut State| {
-            s.notes.get_mut(active_idx).map(|note| &mut note.body)
-        }))
+        .line_widgets(
+            ribbon::widget(s, active_note, p).into_iter().chain(paragraph_gaps(&body_key, gaps, move |s: &mut State| {
+                s.notes.get_mut(active_idx).map(|note| &mut note.body)
+            })),
+        )
         .pill_inline_image(move |id| pill_images.get(id).cloned())
         .pill_style(images::pill_style(s, Pane::Main, p))
         .pill_copy_text(move |id| pill_copy.get(id).cloned())
@@ -1444,9 +1526,13 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             comments::passage_highlights(s, active_idx, keep.as_ref(), p)
                 .into_iter()
                 .chain(checklist::marker_highlights(&body_key, &styled.checkboxes))
+                .chain(divider::marker_highlights(&body_key, &styled.dividers))
                 .chain(outline::marker_highlights(&body_key, &styled.headings))
+                .chain(gaps::highlights(&body_key, &styled.gaps, p))
+                .chain(versions::marks(s, active_idx))
                 .chain(images::selection_markers(s, Pane::Main))
-                .chain(find::highlights(s, Pane::Main, p)),
+                .chain(find::highlights(s, Pane::Main, p))
+                .chain(proof::reveal_highlights(s, active_note.id)),
         )
         .w_full()
         .min_h(520.0)
@@ -1478,6 +1564,10 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             images::on_drop_files(s, Pane::Main, paths);
         })
         .on_input_key(move |s: &mut State, ev, tx| {
+            // "Keep going": earlier writing stays put; typing in it continues at the end.
+            if keep_going::handle_key(s, active_idx, ev, tx) {
+                return true;
+            }
             // The slash menu owns Up/Down/Return/Escape while it is open.
             if slash::handle_key(&mut s.slash, &mut s.notes[active_idx].body, ev) {
                 if matches!(ev.key, Key::Up | Key::Down) {
@@ -1486,13 +1576,17 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 return true;
             }
             images::handle_key(s, Pane::Main, ev)
+                || gaps::handle_key(&mut s.gaps, &mut s.notes[active_idx].body, ev)
                 || handle_editor_key(&mut s.notes[active_idx].body, ev)
         })
         .on_pressing_change(|s: &mut State, pressing, tx| {
-            if !pressing {
+            if !pressing && !gaps::clicked(s) {
                 comments::open_passage_at_caret(s, tx);
             }
         });
+    let body_input =
+        gaps::with_pencil(body_input, &body_key, &styled.gaps, s.prefs.body_leading(), cx, p);
+    let body_input = divider::with_rules(body_input, &body_key, &styled.dividers, cx, p);
     let body_input = checklist::with_boxes(
         body_input,
         &body_key,
@@ -1521,8 +1615,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         writing_column = writing_column.child(controls.instant_changes());
     }
     writing_column = writing_column
-        .child(title_input.instant_changes())
-        .child(goal_row.instant_changes());
+        .child(title_input.instant_changes());
     if let Some(banner) = assist::error_banner(s, p) {
         writing_column = writing_column.child(banner.instant_changes());
     }
@@ -1556,10 +1649,11 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .map_or(s.prefs.title_leading(), |rect| rect[3]);
     let has_drafts = s.family_indices(&active_note.family_key()).len() > 1;
     let title_end = 54.0 + if has_drafts { 42.0 } else { 0.0 } + title_height;
-    let canvas_key = format!("canvas-scroll-{}", active_note.id);
+    let canvas_key = place::page_key(active_note.id);
     let heading_tops = outline::tops(&body_key, &styled.headings, "page-group", cx);
     let scroll_tops = heading_tops.clone();
     let scroll_note = active_note.id.to_string();
+    let place_note = active_note.id;
     let scroll_canvas = col()
         .key(canvas_key.clone())
         .w_full()
@@ -1570,6 +1664,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             let progress = ((at.offset[1] - title_end + 28.0) / 28.0).clamp(0.0, 1.0);
             s.title_progress.set(progress);
             let section_changed = outline::scrolled(s, &scroll_note, &scroll_tops, &at);
+            s.place.scrolled(place_note, &at);
             if s.title_scrolled == (progress > 0.0) && !section_changed {
                 tx.live_only();
             } else {
@@ -1697,6 +1792,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 s.switcher_open = false;
                 s.session.menu_open = false;
                 s.more_menu_open = !s.more_menu_open;
+                s.more_export_open = false;
             },
         ).key("top-more"));
 
@@ -1735,10 +1831,13 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 &canvas_key,
                 &styled.headings,
                 &heading_tops,
+                &active_note.body.text,
+                &styled.gaps,
                 p,
             )
         })
         .flatten();
+    s.paper_motion.look_at(cx, active_note.id);
     let mut stage = el().key(stage_key)
         .matched(format!("note-surface-{}", active_note.id))
         .grow(1.0)
@@ -1746,13 +1845,25 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .h_full()
         .fill(p.bg)
         .motion(CARD_MOTION)
-        .child(shaders::paper_surface(
-            format!("editor-paper-{}", active_note.id),
-            p.bg,
-            p.preset,
-            false,
+        .clip_x()
+        .children(paper_motion::under(s, cx, |unborn| home_stage(s, Some(unborn), None, p), p))
+        .child(paper_motion::sheet(
+            s,
+            active_note.id,
+            el()
+                .w_full()
+                .h_full()
+                .child(shaders::paper_surface(
+                    format!("editor-paper-{}", active_note.id),
+                    p.bg,
+                    p.preset,
+                    false,
+                ))
+                .child(scroll_canvas),
+            p,
+            ribbon::is_dark(p),
         ))
-        .child(scroll_canvas);
+        .children(paper_motion::over(s, cx, p, ribbon::is_dark(p)));
     if s.title_scrolled {
         stage = stage.child(title_veil(s, p));
     }
@@ -1801,7 +1912,7 @@ fn title_veil(s: &State, p: Paper) -> El {
 /// The note's title, centred in the top bar once the page's own title has scrolled away.
 /// Pressing it returns to the top of the note.
 fn scrolled_title(s: &State, note: &Note, p: Paper) -> El {
-    let canvas = format!("canvas-scroll-{}", note.id);
+    let canvas = place::page_key(note.id);
     let title = note_title_label(&note.title.text);
     row()
         .key("scrolled-title-row")
@@ -1953,6 +2064,49 @@ fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
         )
 }
 
+/// What the writer is going for, asked where it is used: above the review. It is kept with the
+/// note, and leaving it empty is fine.
+fn intent_field(s: &State, p: Paper) -> Option<El> {
+    let index = s.active;
+    let note = s.notes.get(index)?;
+    let key = format!("goal-{}", note.id);
+    let field = ui::style_input(text_input(&note.goal, serif(15.0, 400.0, 20.0)), p)
+        .key(key.clone())
+        .label("What are you going for?")
+        .placeholder("Optional", p.muted.alpha(0.55))
+        .spellcheck(s.spellcheck)
+        .on_focus_change(|s: &mut State, focused, _tx| {
+            if focused {
+                s.sidebar_focused = false;
+            }
+        })
+        // Long lines wrap, so Return is free to ask for the review.
+        .on_input_key(|s: &mut State, ev, _tx| {
+            if ev.key != Key::Enter {
+                return false;
+            }
+            s.assist_menu_open = false;
+            if !s.assist.is_running() {
+                s.start_review(true);
+            }
+            true
+        })
+        .on_edit_opt(move |s: &mut State| s.notes.get_mut(index).map(|note| &mut note.goal));
+    // A press beside the line lands in it instead of closing the menu.
+    Some(
+        el().w_full()
+            .pb(5.0)
+            .on_press(move |_s: &mut State, tx: &mut Tx| tx.focus(key.clone(), false))
+            .child(
+                col()
+                    .w_full()
+                    .gap(5.0)
+                    .child(ui::menu_section_header("What are you going for?", p))
+                    .child(ui::input_box(field, note.goal.focused, p)),
+            ),
+    )
+}
+
 fn assist_menu_popover(s: &State, p: Paper) -> El {
     let review_label = if s.assist.is_running() {
         "Cancel Review"
@@ -1964,8 +2118,11 @@ fn assist_menu_popover(s: &State, p: Paper) -> El {
     } else {
         "On"
     };
-    let card = ui::popover_card(216.0, p)
-        .key("assist-menu-card")
+    let mut card = ui::popover_card(260.0, p).key("assist-menu-card");
+    if let Some(intent) = intent_field(s, p) {
+        card = card.child(intent);
+    }
+    let card = card
         .child(ui::menu_row(review_label, "", false, p, |s, _tx| {
             s.toggle_review();
         }))
@@ -1994,17 +2151,11 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
     } else {
         "Close Comparison"
     };
-    let card = ui::popover_card(224.0, p)
+    let has_other_drafts =
+        s.notes.get(s.active).is_some_and(|note| s.family_indices(&note.family_key()).len() > 1);
+    // Writing, then drafts, then what leaves the app. Everything else is in the menu bar and ⌘K.
+    let mut card = ui::popover_card(224.0, p)
         .key("more-menu-card")
-        .child(ui::menu_row("Add Comment", "⇧⌘K", false, p, |s, tx| {
-            s.add_comment_shortcut(tx);
-        }))
-        .child(ui::menu_row("Branch Draft", "⇧⌘B", false, p, |s, _tx| {
-            s.more_menu_open = false;
-            s.session.menu_open = false;
-            s.sidebar_focused = false;
-            s.branch_active();
-        }))
         .child(ui::menu_row(session_label, "", false, p, move |s, tx| {
             if session_active {
                 s.end_writing_session(tx);
@@ -2012,31 +2163,40 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
                 s.session.open_setup();
             }
         }))
-        .child(ui::menu_row("Your Week", "", false, p, |s, _tx| {
-            s.open_writing_week();
-        }))
-        .child(ui::menu_row(compare_title, "", false, p, |s, _tx| {
-            s.toggle_comparison();
-        }))
+        .child(ui::menu_row("Read it Back", "⇧⌘P", false, p, |s, tx| proof::open(s, tx)))
+        .child(ui::menu_row(ribbon::menu_title(s), "⇧⌘R", false, p, ribbon::leave))
         .child(ui::menu_divider(p))
-        .child(ui::menu_row(margin_links::MENU_TITLE, "", false, p, |s, _tx| {
-            s.open_share();
-        }))
-        .child(ui::menu_row("Export as PDF", "", false, p, |s, tx| {
-            start_export(s, ExportFormat::Pdf, tx);
-        }))
-        .child(ui::menu_row("Export as Word (.docx)", "", false, p, |s, tx| {
-            start_export(s, ExportFormat::Word, tx);
-        }))
-        .child(ui::menu_row("Export as Markdown", "", false, p, |s, tx| {
-            start_export(s, ExportFormat::Markdown, tx);
-        }))
-        .child(ui::menu_row("Import Files…", "", false, p, |_s, tx| {
-            start_import_files(tx);
-        }))
-        .child(ui::menu_row("Import Folder…", "", false, p, |_s, tx| {
-            start_import_folder(tx);
-        }))
+        .child(ui::menu_row("Branch Draft", "⇧⌘B", false, p, |s, _tx| {
+            s.sidebar_focused = false;
+            s.branch_active();
+        }));
+    if s.comparison.is_some() || has_other_drafts {
+        card = card.child(ui::menu_row(compare_title, "", false, p, |s, _tx| {
+            s.toggle_comparison();
+        }));
+    }
+    card = card.child(ui::menu_divider(p)).child(ui::menu_row(margin_links::MENU_TITLE, "", false, p, |s, _tx| {
+        s.open_share();
+    }));
+    let chevron = if s.more_export_open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
+    card = card.child(
+        ui::menu_row_base(None, "Export", "", false, false, p)
+            .key("more-menu-export")
+            .child(icon(chevron, 14.0).color(p.muted.alpha(0.75)))
+            .on_press(|s: &mut State| s.more_export_open = !s.more_export_open),
+    );
+    if s.more_export_open {
+        for (label, format) in [
+            ("PDF", ExportFormat::Pdf),
+            ("Word (.docx)", ExportFormat::Word),
+            ("Markdown", ExportFormat::Markdown),
+        ] {
+            card = card.child(
+                ui::menu_row(label, "", false, p, move |s, tx| start_export(s, format, tx)).pl(24.0),
+            );
+        }
+    }
+    card = card
         .child(ui::menu_divider(p))
         .child(ui::menu_row("Move to Trash", "", true, p, |s, _tx| {
             s.trash_active();
@@ -2093,25 +2253,6 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .color(p.ink)
         .w_full()
         .wrap();
-    let goal = if comparison.goal.trim().is_empty() {
-        None
-    } else {
-        Some(
-            text(comparison.goal.clone())
-                .font(
-                    serif(
-                        s.prefs.comparison_goal_size(),
-                        400.0,
-                        s.prefs.comparison_goal_leading(),
-                    )
-                    .italic(),
-                )
-                .color(p.muted)
-                .w_full()
-                .wrap(),
-        )
-    };
-
     let body_caret = comparison.body.focused.then(|| comparison.body.range());
     let mut styled = style_markdown_with(&comparison.body.text, body_caret, p, s.prefs.scale());
     let gaps = styled.gaps(s.prefs.comparison_body_size(), s.prefs.comparison_body_leading());
@@ -2137,6 +2278,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .key(body_key.clone())
         .text_highlights(
             checklist::marker_highlights(&body_key, &styled.checkboxes)
+                .chain(divider::marker_highlights(&body_key, &styled.dividers))
                 .chain(images::selection_markers(s, Pane::Comparison))
                 .chain(find::highlights(s, Pane::Comparison, p)),
         )
@@ -2192,6 +2334,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
                 false
             }
         });
+    let body_input = divider::with_rules(body_input, &body_key, &styled.dividers, cx, p);
     let body_input = checklist::with_boxes(
         body_input,
         &body_key,
@@ -2204,17 +2347,15 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
     let body_input =
         images::with_selection_frames(body_input, s, Pane::Comparison, &body_key, body_avail, cx, p);
 
-    let mut column = col()
+    let column = col()
         .w_full()
         .max_w(640.0)
         .pt(54.0)
         .pb(120.0)
         .gap(12.0)
-        .child(title);
-    if let Some(goal) = goal {
-        column = column.child(goal);
-    }
-    column = column.child(el().w_full().h(4.0)).child(body_input);
+        .child(title)
+        .child(el().w_full().h(4.0))
+        .child(body_input);
 
     let scroll = col()
         .w_full()
@@ -2261,6 +2402,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
 enum PaletteTarget {
     Note(usize),
     NewNote,
+    NewSlip,
     NewWindow,
     OpenInNewWindow,
     BranchDraft,
@@ -2271,6 +2413,7 @@ enum PaletteTarget {
     ToggleTheme,
     OpenSync,
     StartWritingSession,
+    AnotherVersion,
     ShareNote,
     ExportNote(ExportFormat),
     ImportFiles,
@@ -2283,6 +2426,12 @@ enum PaletteTarget {
     RenameNote,
     DuplicateNote,
     Find,
+    Placeholder,
+    NextPlaceholder,
+    Ribbon,
+    ReadItBack,
+    AddComment,
+    YourWeek,
 }
 
 struct PaletteItem {
@@ -2338,8 +2487,7 @@ fn palette_groups(s: &State) -> PaletteGroups {
         let title_match = palette_match::find(&title, &query);
         let mut passage = None;
         if !query.is_empty() && title_match.is_none() {
-            passage = palette_match::passage(&note.body.text, &query, plain_line)
-                .or_else(|| palette_match::excerpt(&note.goal.text, &query));
+            passage = palette_match::passage(&note.body.text, &query, plain_line);
             if passage.is_none() {
                 continue;
             }
@@ -2362,6 +2510,7 @@ fn palette_groups(s: &State) -> PaletteGroups {
         |target: PaletteTarget, title: String, trailing: Option<&str>, icon: &'static Icon| {
             let also_known_as = match target {
                 PaletteTarget::StartWritingSession => "writing session",
+                PaletteTarget::AnotherVersion => "sentence alternate wording",
                 _ => "",
             };
             let title_match = palette_match::find(&title, &query);
@@ -2385,6 +2534,12 @@ fn palette_groups(s: &State) -> PaletteGroups {
         "New Note".to_string(),
         Some("⌘N"),
         &icons::EDIT,
+    );
+    push_action(
+        PaletteTarget::NewSlip,
+        "New Slip".to_string(),
+        s.prefs.slip_shortcut.then_some(crate::slip::SHORTCUT_LABEL),
+        &crate::slip::SLIP_ICON,
     );
     push_action(
         PaletteTarget::NewWindow,
@@ -2412,6 +2567,18 @@ fn palette_groups(s: &State) -> PaletteGroups {
             "Find in Note".to_string(),
             Some("⌘F"),
             &icons::SEARCH,
+        );
+        push_action(
+            PaletteTarget::ReadItBack,
+            "Read it Back".to_string(),
+            Some("⇧⌘P"),
+            &icons::BOOK_OPEN,
+        );
+        push_action(
+            PaletteTarget::AddComment,
+            "Add Comment".to_string(),
+            Some("⇧⌘K"),
+            &icons::MESSAGE_2,
         );
         push_action(
             PaletteTarget::RenameNote,
@@ -2488,6 +2655,23 @@ fn palette_groups(s: &State) -> PaletteGroups {
         None,
         &icons::SUN_MOON,
     );
+    if let Some(note) = s.notes.get(s.active).filter(|_| s.screen == Screen::Editor) {
+        push_action(PaletteTarget::Placeholder, "Placeholder".to_string(), Some("⇧⌘T"), &icons::PENCIL);
+        if !gaps::gaps_in(&note.body.text).is_empty() {
+            push_action(
+                PaletteTarget::NextPlaceholder,
+                "Next Placeholder".to_string(),
+                Some("⌥⌘T"),
+                &icons::PENCIL,
+            );
+        }
+        push_action(
+            PaletteTarget::Ribbon,
+            ribbon::menu_title(s).to_string(),
+            Some("⇧⌘R"),
+            &icons::BOOKMARK,
+        );
+    }
     let session_active = s.session.is_active();
     if session_active || (s.screen == Screen::Editor && !s.notes.is_empty()) {
         push_action(
@@ -2495,6 +2679,20 @@ fn palette_groups(s: &State) -> PaletteGroups {
             if session_active { "End Focus Session" } else { sessions::copy::START_TITLE }.to_string(),
             None,
             &icons::HOURGLASS,
+        );
+    }
+    push_action(
+        PaletteTarget::YourWeek,
+        sessions::copy::WEEK_TITLE.to_string(),
+        None,
+        &icons::HOURGLASS,
+    );
+    if s.screen == Screen::Editor && !s.notes.is_empty() {
+        push_action(
+            PaletteTarget::AnotherVersion,
+            "Try Another Version".to_string(),
+            Some("⌥⌘V"),
+            &icons::COPY,
         );
     }
     if s.can_share() {
@@ -2634,6 +2832,12 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
             s.create_note(tx);
             tx.instant();
         }
+        PaletteTarget::NewSlip => {
+            s.palette_open = false;
+            if let Err(message) = crate::slip::open_new(s) {
+                s.set_error_notice(message);
+            }
+        }
         PaletteTarget::NewWindow => {
             s.palette_open = false;
             open_window(s, None);
@@ -2678,6 +2882,10 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
                 s.session.open_setup();
             }
         }
+        PaletteTarget::AnotherVersion => {
+            s.palette_open = false;
+            versions::try_another_version(s, tx, None);
+        }
         PaletteTarget::ShareNote => s.open_share(),
         PaletteTarget::ExportNote(format) => {
             s.palette_open = false;
@@ -2718,9 +2926,20 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
             s.palette_open = false;
             s.duplicate_note(s.active);
         }
+        PaletteTarget::Placeholder => gaps::insert_at_caret(s, tx),
+        PaletteTarget::NextPlaceholder => gaps::next(s, tx),
+        PaletteTarget::Ribbon => ribbon::leave(s, tx),
+        PaletteTarget::AddComment => s.add_comment_shortcut(tx),
+        PaletteTarget::YourWeek => {
+            s.open_writing_week();
+        }
         PaletteTarget::Find => {
             s.palette_open = false;
             find::open(s, tx);
+        }
+        PaletteTarget::ReadItBack => {
+            s.palette_open = false;
+            proof::open(s, tx);
         }
     }
 }
@@ -2750,7 +2969,11 @@ pub(crate) fn start_export(s: &mut State, format: ExportFormat, tx: &mut Tx) {
                             .and_then(|name| name.to_str())
                             .unwrap_or("the note")
                             .to_string();
-                        s.set_notice(format!("Exported {name}"));
+                        let open = s.notes.get(s.active).and_then(|note| gaps::reminder(&note.body.text));
+                        s.set_notice(match open {
+                            Some(open) => format!("Exported {name} · {open}"),
+                            None => format!("Exported {name}"),
+                        });
                     }
                     Err(error) => s.set_error_notice(format!("Could not export: {error}")),
                 },
@@ -3085,6 +3308,7 @@ fn window_closed(s: &mut State, tx: &mut Tx) {
     s.screen = Screen::Home;
     s.publish_window();
     windows::unregister(&s.window);
+    crate::slip::main_window_closed(&s.window);
 }
 
 /// Everything a Matilde window needs, whichever one it is.
@@ -3143,6 +3367,7 @@ pub(crate) fn open_window(s: &mut State, index: Option<usize>) {
 }
 
 fn flush_on_exit(s: &mut State, _tx: &mut Tx) {
+    proof::shutdown(s);
     s.close_margin();
     s.flush_active();
     if s.stash.error.is_some() {
@@ -3282,6 +3507,14 @@ fn settings_scene() -> State {
     state
 }
 
+fn assist_menu_scene(dark: bool) -> State {
+    let mut state = settings_scene();
+    state.assist.settings.open = false;
+    state.assist_menu_open = true;
+    state.theme_override = Some(dark);
+    state
+}
+
 fn comparison_scene(dark: bool) -> State {
     let mut state = State::default();
     state.screen = Screen::Editor;
@@ -3308,7 +3541,56 @@ fn paragraphs_scene(dark: bool) -> State {
     state
 }
 
+/// A note in two parts, with a divider between them.
+fn divider_scene(dark: bool) -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.theme_override = Some(dark);
+    state.notes[0].title = rune::TextEdit::new("Morning pages");
+    state.notes[0].body = model::body_edit(
+        "The kettle was on before the light was. I like the kitchen best when nobody has asked it for anything yet.\n---\nLater, the street woke up all at once: a van, two dogs, somebody laughing on the stairs.",
+    );
+    state
+}
+
+/// More notes than the sidebar can show at once.
+fn long_sidebar_scene(dark: bool) -> State {
+    let mut state = divider_scene(dark);
+    let openings = [
+        ("Letter to Mira", "You asked what the flat smells like. Mostly coffee, a little rain."),
+        ("On walking slowly", "Nobody overtakes you on purpose. It only feels that way."),
+        ("Things my father repaired", "The radio twice, the gate once, the same chair every winter."),
+        ("Sunday soup", "Start with the onions and be patient with them."),
+        ("The bridge at night", "Two cyclists, one lamp, and the river keeping its own time."),
+        ("What the neighbours sing", "On Thursdays it comes through the wall, always the same verse."),
+        ("A short list of windows", "The one above the bakery is lit before all the others."),
+    ];
+    for at in 0..21 {
+        state.create_note_now();
+        let (title, body) = openings[at % openings.len()];
+        state.notes[0].title = TextEdit::new(title);
+        state.notes[0].body = model::body_edit(body);
+    }
+    state.active = 0;
+    state
+}
+
 /// A longer note in parts, for the outline at the left of the page.
+fn placeholders_scene(dark: bool) -> State {
+    let mut state = paragraphs_scene(dark);
+    let body = "Nobody moves to Berlin for the winter. You arrive in June, when the canals are full of swimmers and the light refuses to leave, and you assume this is what it will always be like.\n\n## The first cold morning\nThen comes [TK the morning the heating broke], and the city shows you its other face. The light goes at four, the trams glow, and nobody is performing summer for you.\n\n[TK something about Frau Neumann and the coal cellar, she has to come in before the canal]\n\n## Walking home the long way\nMy grandmother used to say that you only know a street once you have walked it [TK].\n\n## Until June\nI know how this one ends: with the windows open, and the whole house listening to the same song.";
+    state.notes[0].body = TextEdit::new(body).with_return_inserts_newline(true);
+    state
+}
+
+fn ribbon_scene(dark: bool) -> State {
+    let mut state = placeholders_scene(dark);
+    let note = &state.notes[0];
+    let at = note.body.text.find("\n\n## Until").unwrap();
+    state.ribbons.lay(note, at, "The bridge at night, then straight to June");
+    state
+}
+
 fn outline_scene(dark: bool) -> State {
     let mut state = paragraphs_scene(dark);
     let words = "The light goes at four, the trams glow, and nobody is performing summer for you. You start to notice small things: the baker who props the door open, the last yellow leaves on the bridge.\n";
@@ -3362,8 +3644,74 @@ fn session_scene(soften: bool) -> State {
     s
 }
 
+/// A focus session with "Keep going" on: the sentences already written step back in three
+/// quiet fades, and the sentence in hand stays bright.
+fn keep_going_scene(dark: bool) -> State {
+    let mut s = State::default();
+    s.screen = Screen::Editor;
+    s.active = 0;
+    s.theme_override = Some(dark);
+    s.sidebar_open = false;
+    s.notes[0].private_comments.clear();
+    s.notes[0].reviews.clear();
+    let text = "Most people tell you to visit Berlin in June, when the canals smell like sunscreen and every patio hums until midnight. They are not wrong, exactly. They just miss the city that feels most honest.
+
+In November the streets stop performing. Cafés fog from the inside. The yellow trams look like lanterns crossing the canal. You can walk from Kreuzberg to Mitte without hearing a single Bluetooth speaker. And the baker on the corner props the door";
+    let mut body = TextEdit::new(text).with_return_inserts_newline(true);
+    body.set_caret(text.len());
+    body.focused = true;
+    s.notes[0].body = body;
+    let now = crate::workspace::now_seconds();
+    s.session.goal = sessions::SessionGoal::Minutes(25);
+    s.session.keep_going = true;
+    s.session.start(now - 300.0, "sample", "Why I Love Berlin in November", 520);
+    s.session.tick(now, "sample", "Why I Love Berlin in November", 590);
+    keep_going::begin(&mut s);
+    s
+}
+
+/// A sentence with three wordings in the editor, its caret in the passage so the quiet
+/// control sits just below it.
+fn versions_scene(dark: bool) -> State {
+    let mut s = State::default();
+    s.screen = Screen::Editor;
+    s.active = 0;
+    s.theme_override = Some(dark);
+    s.notes[0].private_comments.clear();
+    s.notes[0].reviews.clear();
+    let text = "Most people tell you to visit Berlin in June, when the canals smell like sunscreen. You start to notice small things: the baker who props the door open, the last yellow leaves on the bridge.
+
+The light goes at four and the trams glow against the grey.";
+    let shown = "The light goes at four and the trams glow against the grey.";
+    let start = text.find(shown).unwrap();
+    let range = start..start + shown.len();
+    let mut body = TextEdit::new(text).with_return_inserts_newline(true);
+    body.set_selection(start + 12, start + 12);
+    body.focused = true;
+    s.notes[0].body = body;
+    let record = versions::seed(
+        text,
+        &s.notes[0].draft_id,
+        range,
+        &[
+            shown,
+            "The light leaves at four, and the trams turn to lanterns.",
+            "At four the city dims and the trams come on like lamps.",
+        ],
+        0,
+    );
+    s.versions.draft = Some(versions::draft_key(&s.notes[0]));
+    s.versions.items = vec![record];
+    s
+}
+
 fn main() {
     updates::packaging_self_test();
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--voice-selftest") {
+        let voice = args.next().unwrap_or_default();
+        std::process::exit(i32::from(!voice::self_test(&voice)));
+    }
     rune::gpu::register_wgsl_compiler();
     let spec = AppSpec::<State> {
         init: init_state,
@@ -3373,8 +3721,36 @@ fn main() {
                 s.screen = Screen::Home;
                 s.theme_override = Some(false);
             }),
+            ("new-sheet", |s| *s = paper_motion::new_scene(false, false)),
+            ("new-sheet-dark", |s| *s = paper_motion::new_scene(true, false)),
+            ("new-sheet-home", |s| *s = paper_motion::new_scene(false, true)),
+            ("crumple", |s| *s = paper_motion::crumple_scene(false, false)),
+            ("crumple-dark", |s| *s = paper_motion::crumple_scene(true, false)),
+            ("sheet-back", |s| *s = paper_motion::crumple_scene(false, true)),
+            ("placeholders", |s| *s = placeholders_scene(false)),
+            ("placeholders-dark", |s| *s = placeholders_scene(true)),
+            ("divider", |s| *s = divider_scene(false)),
+            ("divider-dark", |s| *s = divider_scene(true)),
+            ("long-sidebar", |s| *s = long_sidebar_scene(false)),
+            ("long-sidebar-dark", |s| *s = long_sidebar_scene(true)),
+            ("ribbon", |s| *s = ribbon_scene(false)),
+            ("ribbon-dark", |s| *s = ribbon_scene(true)),
+            ("ribbon-home", |s| {
+                *s = ribbon_scene(false);
+                s.screen = Screen::Home;
+            }),
+            ("ribbon-home-dark", |s| {
+                *s = ribbon_scene(true);
+                s.screen = Screen::Home;
+            }),
             ("outline", |s| *s = outline_scene(false)),
             ("outline-dark", |s| *s = outline_scene(true)),
+            ("proof", |s| *s = proof::scene(false)),
+            ("proof-dark", |s| *s = proof::scene(true)),
+            ("proof-voice", |s| *s = proof::voice_scene(false, voice::Download::Absent)),
+            ("proof-voice-loading", |s| *s = proof::voice_scene(false, voice::Download::Running(42))),
+            ("proof-voices", |s| *s = proof::voice_scene(false, voice::Download::Ready)),
+            ("proof-voices-dark", |s| *s = proof::voice_scene(true, voice::Download::Ready)),
             ("editor", |s| {
                 *s = State::default();
                 s.screen = Screen::Editor;
@@ -3442,6 +3818,33 @@ fn main() {
             ("stash", |s| {
                 *s = stash_scene();
             }),
+            ("slip", |s| {
+                *s = slip::slip_scene(
+                    "Ask the framer about walnut shelves before Thursday — and whether the hinge can be brass.",
+                    false,
+                );
+            }),
+            ("slip-empty", |s| {
+                *s = slip::slip_scene("", false);
+            }),
+            ("slip-dark", |s| {
+                *s = slip::slip_scene(
+                    "Ask the framer about walnut shelves before Thursday — and whether the hinge can be brass.",
+                    true,
+                );
+            }),
+            ("slips-home", |s| {
+                *s = slip::home_scene(false);
+            }),
+            ("slips-home-dark", |s| {
+                *s = slip::home_scene(true);
+            }),
+            ("slips-stash", |s| {
+                *s = slip::stash_scene(false);
+            }),
+            ("slips-stash-dark", |s| {
+                *s = slip::stash_scene(true);
+            }),
             ("settings", |s| {
                 *s = settings_scene();
             }),
@@ -3454,10 +3857,22 @@ fn main() {
                 s.settings.tab = settings::SettingsTab::AskMatilde;
                 s.theme_override = Some(true);
             }),
+            ("assist-menu", |s| *s = assist_menu_scene(false)),
+            ("assist-menu-dark", |s| *s = assist_menu_scene(true)),
+            ("assist-menu-empty", |s| {
+                *s = assist_menu_scene(false);
+                s.notes[0].goal = TextEdit::new("");
+            }),
             ("more-menu", |s| {
                 *s = settings_scene();
                 s.assist.settings.open = false;
                 s.more_menu_open = true;
+            }),
+            ("more-menu-export", |s| {
+                *s = settings_scene();
+                s.assist.settings.open = false;
+                s.more_menu_open = true;
+                s.more_export_open = true;
             }),
             ("more-menu-dark", |s| {
                 *s = settings_scene();
@@ -3671,13 +4086,21 @@ fn main() {
                 *s = session_scene(false);
                 s.session.menu_open = true;
             }),
+            ("keep-going", |s| *s = keep_going_scene(false)),
+            ("keep-going-dark", |s| *s = keep_going_scene(true)),
+            ("versions", |s| *s = versions_scene(false)),
+            ("versions-dark", |s| *s = versions_scene(true)),
         ],
         poll: Some(poll_state),
         on_key: Some(handle_global_key),
         ..AppSpec::new("Matilde (Rune)", (1240.0, 820.0), init_state, view)
     };
 
-    window_app(windows::MAIN, spec).run();
+    let app = window_app(windows::MAIN, spec);
+    if !is_tooling_run() {
+        slip::install_live();
+    }
+    app.run();
 }
 
 /// Drives the real view headlessly: where cards and menus land, and that menus open in full.
@@ -3757,7 +4180,7 @@ mod surface_tests {
         runtime.frame(1.0 / 60.0);
         let (rect, opacity) = runtime.presented("more-menu-card").unwrap();
         assert_eq!(opacity, 1.0);
-        assert!(rect[3] < 420.0, "menu is {} points tall", rect[3]);
+        assert!(rect[3] < 460.0, "menu is {} points tall", rect[3]);
 
         runtime.update(|s, tx| {
             tx.animated();
@@ -3768,6 +4191,60 @@ mod surface_tests {
         let (rect, opacity) = runtime.presented("sidebar-context-menu").unwrap();
         assert_eq!(opacity, 1.0);
         assert!(rect[3] < 420.0);
+    }
+
+    #[test]
+    fn what_you_are_going_for_is_asked_with_the_review_not_on_the_page() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].goal = TextEdit::new("");
+            s.assist.config.model.clear();
+            // The note as opened: nothing written on the page since.
+            s.observe_edits_at(0.0);
+        });
+        settle(&mut runtime);
+        let key = format!("goal-{}", runtime.state.notes[0].id);
+        assert!(runtime.presented(&key).is_none(), "nothing under the title");
+        runtime.update(|s, _tx| s.assist_menu_open = true);
+        settle(&mut runtime);
+        let (line, _) = runtime.presented(&key).expect("the line is in the menu");
+        click_at(&mut runtime, line[0] + 20.0, line[1] + line[3] / 2.0);
+        assert!(runtime.state.assist_menu_open, "clicking into the line keeps the menu open");
+        assert!(runtime.state.notes[0].goal.focused);
+        // A press on the box's edge, beside the text, stays in the line too.
+        click_at(&mut runtime, line[0] - 6.0, line[1] - 4.0);
+        assert!(runtime.state.assist_menu_open && runtime.state.notes[0].goal.focused);
+        runtime.key(KeyEvent { key: Key::Text("Convince a skeptic".into()), mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        runtime.update(|s, _tx| { s.observe_edits_at(1.0); });
+        settle(&mut runtime);
+        assert!(runtime.state.assist_menu_open, "typing in the line keeps the menu open");
+        assert_eq!(runtime.state.notes[0].goal.text, "Convince a skeptic");
+        assert!(runtime.state.notes[0].is_dirty(), "it is saved with the note");
+        runtime.key(KeyEvent { key: Key::Enter, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(!runtime.state.assist_menu_open);
+        assert!(runtime.state.assist.error.is_some(), "Return asks for the review, which needs a model here");
+    }
+
+    #[test]
+    fn the_note_menu_is_short_and_export_unfolds_in_it() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| s.more_menu_open = true);
+        settle(&mut runtime);
+        let short = runtime.presented("more-menu-card").unwrap().0[3];
+        assert!(short < 300.0, "menu is {short} points tall");
+        let export = runtime.presented("more-menu-export").unwrap().0;
+        click_at(&mut runtime, export[0] + 20.0, export[1] + export[3] / 2.0);
+        assert!(runtime.state.more_menu_open && runtime.state.more_export_open);
+        assert!(runtime.presented("more-menu-card").unwrap().0[3] > short + 60.0);
+        // What left the menu is still in the palette.
+        runtime.update(|s, _tx| open_palette(s));
+        for (query, target) in [("add comment", PaletteTarget::AddComment), ("your week", PaletteTarget::YourWeek)] {
+            runtime.update(move |s, _tx| s.palette_query = TextEdit::new(query));
+            let groups = palette_groups(&runtime.state);
+            assert!((0..groups.len()).any(|index| groups.target(index) == Some(target.clone())), "{query}");
+        }
     }
 
     /// A real click: the button goes down, a few frames pass, and it comes up again.
@@ -3843,6 +4320,92 @@ mod surface_tests {
         let task = top(&runtime, "Task");
         let (tick, _) = runtime.presented(&format!("task-{body}-4")).unwrap();
         assert!((tick[1] + tick[3] / 2.0 - task[1] - task[3] / 2.0).abs() < 5.0);
+    }
+
+    fn typed(runtime: &mut Runtime<State>, words: &str) {
+        for letter in words.chars() {
+            runtime.key(KeyEvent { key: Key::Text(letter.to_string()), mods: rune::Mods::NONE });
+            runtime.frame(1.0 / 60.0);
+        }
+    }
+
+    fn placeholders() -> Runtime<State> {
+        let mut runtime = Runtime::new(placeholders_scene(false), view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        settle(&mut runtime);
+        runtime
+    }
+
+    #[test]
+    fn a_placeholder_is_typed_left_and_written_over() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new("Then came. After").with_return_inserts_newline(true);
+        });
+        select(&mut runtime, 9, 9);
+        typed(&mut runtime, " TK the storm");
+        runtime.key(KeyEvent { key: Key::Enter, mods: rune::Mods::NONE });
+        typed(&mut runtime, "!");
+        assert_eq!(runtime.state.notes[0].body.text, "Then came [TK the storm]!. After");
+        settle(&mut runtime);
+        // The next key after a click writes in its place.
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let rect = runtime.text_range_rects(&body, 14..23)[0];
+        click_at(&mut runtime, rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        assert_eq!(runtime.state.notes[0].body.range(), (10, 24));
+        assert!(runtime.find_by_role_in("selection-pill", "button", "Comment").is_err());
+        typed(&mut runtime, "rain");
+        assert_eq!(runtime.state.notes[0].body.text, "Then came rain!. After");
+    }
+
+    #[test]
+    fn the_outline_leads_to_a_placeholder() {
+        let mut runtime = placeholders();
+        let (dot, _) = runtime.presented("outline-gap-1").unwrap();
+        runtime.pointer_move(dot[0] + 14.0, dot[1] + dot[3] / 2.0);
+        settle(&mut runtime);
+        let (row, _) = runtime.presented("outline-gap-1").unwrap();
+        click_at(&mut runtime, row[0] + 90.0, row[1] + row[3] / 2.0);
+        let body = &runtime.state.notes[0].body;
+        let (from, to) = body.range();
+        assert!(body.text[from..to].starts_with("[TK something"));
+        assert!(body.focused);
+        runtime.update(|s, tx| gaps::next(s, tx));
+        settle(&mut runtime);
+        let body = &runtime.state.notes[0].body;
+        assert_eq!(&body.text[body.range().0..body.range().1], "[TK]");
+    }
+
+    #[test]
+    fn a_ribbon_is_left_written_on_and_brings_you_back() {
+        let mut runtime = editor();
+        let end = runtime.state.notes[0].body.text.len();
+        let id = runtime.state.notes[0].id;
+        select(&mut runtime, end - 10, end - 10);
+        runtime.update(|s, tx| ribbon::leave(s, tx));
+        settle(&mut runtime);
+        typed(&mut runtime, "The bridge");
+        assert_eq!(runtime.state.ribbons.of(&runtime.state.notes[0]).unwrap().words.text, "The bridge");
+        assert_eq!(runtime.state.notes[0].body.text.len(), end);
+        runtime.key(KeyEvent { key: Key::Enter, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(runtime.state.notes[0].body.focused);
+
+        runtime.update(|s, tx| {
+            tx.focus(format!("body-{id}"), false);
+            s.go_home();
+        });
+        settle(&mut runtime);
+        runtime.update(|s, _tx| s.open_note(0));
+        runtime.frame(1.0 / 60.0);
+        runtime.update(|s, tx| ribbon::arrive(s, tx));
+        settle(&mut runtime);
+        assert_eq!(runtime.state.notes[0].body.range(), (end, end));
+        let (strip, _) = runtime.presented(&format!("ribbon-{id}")).unwrap();
+        assert!(strip[1] > 60.0 && strip[1] + strip[3] < 820.0, "{strip:?}");
+
+        runtime.update(|s, tx| ribbon::leave(s, tx));
+        assert!(runtime.state.ribbons.of(&runtime.state.notes[0]).is_none());
     }
 
     fn outlined() -> Runtime<State> {
@@ -4079,7 +4642,12 @@ mod surface_tests {
         let runtime = editor();
         for item in palette_groups(&runtime.state).actions {
             if let Some(trailing) = item.trailing {
-                assert!(trailing.contains('⌘'), "{} shows {trailing}", item.title);
+                // The slip's shortcut is the one action that is not a Command chord.
+                assert!(
+                    trailing.contains('⌘') || trailing == crate::slip::SHORTCUT_LABEL,
+                    "{} shows {trailing}",
+                    item.title
+                );
             }
         }
     }
@@ -4563,6 +5131,52 @@ mod surface_tests {
         let before = runtime.state.notes.len();
         click_button(&mut runtime, "sidebar", "New note");
         assert_eq!(runtime.state.notes.len(), before + 1);
+    }
+
+    #[test]
+    fn only_the_notes_scroll_in_the_sidebar() {
+        let mut runtime = editor();
+        runtime.state = long_sidebar_scene(false);
+        settle(&mut runtime);
+        let fixed = ["sb-home", "sb-new-note", "folder-row-top", "sidebar-footer"];
+        let before = fixed.map(|key| runtime.presented(key).expect(key).0);
+        let last = format!("sb-note-{}", runtime.state.notes.last().unwrap().id);
+        // The pointer rests on the buttons: the notes scroll from there too.
+        let foot = before[3];
+        for _ in 0..30 {
+            runtime.wheel(foot[0] + 110.0, foot[1] + 20.0, -300.0);
+            runtime.frame(1.0 / 60.0);
+        }
+        settle(&mut runtime);
+        assert_eq!(before, fixed.map(|key| runtime.presented(key).expect(key).0));
+        let (row, _) = runtime.presented(&last).expect("the last note is in reach");
+        assert!(row[1] + row[3] <= foot[1], "{row:?} is under the buttons at {foot:?}");
+
+        // A click between the buttons never opens the note behind them.
+        runtime.wheel(foot[0] + 110.0, foot[1] - 100.0, 120.0);
+        settle(&mut runtime);
+        let active = runtime.state.active;
+        click_at(&mut runtime, foot[0] + 110.0, foot[1] + 14.0);
+        assert_eq!(runtime.state.active, active);
+        click_button(&mut runtime, "sidebar-footer", "Settings");
+        assert!(runtime.state.assist.settings.open);
+    }
+
+    #[test]
+    fn a_new_note_shows_at_the_top_of_a_scrolled_sidebar() {
+        let mut runtime = editor();
+        runtime.state = long_sidebar_scene(false);
+        settle(&mut runtime);
+        for _ in 0..10 {
+            runtime.wheel(100.0, 500.0, -300.0);
+            runtime.frame(1.0 / 60.0);
+        }
+        settle(&mut runtime);
+        click_button(&mut runtime, "sidebar", "New note");
+        settle(&mut runtime);
+        let head = runtime.presented("sidebar-head").unwrap().0;
+        let row = runtime.presented(&format!("sb-note-{}", runtime.state.notes[0].id)).unwrap().0;
+        assert!((row[1] - head[1] - head[3]).abs() < 6.0, "{row:?} should start under {head:?}");
     }
 
     #[test]
@@ -5319,5 +5933,634 @@ mod surface_tests {
         let range = runtime.state.find.matches[runtime.state.find.current].clone();
         assert_eq!(runtime.state.comparison.as_ref().unwrap().body.range(), (range.start, range.end));
         assert!(runtime.state.comparison.as_ref().unwrap().body.focused);
+    }
+
+    #[test]
+    fn the_slip_sheet_is_a_real_sheet_of_paper() {
+        let mut runtime = Runtime::new(
+            slip::slip_scene("Ask the framer about walnut shelves", false),
+            view,
+            (1240.0, 820.0),
+            Env::new(true, 1.0),
+        );
+        runtime.frame(0.0);
+        settle(&mut runtime);
+        let (sheet, opacity) = runtime.presented("slip-sheet").expect("the sheet is drawn");
+        assert_eq!(opacity, 1.0);
+        // The reported rect is the upright box around the slightly turned sheet.
+        assert!(sheet[2] >= slip::SHEET_W && sheet[2] < slip::SHEET_W + 10.0, "sheet is {:?}", sheet);
+        assert!(sheet[3] >= slip::SHEET_H && sheet[3] < slip::SHEET_H + 12.0, "sheet is {:?}", sheet);
+        // The sheet sits on a neutral backdrop, inset by its shadow room.
+        let (scene, _) = runtime.presented("slip-scene").unwrap();
+        assert!(sheet[0] > scene[0] + 200.0 && sheet[1] > scene[1] + 200.0);
+    }
+
+    #[test]
+    fn a_loose_slip_on_home_opens_as_a_new_note() {
+        let mut runtime = Runtime::new(slip::home_scene(false), view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        settle(&mut runtime);
+        let (card, _) = runtime.presented("home-slip-0").expect("the slip is tucked on Home");
+        click_at(&mut runtime, card[0] + card[2] / 2.0, card[1] + card[3] / 2.0);
+        settle(&mut runtime);
+        assert_eq!(runtime.state.screen, Screen::Editor);
+        assert_eq!(runtime.state.notes[runtime.state.active].body.text, "Ask the framer about walnut shelves before Thursday");
+        assert_eq!(runtime.state.slips.items.len(), 2);
+        // Home is clean again once the last slip has a home in a note.
+        assert!(runtime.presented("home-slip-0").is_none());
+    }
+
+    #[test]
+    fn loose_slips_in_the_stash_insert_at_the_caret_and_throw_away() {
+        let mut state = slip::stash_scene(false);
+        let at = "Most people tell you to visit Berlin in June".len();
+        state.notes[state.active].body.set_selection(at, at);
+        state.notes[state.active].body.focused = true;
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        settle(&mut runtime);
+        let before = runtime.state.notes[runtime.state.active].body.text.clone();
+
+        let (insert, _) = runtime.presented("slip-insert-0").expect("insert control");
+        click_at(&mut runtime, insert[0] + insert[2] / 2.0, insert[1] + insert[3] / 2.0);
+        settle(&mut runtime);
+        let note = &runtime.state.notes[runtime.state.active];
+        let after = note.body.text.clone();
+        assert!(after.contains("
+
+Ask the framer about walnut shelves before Thursday
+
+"), "{after:?}");
+        assert!(after.starts_with(&before[..at]));
+        assert_eq!(runtime.state.slips.items.len(), 2);
+        assert!(runtime.presented("slip-insert-2").is_none());
+
+        // Throwing the next slip away leaves the remaining one in the panel.
+        let (throw, _) = runtime.presented("slip-throw-0").expect("throw control");
+        click_at(&mut runtime, throw[0] + throw[2] / 2.0, throw[1] + throw[3] / 2.0);
+        settle(&mut runtime);
+        assert_eq!(runtime.state.slips.items.len(), 1);
+        assert_eq!(runtime.state.slips.items[0].text, "Book the train for the 17th");
+    }
+
+    // --- Read it back (proofreading view) ------------------------------------------------
+
+    const PROOF_BODY: &str =
+        "# First heading\n\nSecond sentence here.\n\nThird sentence follows.\n\nFourth one closes.";
+
+    fn proofing(caret: usize) -> (Runtime<State>, &'static str) {
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.active = 0;
+        state.theme_override = Some(false);
+        state.notes[0].private_comments.clear();
+        state.notes[0].reviews.clear();
+        state.notes[0].body =
+            TextEdit::new(PROOF_BODY.to_string()).with_return_inserts_newline(true);
+        state.notes[0].body.set_selection(caret, caret);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, tx| proof::open(s, tx));
+        settle(&mut runtime);
+        (runtime, PROOF_BODY)
+    }
+
+    fn sentence_center(runtime: &Runtime<State>, block: usize) -> (f32, f32) {
+        let (rect, _) = runtime
+            .presented(&format!("proof-block-{block}"))
+            .expect("the block is drawn");
+        (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+    }
+
+    fn double_click_at(runtime: &mut Runtime<State>, x: f32, y: f32) {
+        runtime.pointer_move(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_down(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_up(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_down(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_up(x, y);
+        settle(runtime);
+    }
+
+    #[test]
+    fn read_it_back_opens_steps_and_pressing_a_sentence_speaks_from_there() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(PROOF_BODY.to_string()).with_return_inserts_newline(true);
+            s.notes[0].body.set_selection(0, 0);
+        });
+        settle(&mut runtime);
+        runtime.update(|s, tx| {
+            let id = s.notes[0].id;
+            tx.focus(format!("body-{id}"), false);
+        });
+        settle(&mut runtime);
+        // The shortcut opens the page over the editor.
+        cmd_key(
+            &mut runtime,
+            Key::Command('p'),
+            rune::Mods { cmd: true, shift: true, ..rune::Mods::NONE },
+        );
+        assert!(runtime.state.proof.open, "Shift-Command-P opens Read it back");
+        assert!(runtime.presented("proof-overlay").is_some());
+        assert!(runtime.presented("proof-controls").is_some());
+        assert!(runtime.presented("proof-close").is_some());
+        assert_eq!(runtime.state.proof.current, 0);
+        // The page is measured narrower than the editor's 640-point column.
+        let column = runtime.presented("proof-column").unwrap().0;
+        assert!(column[2] < 640.0 && column[2] > 300.0, "proof column is {} wide", column[2]);
+
+        // Arrows step by sentence.
+        runtime.key(KeyEvent { key: Key::Right, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 1);
+        runtime.key(KeyEvent { key: Key::Down, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 2);
+        runtime.key(KeyEvent { key: Key::Up, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 1);
+        runtime.key(KeyEvent { key: Key::Left, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 0);
+
+        // Space starts and pauses reading aloud (fake speaker in tests).
+        runtime.update(|s, _tx| proof::use_fake_speaker(s));
+        runtime.key(KeyEvent { key: Key::Text(" ".into()), mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(runtime.state.proof.playing);
+        assert_eq!(proof::fake_spoken(&runtime.state).last().unwrap().0, "First heading");
+        runtime.key(KeyEvent { key: Key::Text(" ".into()), mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(!runtime.state.proof.playing);
+
+        // Pressing a sentence marks it and starts reading from there.
+        let (x, y) = sentence_center(&runtime, 2);
+        click_at(&mut runtime, x, y);
+        assert_eq!(runtime.state.proof.current, 2);
+        assert!(runtime.state.proof.playing);
+        assert_eq!(
+            proof::fake_spoken(&runtime.state).last().unwrap().0,
+            "Third sentence follows."
+        );
+        // The voice advances to the next sentence when the process ends.
+        runtime.update(|s, tx| {
+            proof::fake_finish(s);
+            proof::poll(s, 1.0, tx);
+        });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 3);
+        assert_eq!(
+            proof::fake_spoken(&runtime.state).last().unwrap().0,
+            "Fourth one closes."
+        );
+    }
+
+    #[test]
+    fn return_from_the_proof_page_puts_the_caret_at_the_sentence() {
+        let (mut runtime, body) = proofing(0);
+        runtime.update(|s, _tx| proof::use_fake_speaker(s));
+        let target = runtime.state.proof.doc.sentences[2].source.clone();
+        let (x, y) = sentence_center(&runtime, 2);
+        click_at(&mut runtime, x, y);
+        assert_eq!(runtime.state.proof.current, 2);
+
+        runtime.key(KeyEvent { key: Key::Enter, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(!runtime.state.proof.open);
+        assert!(runtime.presented("proof-overlay").is_none());
+        assert_eq!(runtime.state.notes[0].body.range(), (target.start, target.start));
+        assert!(runtime.state.notes[0].body.focused, "the caret is back in the writing");
+        assert!(body[target.start..].starts_with("Third sentence follows."));
+    }
+
+    #[test]
+    fn double_clicking_a_sentence_and_the_fix_chip_return_to_it() {
+        // Double-click a sentence.
+        let (mut runtime, body) = proofing(0);
+        let target = runtime.state.proof.doc.sentences[2].source.clone();
+        let (x, y) = sentence_center(&runtime, 2);
+        double_click_at(&mut runtime, x, y);
+        assert!(!runtime.state.proof.open, "double-click returns to the editor");
+        assert_eq!(runtime.state.notes[0].body.range(), (target.start, target.start));
+        assert!(body[target.start..].starts_with("Third sentence follows."));
+
+        // Resting the pointer on a sentence offers the quiet Fix hint beside it.
+        let (mut runtime, body) = proofing(0);
+        let target = runtime.state.proof.doc.sentences[1].source.clone();
+        let (x, y) = sentence_center(&runtime, 1);
+        runtime.pointer_move(x, y);
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.hover, Some(1));
+        let (chip, _) = runtime.presented("proof-fix").expect("the Fix hint shows on hover");
+        assert!(chip[0] > x, "the hint sits beside the sentence");
+        click_at(&mut runtime, chip[0] + chip[2] / 2.0, chip[1] + chip[3] / 2.0);
+        assert!(!runtime.state.proof.open);
+        assert_eq!(runtime.state.notes[0].body.range(), (target.start, target.start));
+        assert!(body[target.start..].starts_with("Second sentence here."));
+    }
+
+    #[test]
+    fn escape_and_the_close_button_leave_the_caret_untouched_and_the_look_switches() {
+        let (mut runtime, _) = proofing(0);
+        // Without a system voice the floating control offers stepping only.
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(runtime.presented("proof-play").is_none(), "no play without a voice");
+            assert!(runtime.presented("proof-speed-1").is_none(), "no speed without a voice");
+            assert!(runtime.presented("proof-prev").is_some());
+            assert!(runtime.presented("proof-next").is_some());
+        }
+        runtime.update(|s, _tx| proof::use_fake_speaker(s));
+        let before = runtime.state.notes[0].body.range();
+        runtime.key(KeyEvent { key: Key::Escape, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(!runtime.state.proof.open);
+        assert_eq!(runtime.state.notes[0].body.range(), before);
+        assert!(runtime.state.notes[0].body.focused);
+
+        // The quiet close control at the top right works too.
+        runtime.update(|s, tx| proof::open(s, tx));
+        settle(&mut runtime);
+        assert!(runtime.state.proof.open);
+        let (close, _) = runtime.presented("proof-close").unwrap();
+        assert!(close[0] > 1100.0 && close[1] < 60.0, "close control sits at the top right");
+        click_at(&mut runtime, close[0] + close[2] / 2.0, close[1] + close[3] / 2.0);
+        assert!(!runtime.state.proof.open);
+
+        // Typed and Plain change the measure while keeping the same document.
+        runtime.update(|s, tx| proof::open(s, tx));
+        settle(&mut runtime);
+        let typed = runtime.presented("proof-column").unwrap().0[2];
+        let (plain, _) = runtime.presented("proof-look-plain").unwrap();
+        click_at(&mut runtime, plain[0] + plain[2] / 2.0, plain[1] + plain[3] / 2.0);
+        assert_eq!(runtime.state.proof.look, proof::Look::Plain);
+        let plain_width = runtime.presented("proof-column").unwrap().0[2];
+        assert!(plain_width > typed + 40.0, "plain is wider than typed: {plain_width} vs {typed}");
+        assert_eq!(runtime.state.proof.current, 0);
+    }
+
+    #[test]
+    fn the_proof_page_starts_at_the_caret_paragraph_and_scrolls_to_it() {
+        let mut body = String::new();
+        for index in 0..26 {
+            body.push_str(&format!(
+                "Paragraph number {index} has a sentence. And a second sentence follows it.\n\n"
+            ));
+        }
+        let caret = body.find("Paragraph number 20").unwrap();
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.active = 0;
+        state.theme_override = Some(false);
+        state.notes[0].body = TextEdit::new(body.clone()).with_return_inserts_newline(true);
+        state.notes[0].body.set_selection(caret, caret);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, tx| proof::open(s, tx));
+        runtime.update(|s, tx| {
+            proof::poll(s, 0.0, tx);
+        });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 40);
+        let sentence = runtime.state.proof.doc.sentences[40].range.clone();
+        let block_index = runtime
+            .state
+            .proof
+            .doc
+            .blocks
+            .iter()
+            .position(|block| block.sentences.contains(&40))
+            .unwrap();
+        let (block, _) = runtime
+            .presented(&format!("proof-block-{block_index}"))
+            .unwrap();
+        let viewport = runtime.presented("proof-overlay").unwrap().0;
+        assert!(
+            block[1] > viewport[1] + 60.0 && block[1] < viewport[1] + viewport[3] - 120.0,
+            "the starting sentence is comfortably in view: block {block:?} in {viewport:?} (sentences {sentence:?})"
+        );
+        assert_eq!(runtime.state.proof.doc.sentences[40].source.start, caret);
+    }
+
+
+    #[test]
+    fn the_palette_offers_read_it_back() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            open_palette(s);
+            s.palette_query = TextEdit::new("read it back");
+        });
+        settle(&mut runtime);
+        let groups = palette_groups(&runtime.state);
+        let index = (0..groups.len())
+            .find(|&index| matches!(groups.target(index), Some(PaletteTarget::ReadItBack)))
+            .expect("the palette lists Read it Back");
+        runtime.update(|s, tx| {
+            s.palette_selection = index;
+            palette_run_selected(s, tx);
+        });
+        settle(&mut runtime);
+        assert!(runtime.state.proof.open, "running the palette action opens the page");
+        assert!(!runtime.state.palette_open);
+    }
+
+    #[test]
+    fn fixing_a_sentence_scrolls_the_editor_to_it() {
+        let mut body = String::new();
+        for index in 0..30 {
+            body.push_str(&format!(
+                "Paragraph number {index} has a sentence. And a second sentence follows it.\n\n"
+            ));
+        }
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.active = 0;
+        state.theme_override = Some(false);
+        state.notes[0].private_comments.clear();
+        state.notes[0].reviews.clear();
+        state.notes[0].body = TextEdit::new(body).with_return_inserts_newline(true);
+        state.notes[0].body.set_selection(0, 0);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, tx| proof::open(s, tx));
+        settle(&mut runtime);
+        // Return from a sentence far below the fold: the editor centers it.
+        runtime.update(|s, tx| proof::fix_sentence(s, tx, 20));
+        settle(&mut runtime);
+        assert!(!runtime.state.proof.open);
+        let body_key = format!("body-{}", runtime.state.notes[0].id);
+        let caret = runtime.state.notes[0].body.range().0;
+        let rects = runtime.text_range_rects(&body_key, caret..caret + 1);
+        assert!(!rects.is_empty(), "the caret is laid out in the editor");
+        let y = rects[0][1];
+        assert!(y > 40.0 && y < 820.0, "the editor scrolled to the sentence (y = {y})");
+    }
+
+
+    // ---- Keep going and sentence versions ------------------------------------------------
+
+    #[test]
+    fn keep_going_holds_earlier_sentences_and_typing_continues_at_the_end() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            s.notes[0].body = TextEdit::new("One. Two. Three.").with_return_inserts_newline(true);
+            s.notes[0].body.set_caret(16);
+            s.session.keep_going = true;
+            tx.focus(format!("body-{}", s.notes[0].id), false);
+        });
+        settle(&mut runtime);
+        runtime.update(|s, tx| s.start_writing_session(tx));
+        settle(&mut runtime);
+        let point = runtime.state.session.keep.point(&keep_going::draft_key(&runtime.state.notes[0]));
+        assert_eq!(point, Some(10), "the current sentence starts at the last full stop");
+        let fade = keep_going::fade_ranges(&runtime.state, 0);
+        assert!(!fade.is_empty());
+        assert_eq!(fade.last().unwrap().0.end, 10);
+        assert!(runtime.presented("session-status").is_some());
+
+        // Typing goes into the current sentence as usual.
+        press(&mut runtime, Key::Text(" More".into()));
+        assert_eq!(runtime.state.notes[0].body.text, "One. Two. Three. More");
+        // Backspace stops softly at the start of the current sentence.
+        for _ in 0..30 {
+            press(&mut runtime, Key::Backspace);
+        }
+        assert_eq!(runtime.state.notes[0].body.text, "One. Two. ");
+        assert_eq!(runtime.state.notes[0].body.range(), (10, 10));
+
+        // With the caret in earlier writing, typing moves to the end and continues there.
+        runtime.update(|s, _tx| s.notes[0].body.set_caret(1));
+        press(&mut runtime, Key::Text("X".into()));
+        assert_eq!(runtime.state.notes[0].body.text, "One. Two. X");
+        assert_eq!(runtime.state.notes[0].body.range(), (11, 11));
+
+        // Pasting with the caret in earlier writing lands at the end too.
+        runtime.update(|s, _tx| s.notes[0].body.set_caret(2));
+        cmd_key(&mut runtime, Key::Command('v'), rune::Mods::CMD);
+        let requests = runtime.take_paste_requests();
+        assert_eq!(requests.len(), 1);
+        runtime.complete_paste(requests[0].id, Some(rune::ClipboardContent::new("!")));
+        settle(&mut runtime);
+        assert_eq!(runtime.state.notes[0].body.text, "One. Two. X!");
+
+        // Turning the option off lifts the fades and the lock; the text is never changed by it.
+        runtime.update(|s, _tx| s.session.keep_going = false);
+        settle(&mut runtime);
+        assert!(keep_going::fade_ranges(&runtime.state, 0).is_empty());
+        runtime.update(|s, _tx| s.notes[0].body.set_caret(1));
+        press(&mut runtime, Key::Text("Y".into()));
+        assert_eq!(runtime.state.notes[0].body.text, "OYne. Two. X!");
+    }
+
+    #[test]
+    fn the_session_menu_toggles_keep_going() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            s.session.keep_going = true;
+            s.start_writing_session(tx);
+        });
+        settle(&mut runtime);
+        runtime.update(|s, _tx| {
+            s.toolbar_dimmed = false;
+            s.session.menu_open = true;
+        });
+        settle(&mut runtime);
+        let label = runtime
+            .find_by_role_in("session-menu-card", "text", "Keep going")
+            .expect("the keep going row")
+            .rect;
+        click_at(&mut runtime, label[0] + label[2] / 2.0, label[1] + label[3] / 2.0);
+        assert!(!runtime.state.session.keep_going);
+        assert!(keep_going::fade_ranges(&runtime.state, 0).is_empty());
+        assert!(runtime.state.session.is_active(), "turning it off edits freely, the session goes on");
+    }
+
+    #[test]
+    fn the_session_setup_offers_keep_going_and_starts_with_it() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| s.session.open_setup());
+        settle(&mut runtime);
+        let note = runtime
+            .find_all_by_role_in("session-panel", "text", "Only the sentence you’re on can be changed.");
+        assert!(!note.is_empty(), "the one-line explanation sits under the switch");
+        let toggle = runtime
+            .find_by_role_in("session-panel", "switch", "Keep going")
+            .expect("the keep going switch")
+            .rect;
+        assert!(!runtime.state.session.keep_going);
+        click_at(&mut runtime, toggle[0] + toggle[2] / 2.0, toggle[1] + toggle[3] / 2.0);
+        assert!(runtime.state.session.keep_going);
+        let start = format!("Start · {}", sessions::copy::goal_label(runtime.state.session.goal));
+        click_button(&mut runtime, "session-panel", &start);
+        assert!(runtime.state.session.is_active());
+        assert!(runtime.state.session.keep_going);
+        assert!(runtime.state.session.keep.point(&keep_going::draft_key(&runtime.state.notes[0])).is_some());
+    }
+
+    #[test]
+    fn the_selection_pill_starts_a_version_that_can_be_written_flipped_and_kept() {
+        let mut runtime = editor();
+        let text = "First line stays. A sentence to revise. Closing words stay.";
+        let original = "A sentence to revise.".to_string();
+        let start = text.find(&original).unwrap();
+        let end = start + original.len();
+        runtime.update(|s, tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].observed_body = text.to_string();
+            tx.focus(format!("body-{}", s.notes[0].id), false);
+        });
+        settle(&mut runtime);
+        select(&mut runtime, start, end);
+        click_button(&mut runtime, "selection-pill", "Try another version");
+        assert_eq!(runtime.state.versions.items.len(), 1);
+        let record = runtime.state.versions.items[0].clone();
+        assert_eq!(record.versions, vec![original.clone(), original.clone()]);
+        assert_eq!(record.index, 1);
+        assert!(runtime.state.versions.fresh.is_some());
+        assert_eq!(runtime.state.notes[0].body.range(), (start, end), "the sentence is selected for typing");
+
+        // Typing over the selection writes the new wording; the old one stays tucked behind.
+        press(&mut runtime, Key::Text("A calmer opening sentence.".into()));
+        runtime.update(|s, _tx| {
+            s.observe_edits_at(1.0);
+        });
+        settle(&mut runtime);
+        let record = runtime.state.versions.items[0].clone();
+        assert_eq!(record.versions, vec![original.clone(), "A calmer opening sentence.".to_string()]);
+        assert_eq!(record.index, 1);
+        assert!(runtime.state.versions.fresh.is_none());
+        assert!(runtime.state.notes[0].body.text.contains("A calmer opening sentence."));
+
+        // The quiet control sits with the passage, below its line.
+        let (control, opacity) = runtime.presented("versions-control").expect("the version control is shown");
+        assert_eq!(opacity, 1.0);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let (text_rect, _) = runtime.presented(&body).unwrap();
+        assert!(control[0] >= text_rect[0] - 1.0 && control[1] > text_rect[1]);
+        let range = record.anchor.range();
+        let line = runtime.text_range_rects(&body, range.clone());
+        assert!(!line.is_empty());
+        assert!(control[1] >= line[0][1] + line[0][3] - 1.0, "control {:?} below line {:?}", control, line[0]);
+
+        // Flipping swaps the wording in place.
+        click_button(&mut runtime, "versions-control", "Next version");
+        assert_eq!(runtime.state.versions.items[0].index, 0);
+        assert!(runtime.state.notes[0].body.text.contains(&original));
+        assert!(!runtime.state.notes[0].body.text.contains("A calmer opening sentence."));
+        click_button(&mut runtime, "versions-control", "Previous version");
+        assert_eq!(runtime.state.versions.items[0].index, 1);
+        assert!(runtime.state.notes[0].body.text.contains("A calmer opening sentence."));
+
+        // "Keep this one" drops the other wording into the Stash and leaves the page alone.
+        let shown = runtime.state.notes[0].body.text.clone();
+        click_button(&mut runtime, "versions-control", "Keep this one");
+        assert!(runtime.state.versions.items.is_empty());
+        assert_eq!(runtime.state.notes[0].body.text, shown);
+        assert!(runtime.state.stash.text.text.contains(&original), "stash: {}", runtime.state.stash.text.text);
+        settle(&mut runtime);
+        assert!(runtime.presented("versions-control").is_none());
+    }
+
+    #[test]
+    fn versions_start_from_the_palette_the_shortcut_and_the_add_button() {
+        let mut runtime = editor();
+        let titles: Vec<String> = palette_groups(&runtime.state)
+            .actions
+            .into_iter()
+            .map(|item| item.title)
+            .collect();
+        assert!(titles.iter().any(|title| title == "Try Another Version"));
+
+        let alt_cmd = rune::Mods { cmd: true, alt: true, ..rune::Mods::NONE };
+        let text = "First sentence. Second sentence here. Third.";
+        runtime.update(|s, tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].body.set_caret(text.find("Second").unwrap());
+            s.notes[0].observed_body = text.to_string();
+            tx.focus(format!("body-{}", s.notes[0].id), false);
+        });
+        settle(&mut runtime);
+        // ⌥⌘V picks the sentence at the caret and selects it.
+        cmd_key(&mut runtime, Key::Command('v'), alt_cmd);
+        assert_eq!(runtime.state.versions.items.len(), 1);
+        let record = runtime.state.versions.items[0].clone();
+        assert_eq!(record.versions[0], "Second sentence here.");
+        let (a, b) = runtime.state.notes[0].body.range();
+        assert_eq!(&runtime.state.notes[0].body.text[a..b], "Second sentence here.");
+
+        // Type the new wording, then flip with ⌥⌘→ and back with ⌥⌘←.
+        press(&mut runtime, Key::Text("Another second sentence.".into()));
+        runtime.update(|s, _tx| {
+            s.observe_edits_at(1.0);
+        });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.notes[0].body.text, "First sentence. Another second sentence. Third.");
+        cmd_key(&mut runtime, Key::Right, alt_cmd);
+        assert_eq!(runtime.state.notes[0].body.text, text);
+        assert_eq!(runtime.state.versions.items[0].index, 0);
+        cmd_key(&mut runtime, Key::Left, alt_cmd);
+        assert_eq!(runtime.state.notes[0].body.text, "First sentence. Another second sentence. Third.");
+        assert_eq!(runtime.state.versions.items[0].index, 1);
+
+        // The + on the control adds a third version and selects the sentence for it.
+        let add = runtime
+            .find_by_role_in("versions-control", "button", "Add a version")
+            .expect("the add button")
+            .rect;
+        click_at(&mut runtime, add[0] + add[2] / 2.0, add[1] + add[3] / 2.0);
+        assert_eq!(runtime.state.versions.items[0].versions.len(), 3);
+        assert_eq!(runtime.state.versions.items[0].index, 2);
+        let (a, b) = runtime.state.notes[0].body.range();
+        assert_eq!(&runtime.state.notes[0].body.text[a..b], "Another second sentence.");
+        press(&mut runtime, Key::Text("A third wording entirely.".into()));
+        runtime.update(|s, _tx| {
+            s.observe_edits_at(1.0);
+        });
+        let record = runtime.state.versions.items[0].clone();
+        assert_eq!(record.versions.len(), 3);
+        assert_eq!(record.versions[2], "A third wording entirely.");
+        assert_eq!(record.index, 2);
+
+        // The palette runs the same action.
+        let first_end = text.find("First sentence.").unwrap() + "First sentence.".len();
+        runtime.update(|s, _tx| {
+            s.notes[0].body.set_selection(0, first_end);
+            open_palette(s);
+        });
+        settle(&mut runtime);
+        runtime.update(|s, tx| {
+            run_palette_target(s, tx, PaletteTarget::AnotherVersion);
+        });
+        assert!(!runtime.state.palette_open);
+        assert!(runtime.state.versions.items.iter().any(|record| record.anchor.quote == "First sentence."));
+    }
+
+    #[test]
+    fn the_versions_control_appears_when_the_passage_is_hovered() {
+        let mut runtime = Runtime::new(versions_scene(false), view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        settle(&mut runtime);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let range = runtime.state.versions.items[0].anchor.range();
+        // The caret is in the passage in the scene, so the control is shown.
+        assert!(runtime.presented("versions-control").is_some());
+        // Move the caret away and take focus off the writing: only hover shows it now.
+        runtime.update(|s, tx| {
+            s.notes[0].body.set_caret(0);
+            tx.blur();
+        });
+        settle(&mut runtime);
+        assert!(runtime.presented("versions-control").is_none());
+        let rect = runtime.text_range_rects(&body, range.clone())[0];
+        runtime.pointer_move(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        settle(&mut runtime);
+        assert!(runtime.presented("versions-control").is_some(), "hover shows the control");
+        runtime.pointer_move(1100.0, 760.0);
+        settle(&mut runtime);
+        assert!(runtime.presented("versions-control").is_none(), "and moving away hides it");
     }
 }

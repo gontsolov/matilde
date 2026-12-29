@@ -9,9 +9,10 @@ use rune::{
     TextHighlight, Tx, col, el, row, text,
 };
 
+use crate::gaps::{self, Gap};
 use crate::markdown::Heading;
 use crate::model::State;
-use crate::theme::{Paper, ui_font};
+use crate::theme::{Paper, serif, ui_font};
 use crate::ui;
 
 /// Where the lines start: inside the page's left margin, so they never reach the writing.
@@ -95,6 +96,11 @@ fn current(outline: &OutlineState, note: &str, tops: &[f32]) -> Option<usize> {
     }
 }
 
+/// Offset, furthest offset and height of the page's scroll area, as last reported.
+pub fn page_scroll(s: &State) -> [f32; 3] {
+    s.outline.scroll
+}
+
 /// Follow the page's scroll. True when another heading became the current one.
 pub fn scrolled(s: &mut State, note: &str, tops: &[f32], at: &ScrollPos) -> bool {
     let before = current(&s.outline, note, tops);
@@ -120,7 +126,28 @@ fn trade(open: bool, showing: bool) -> Anim {
     anim
 }
 
-/// The lines, centred on the page's height. None for a note with fewer than two headings.
+/// What a line of the outline stands for: a heading, or a placeholder still to be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    Heading(usize),
+    Gap(usize),
+}
+
+/// Headings and placeholders in the order they are read.
+fn stops(headings: &[Heading], gaps: &[Gap]) -> Vec<Stop> {
+    let mut all: Vec<(usize, Stop)> = headings
+        .iter()
+        .enumerate()
+        .map(|(index, heading)| (heading.range.start, Stop::Heading(index)))
+        .chain(gaps.iter().enumerate().map(|(index, gap)| (gap.range.start, Stop::Gap(index))))
+        .collect();
+    all.sort_by_key(|(at, _)| *at);
+    all.into_iter().map(|(_, stop)| stop).collect()
+}
+
+/// The lines, centred on the page's height. None for a note with fewer than two headings and no
+/// placeholder.
+#[allow(clippy::too_many_arguments)]
 pub fn rail(
     s: &State,
     cx: &Cx<State>,
@@ -129,23 +156,38 @@ pub fn rail(
     canvas: &str,
     headings: &[Heading],
     tops: &Rc<[f32]>,
+    body: &str,
+    gaps: &[Gap],
     p: Paper,
 ) -> Option<El> {
     let height = cx.layout(stage).map_or(800.0, |rect| rect[3]);
-    if headings.len() < 2 || height < MIN_STAGE {
+    if (headings.len() < 2 && gaps.is_empty()) || height < MIN_STAGE {
         return None;
     }
     let open = s.outline.open;
     let anim = glide(open);
     let now = current(&s.outline, note, tops);
     let top_level = headings.iter().map(|heading| heading.level).min().unwrap_or(1);
-    let pitch = PITCH.min(height * 0.6 / headings.len() as f32);
+    let stops = stops(headings, gaps);
+    let pitch = PITCH.min(height * 0.6 / stops.len() as f32);
     let tallest = height - 140.0;
-    let overflows = headings.len() as f32 * ROW_HEIGHT + PADDING * 2.0 > tallest;
+    let overflows = stops.len() as f32 * ROW_HEIGHT + PADDING * 2.0 > tallest;
 
     let mut list = col().key("outline-list").w_full().px(ROW_INSET).py(PADDING);
-    for (index, heading) in headings.iter().enumerate() {
+    let mut depth_here = 0.0;
+    for stop in stops {
+        let index = match stop {
+            Stop::Heading(index) => index,
+            Stop::Gap(index) => {
+                let words = body.get(gaps[index].hint.clone()).unwrap_or_default().trim();
+                list = list.child(gap_row(index, words, depth_here, pitch, open, anim, p));
+                continue;
+            }
+        };
+        let heading = &headings[index];
+        let title = gaps::without_brackets(&heading.title);
         let depth = (heading.level - top_level).min(3) as f32;
+        depth_here = depth;
         let here = now == Some(index);
         let length = [18.0, 12.0, 8.0, 6.0][depth as usize] + if here { 6.0 } else { 0.0 };
         let line = el()
@@ -156,7 +198,7 @@ pub fn rail(
             .animated_width(length, Curve::tween(0.22, Easing::EASE_IN_OUT))
             .opacity(if open { 0.0 } else { 1.0 })
             .opacity_motion(trade(open, !open));
-        let name = text(heading.title.clone())
+        let name = text(title.clone())
             .font(ui_font(12.5, if here { 600.0 } else { 450.0 }))
             .color(if here { p.ink } else { p.muted })
             .truncate()
@@ -179,7 +221,7 @@ pub fn rail(
                 .hover(if open { p.ink.alpha(0.05) } else { Color::TRANSPARENT })
                 .cursor(Cursor::Pointer)
                 .role("link")
-                .label(heading.title.clone())
+                .label(title)
                 // Finding your way leaves the caret in the writing.
                 .preserve_focus_on_press(true)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -235,9 +277,56 @@ pub fn rail(
     )
 }
 
+/// A placeholder in the outline: a pencil dot, opening to its words. Pressing it takes it, so the
+/// next key writes there.
+fn gap_row(index: usize, words: &str, depth: f32, pitch: f32, open: bool, anim: Anim, p: Paper) -> El {
+    let empty = words.is_empty();
+    let words = if empty { gaps::EMPTY } else { words }.to_string();
+    let dot = el()
+        .key(format!("outline-gap-dot-{index}"))
+        .size(4.0, 4.0)
+        .radius(2.0)
+        .fill(p.accent.alpha(0.72))
+        .opacity(if open { 0.0 } else { 1.0 })
+        .opacity_motion(trade(open, !open));
+    let name = text(words.clone())
+        .font(serif(14.0, 400.0, 18.0).italic())
+        .color(if empty { p.muted } else { p.accent })
+        .truncate()
+        .w(CARD_WIDTH - INSET * 2.0 - depth * INDENT)
+        .key(format!("outline-gap-name-{index}"))
+        .opacity(if open { 1.0 } else { 0.0 })
+        .opacity_motion(trade(open, open))
+        .absolute(INSET - ROW_INSET + depth * INDENT, (ROW_HEIGHT - 18.0) / 2.0);
+    row()
+        .key(format!("outline-gap-{index}"))
+        .w_full()
+        .animated_height(if open { ROW_HEIGHT } else { pitch }, anim)
+        .px(INSET - ROW_INSET)
+        .center_y()
+        .radius(ui::RADIUS_SM)
+        .hover(if open { p.ink.alpha(0.05) } else { Color::TRANSPARENT })
+        .cursor(Cursor::Pointer)
+        .role("link")
+        .label(format!("Placeholder: {words}"))
+        .preserve_focus_on_press(true)
+        .on_press(move |s: &mut State, tx: &mut Tx| gaps::take(s, index, tx))
+        .child(dot)
+        .child(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placeholders_stand_between_the_headings_around_them() {
+        let body = "# One\n\n[TK a]\n\n## Two\n\nWords.\n\n[TK]";
+        let heading = |at: usize, end: usize| Heading { range: at..end, title: String::new(), level: 1 };
+        let two = body.find("## Two").unwrap();
+        let found = stops(&[heading(0, 5), heading(two, two + 6)], &gaps::gaps_in(body));
+        assert_eq!(found, [Stop::Heading(0), Stop::Gap(0), Stop::Heading(1), Stop::Gap(1)]);
+    }
 
     #[test]
     fn the_current_heading_follows_the_scroll_to_the_very_end() {

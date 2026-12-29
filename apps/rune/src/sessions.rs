@@ -625,6 +625,8 @@ pub mod copy {
     pub const CUSTOM: &str = "Custom";
     pub const END_SESSION: &str = "End Session";
     pub const SOFTEN: &str = "Soften other paragraphs";
+    pub const KEEP_GOING: &str = "Keep going";
+    pub const KEEP_GOING_EXPLANATION: &str = "Only the sentence you\u{2019}re on can be changed.";
     pub const DONE: &str = "Done";
     pub const SEE_WEEK: &str = "See Your Week";
     pub const EMPTY_WEEK: &str = "Your week starts whenever you do.";
@@ -772,6 +774,10 @@ pub struct SessionController {
     pub margin_revealed: bool,
     /// The session closed the sidebar and reopens it at the end.
     pub restore_sidebar: bool,
+    /// "Keep going": only the sentence being written stays live and bright.
+    pub keep_going: bool,
+    /// The writing points of a running "Keep going" session, one per draft.
+    pub keep: crate::keep_going::KeepGoing,
 }
 
 impl Default for SessionController {
@@ -788,6 +794,8 @@ impl Default for SessionController {
             menu_open: false,
             margin_revealed: false,
             restore_sidebar: false,
+            keep_going: false,
+            keep: crate::keep_going::KeepGoing::default(),
         }
     }
 }
@@ -814,6 +822,7 @@ impl SessionController {
         self.modal = SessionModal::None;
         self.menu_open = false;
         self.margin_revealed = false;
+        self.keep.clear();
     }
 
     /// Record the open note's word count. Returns the finished record when the goal is
@@ -827,6 +836,7 @@ impl SessionController {
         if session.goal_reached(now) {
             let record = session.finish(now);
             self.active = None;
+            self.keep.clear();
             self.finish_with(record);
             return self.last_record.clone();
         }
@@ -839,6 +849,7 @@ impl SessionController {
         let record = session.finish(now);
         self.finish_with(record);
         self.active = None;
+        self.keep.clear();
         self.last_record.clone()
     }
 
@@ -964,6 +975,19 @@ fn setup_dialog(s: &SessionController, soften: bool, p: Paper) -> ui::Dialog {
             switch(soften, copy::SOFTEN, p, |s: &mut State, _tx| s.toggle_soften_paragraphs()),
             p,
         ))
+        .section(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(setting_row(
+                    copy::KEEP_GOING,
+                    switch(s.keep_going, copy::KEEP_GOING, p, |s: &mut State, _tx| {
+                        s.session.keep_going = !s.session.keep_going;
+                    }),
+                    p,
+                ))
+                .child(ui::caption(copy::KEEP_GOING_EXPLANATION, p)),
+        )
         .footer(
             None,
             vec![
@@ -1101,6 +1125,13 @@ pub fn session_menu(state: &State, p: Paper) -> El {
             p,
         ))
         .child(ui::menu_row(copy::SOFTEN, soften, false, p, |s, _tx| s.toggle_soften_paragraphs()))
+        .child(ui::menu_row(
+            copy::KEEP_GOING,
+            if state.session.keep_going { "On" } else { "Off" },
+            false,
+            p,
+            |s, _tx| s.session.keep_going = !s.session.keep_going,
+        ))
         .child(ui::menu_divider(p))
         .child(ui::menu_row(copy::END_SESSION, "", false, p, |s, tx| s.end_writing_session(tx)))
 }

@@ -109,7 +109,10 @@ pub fn skipped(edit: &TextEdit) -> Vec<Range<usize>> {
                 return entry.ranges.clone();
             }
         }
-        let ranges = skip_ranges(&edit.text);
+        let mut ranges = skip_ranges(&edit.text);
+        // Notes to yourself aren't proofread.
+        ranges.extend(crate::gaps::gaps_in(&edit.text).into_iter().map(|gap| gap.range));
+        ranges.sort_by_key(|range| range.start);
         *cache = Some(Cache { rev, len, fingerprint, ranges: ranges.clone() });
         ranges
     })

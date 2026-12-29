@@ -202,7 +202,7 @@ mod tests {
         let original = workspace
             .create("Letter", "Essays", "Say what needs saying", "First draft")
             .unwrap();
-        workspace.position(&original, 4, 12.5).unwrap();
+        workspace.position(&original.id, 4, 12.5).unwrap();
         let source = workspace.draft(&original.id).unwrap().unwrap();
 
         let first = workspace.branch(&source, "First draft").unwrap();

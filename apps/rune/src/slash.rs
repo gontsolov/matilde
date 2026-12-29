@@ -77,6 +77,7 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand { title: "Checkbox", section: SlashSection::Lists, keywords: "todo task checklist checkbox", template: "- [ ] Task", placeholder: Some("Task"), block: true, glyph: SlashGlyph::Icon(&icons::CHECKBOX) },
     SlashCommand { title: "Quote", section: SlashSection::Insert, keywords: "blockquote quote", template: "> Quote", placeholder: Some("Quote"), block: true, glyph: SlashGlyph::Icon(&icons::QUOTE) },
     SlashCommand { title: "Divider", section: SlashSection::Insert, keywords: "horizontal rule divider line hr", template: "---\n", placeholder: None, block: true, glyph: SlashGlyph::Icon(&icons::MINUS) },
+    SlashCommand { title: "Placeholder", section: SlashSection::Insert, keywords: "tk placeholder later gap todo come back", template: "[TK to come]", placeholder: Some("to come"), block: false, glyph: SlashGlyph::Icon(&icons::PENCIL) },
     SlashCommand { title: "Code block", section: SlashSection::Insert, keywords: "fenced code block", template: "```\nCode\n```", placeholder: Some("Code"), block: true, glyph: SlashGlyph::Icon(&icons::BRACES) },
     SlashCommand { title: "Link", section: SlashSection::Insert, keywords: "url link", template: "[text](https://example.com)", placeholder: Some("https://example.com"), block: false, glyph: SlashGlyph::Icon(&icons::LINK) },
     SlashCommand { title: "Image", section: SlashSection::Insert, keywords: "local image picture photo", template: "![Image](image.png)", placeholder: Some("image.png"), block: true, glyph: SlashGlyph::Icon(&icons::PHOTO) },
@@ -497,7 +498,7 @@ mod tests {
         assert_eq!(sections, sorted);
 
         assert_eq!(titles(&matching("h1")), vec!["Heading 1"]);
-        assert_eq!(titles(&matching("todo")), vec!["Checkbox"]);
+        assert_eq!(titles(&matching("todo")), vec!["Checkbox", "Placeholder"]);
         assert_eq!(titles(&matching("quote")), vec!["Quote"]);
         assert_eq!(titles(&matching("hr")), vec!["Divider"]);
         assert_eq!(titles(&matching("code")), vec!["Code block", "Inline code"]);

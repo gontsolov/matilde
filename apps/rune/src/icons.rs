@@ -271,6 +271,18 @@ tabler!(
 );
 
 tabler!(
+    CHEVRON_LEFT,
+    "chevron-left",
+    r##"<path d="M15 6l-6 6l6 6" />"##
+);
+
+tabler!(
+    COPY,
+    "copy",
+    r##"<path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666" /><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1" />"##
+);
+
+tabler!(
     PLUS,
     "plus",
     r##"<path d="M12 5l0 14" /><path d="M5 12l14 0" />"##
@@ -286,4 +298,52 @@ tabler!(
     CHEVRON_DOWN,
     "chevron-down",
     r##"<path d="M6 9l6 6l6 -6" />"##
+);
+
+tabler!(
+    PENCIL,
+    "pencil",
+    r##"<path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" /><path d="M13.5 6.5l4 4" />"##
+);
+
+tabler!(
+    BOOKMARK,
+    "bookmark",
+    r##"<path d="M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4" />"##
+);
+
+tabler!(
+    BOOK_OPEN,
+    "book-open",
+    r##"<path d="M3 19a9 9 0 0 1 9 0a9 9 0 0 1 9 0" /><path d="M3 6a9 9 0 0 1 9 0a9 9 0 0 1 9 0" /><path d="M3 6l0 13" /><path d="M12 6l0 13" /><path d="M21 6l0 13" />"##
+);
+
+tabler!(
+    PLAYER_PLAY_FILLED,
+    "player-play-filled",
+    r##"<path fill="currentColor" stroke="none" d="M6 4v16a1 1 0 0 0 1.524 .852l13 -8a1 1 0 0 0 0 -1.704l-13 -8a1 1 0 0 0 -1.524 .852z" />"##
+);
+
+tabler!(
+    PLAYER_PAUSE_FILLED,
+    "player-pause-filled",
+    r##"<path fill="currentColor" stroke="none" d="M6 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1z" /><path fill="currentColor" stroke="none" d="M14 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1z" />"##
+);
+
+tabler!(
+    PLAYER_TRACK_PREV,
+    "player-track-prev",
+    r##"<path d="M21 5v14l-8 -7z" /><path d="M10 5v14l-8 -7z" />"##
+);
+
+tabler!(
+    PLAYER_TRACK_NEXT,
+    "player-track-next",
+    r##"<path d="M3 5v14l8 -7z" /><path d="M14 5v14l8 -7z" />"##
+);
+
+tabler!(
+    CORNER_DOWN_LEFT,
+    "corner-down-left",
+    r##"<path d="M18 6v6a3 3 0 0 1 -3 3h-10l4 -4m0 8l-4 -4" />"##
 );

@@ -187,6 +187,13 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
     ));
     items.push(menu_item("Format", "Quote", "format-quote", None, quote_action));
     items.push(MenuItem::separator().menu("Format"));
+    items.push(menu_item(
+        "Format",
+        "Placeholder",
+        "format-placeholder",
+        Some("shift+cmd+t"),
+        crate::gaps::insert_at_caret,
+    ));
     items.push(menu_item("Format", "Code Block", "format-code-block", None, code_block_action));
     items.push(menu_item("Format", "Inline Code", "format-inline-code", None, inline_code_action));
 
@@ -230,6 +237,20 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
         Some("ctrl+cmd+up"),
         previous_note_action,
     ));
+    items.push(menu_item(
+        "View",
+        "Next Placeholder",
+        "view-next-placeholder",
+        Some("alt+cmd+t"),
+        crate::gaps::next,
+    ));
+    items.push(menu_item(
+        "View",
+        crate::ribbon::MENU_TITLE,
+        "view-ribbon",
+        Some("shift+cmd+r"),
+        crate::ribbon::leave,
+    ));
     items.push(MenuItem::separator().menu("View"));
     items.push(menu_item(
         "View",
@@ -251,6 +272,34 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
         "view-branch",
         Some("shift+cmd+b"),
         branch_action,
+    ));
+    items.push(menu_item(
+        "View",
+        "Read it Back",
+        "view-read-it-back",
+        Some("shift+cmd+p"),
+        read_it_back_action,
+    ));
+    items.push(menu_item(
+        "View",
+        "Try Another Version",
+        "view-another-version",
+        Some("alt+cmd+v"),
+        another_version_action,
+    ));
+    items.push(menu_item(
+        "View",
+        "Previous Version",
+        "view-previous-version",
+        Some("alt+cmd+left"),
+        previous_version_action,
+    ));
+    items.push(menu_item(
+        "View",
+        "Next Version",
+        "view-next-version",
+        Some("alt+cmd+right"),
+        next_version_action,
     ));
     items.push(menu_item(
         "View",
@@ -414,10 +463,32 @@ fn add_comment_action(s: &mut State, tx: &mut Tx) {
     }
 }
 
+fn read_it_back_action(s: &mut State, tx: &mut Tx) {
+    if s.proof.open {
+        crate::proof::close(s, tx);
+    } else if s.screen == Screen::Editor && !s.notes.is_empty() {
+        crate::proof::open(s, tx);
+    }
+}
+
 fn branch_action(s: &mut State, _tx: &mut Tx) {
     if s.screen == Screen::Editor && !s.notes.is_empty() {
         s.branch_active();
     }
+}
+
+fn another_version_action(s: &mut State, tx: &mut Tx) {
+    if s.screen == Screen::Editor && !s.notes.is_empty() {
+        crate::versions::try_another_version(s, tx, None);
+    }
+}
+
+fn previous_version_action(s: &mut State, tx: &mut Tx) {
+    crate::versions::flip_at_caret(s, tx, -1);
+}
+
+fn next_version_action(s: &mut State, tx: &mut Tx) {
+    crate::versions::flip_at_caret(s, tx, 1);
 }
 
 fn writing_session_action(s: &mut State, tx: &mut Tx) {

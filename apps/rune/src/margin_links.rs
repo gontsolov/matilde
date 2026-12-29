@@ -486,16 +486,15 @@ pub fn seed_sample_link(state: &mut State) {
 fn prepare(
     workspace: &Workspace,
     title: &str,
-    goal: &str,
     body: &str,
     expiry: Expiry,
     now_ms: i64,
 ) -> Result<Request, &'static str> {
-    let goal = goal.trim();
     let snapshot = Snapshot {
         body: body.to_string(),
         created_at: now_ms,
-        goal: (!goal.is_empty()).then(|| goal.to_string()),
+        // Readers see the writing, not what the writer is going for.
+        goal: None,
         title: title.to_string(),
         version: 1,
     };
@@ -566,7 +565,6 @@ impl State {
         let request = prepare(
             workspace,
             &title,
-            &note.goal.text,
             &note.body.text,
             self.share.expiry,
             (now_seconds() * 1000.0) as i64,
@@ -911,7 +909,9 @@ pub fn modal(s: &State, p: Paper, dark: bool) -> El {
         None => (None, None),
     };
     let mut dialog = dialog.error(error);
-    if let Some(message) = quiet {
+    // Said once and quietly: a friend would read the placeholders too.
+    let open = s.notes.get(s.active).and_then(|note| crate::gaps::reminder(&note.body.text));
+    if let Some(message) = quiet.or(open.as_deref()) {
         let status = text(message.to_string()).font(ui::modal_subtitle_font()).color(p.muted);
         dialog = dialog.footer(Some(status), vec![]);
     }

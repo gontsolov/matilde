@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use rune::{Color, Span};
 
+use crate::divider::Divider;
 use crate::theme::Paper;
 
 /// Heading sizes (pt) matching the Mac app's Newsreader scale below the 31 pt document title.
@@ -19,6 +20,9 @@ pub struct StyledMarkdown {
     pub replacements: Vec<(Range<usize>, String)>,
     pub checkboxes: Vec<Checkbox>,
     pub headings: Vec<Heading>,
+    pub dividers: Vec<Divider>,
+    /// Placeholders still to be written.
+    pub gaps: Vec<crate::gaps::Gap>,
     lines: Vec<(Range<usize>, Option<Block>)>,
 }
 
@@ -168,12 +172,8 @@ pub fn style_markdown_with(
             blocks.push((line_start..line_end, Some(Block::Divider)));
             if !line_has_caret {
                 out.replacements
-                    .push((line_start..line_end, "────────────────────────".to_string()));
-                out.spans.push(
-                    Span::new(line_start, line_end)
-                        .size(13.0 * scale)
-                        .color(paper.muted.alpha(0.45)),
-                );
+                    .push((line_start..line_end, "\u{2003}".to_string()));
+                out.dividers.push(Divider { line, range: line_start..line_end, soft: false });
             } else {
                 out.spans
                     .push(Span::new(line_start, line_end).color(paper.muted));
@@ -359,37 +359,77 @@ impl StyledMarkdown {
     /// Fades everything outside keep, for a focus session. Only colours change, so the page
     /// never reflows.
     pub fn soften_outside(&mut self, keep: Range<usize>, len: usize, ink: Color) {
-        let fade = |color: Color| color.alpha(color.a * SOFTENED);
-        // Plain text has no span of its own, so the outside starts from softened ink.
-        let mut spans: Vec<Span> = [0..keep.start, keep.end..len]
-            .into_iter()
-            .filter(|range| !range.is_empty())
-            .map(|range| Span::new(range.start, range.end).color(fade(ink)))
+        let mut ranges = Vec::new();
+        if keep.start > 0 {
+            ranges.push((0..keep.start.min(len), SOFTENED));
+        }
+        if keep.end < len {
+            ranges.push((keep.end..len, SOFTENED));
+        }
+        self.fade_ranges(&ranges, ink);
+    }
+
+    /// Fades the given byte ranges by a factor (0..=1) of their alpha, leaving everything else
+    /// as it was. `ranges` must be sorted and disjoint; a factor of 1.0 leaves a range alone.
+    /// Only colours change (ink, background, underline), so the page never reflows. Checkboxes
+    /// inside a faded range are drawn softly too.
+    pub fn fade_ranges(&mut self, ranges: &[(Range<usize>, f32)], ink: Color) {
+        let ranges: Vec<(Range<usize>, f32)> = ranges
+            .iter()
+            .filter(|(range, factor)| range.start < range.end && *factor < 1.0)
+            .cloned()
+            .collect();
+        if ranges.is_empty() {
+            return;
+        }
+        let fade = |color: Color, factor: f32| color.alpha(color.a * factor);
+        // Plain text has no span of its own, so each faded range starts from softened ink.
+        let mut spans: Vec<Span> = ranges
+            .iter()
+            .map(|(range, factor)| Span::new(range.start, range.end).color(fade(ink, *factor)))
             .collect();
         for span in self.spans.drain(..) {
             let (start, end) = (span.start as usize, span.end as usize);
-            for (from, to, soft) in [
-                (start, end.min(keep.start), true),
-                (start.max(keep.start), end.min(keep.end), false),
-                (start.max(keep.end), end, true),
-            ] {
-                if from >= to {
-                    continue;
-                }
+            let mut cursor = start;
+            while cursor < end {
+                let faded = ranges
+                    .iter()
+                    .find(|(range, _)| range.start <= cursor && cursor < range.end)
+                    .map(|(range, factor)| (end.min(range.end), Some(*factor)));
+                let (piece_end, factor) = match faded {
+                    Some((piece_end, factor)) => (piece_end, factor),
+                    None => {
+                        let piece_end = ranges
+                            .iter()
+                            .map(|(range, _)| range.start)
+                            .filter(|&at| at > cursor && at < end)
+                            .min()
+                            .unwrap_or(end);
+                        (piece_end, None)
+                    }
+                };
                 let mut piece = span.clone();
-                piece.start = from as u32;
-                piece.end = to as u32;
-                if soft {
-                    piece.color = piece.color.map(fade);
-                    piece.bg = piece.bg.map(fade);
-                    piece.underline = piece.underline.map(fade);
+                piece.start = cursor as u32;
+                piece.end = piece_end as u32;
+                if let Some(factor) = factor {
+                    piece.color = piece.color.map(|color| fade(color, factor));
+                    piece.bg = piece.bg.map(|color| fade(color, factor));
+                    piece.underline = piece.underline.map(|color| fade(color, factor));
                 }
                 spans.push(piece);
+                cursor = piece_end;
             }
         }
         self.spans = spans;
         for task in &mut self.checkboxes {
-            task.soft = task.marker.end <= keep.start || task.marker.start >= keep.end;
+            task.soft = ranges.iter().any(|(range, _)| {
+                range.start <= task.marker.start && task.marker.end <= range.end
+            });
+        }
+        for divider in &mut self.dividers {
+            divider.soft = ranges.iter().any(|(range, _)| {
+                range.start <= divider.range.start && divider.range.end <= range.end
+            });
         }
     }
 }
@@ -563,8 +603,13 @@ fn parse_inline(
             }
         }
 
-        // 2. Links: [label](url)
+        // 2. Placeholders and links: [TK words], [label](url)
         if bytes[i] == b'[' {
+            if let Some(gap) = crate::gaps::gap_at(line, i) {
+                crate::gaps::style(line, line_start, &gap, paper, out);
+                i = gap.range.end;
+                continue;
+            }
             if let Some((close_bracket, close_paren)) = parse_link_at(line, i) {
                 if close_bracket > i + 1 {
                     out.conceal.push((line_start + i)..(line_start + i + 1));

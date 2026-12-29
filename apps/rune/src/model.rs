@@ -35,6 +35,7 @@ const LABEL_WAKE: WakeKey = WakeKey::new(3);
 const COMPARISON_WAKE: WakeKey = WakeKey::new(4);
 const ASSIST_WAKE: WakeKey = WakeKey::new(5);
 const STASH_WAKE: WakeKey = WakeKey::new(6);
+const SLIPS_WAKE: WakeKey = WakeKey::new(14);
 const SYNC_WAKE: WakeKey = WakeKey::new(7);
 const SESSION_WAKE: WakeKey = WakeKey::new(8);
 const FEEDBACK_WAKE: WakeKey = WakeKey::new(9);
@@ -277,12 +278,19 @@ pub struct State {
     pub switcher_open: bool,
     pub assist_menu_open: bool,
     pub more_menu_open: bool,
+    /// Export is unfolded in that menu.
+    pub more_export_open: bool,
     pub toolbar_dimmed: bool,
     /// The note's own title has scrolled out of view, so the top bar shows it.
     pub title_scrolled: bool,
     /// How far the top bar's title has come in, 0 to 1; follows the scroll exactly.
     pub title_progress: rune::Live<f32>,
     pub outline: crate::outline::OutlineState,
+    pub gaps: crate::gaps::GapState,
+    pub place: crate::place::Place,
+    pub paper_motion: crate::paper_motion::PaperMotion,
+    pub ribbons: crate::ribbon::Ribbons,
+    pub proof: crate::proof::ProofState,
     pub comparison: Option<Comparison>,
     pub sidebar_open: bool,
     #[allow(dead_code)]
@@ -295,6 +303,10 @@ pub struct State {
     pub reply_draft: TextEdit,
     pub assist: AssistRuntime,
     pub stash: StashState,
+    /// Loose slips shared by every window (`slip.rs`).
+    pub slips: crate::slip::Slips,
+    /// Some text while a headless `slip` scene previews the sheet over a neutral backdrop.
+    pub slip_scene: Option<String>,
     pub workspace: Option<Workspace>,
     pub next_id: usize,
     pub theme_override: Option<bool>,
@@ -318,6 +330,8 @@ pub struct State {
     pub next_label_refresh: f64,
     pub sync: SyncManager,
     pub session: SessionController,
+    /// Sentence versions of the active note (local to this workspace's database).
+    pub versions: crate::versions::VersionsState,
     pub slash: SlashState,
     pub feedback: FeedbackState,
     pub share: crate::margin_links::ShareState,
@@ -493,10 +507,16 @@ impl State {
             switcher_open: false,
             assist_menu_open: false,
             more_menu_open: false,
+            more_export_open: false,
             toolbar_dimmed: false,
             title_scrolled: false,
             title_progress: rune::Live::new(0.0),
             outline: Default::default(),
+            gaps: Default::default(),
+            place: Default::default(),
+            paper_motion: Default::default(),
+            ribbons: Default::default(),
+            proof: crate::proof::ProofState::default(),
             comparison: None,
             sidebar_open: true,
             margin_open: true,
@@ -506,6 +526,8 @@ impl State {
             reply_draft: TextEdit::new(""),
             assist: AssistRuntime::new(),
             stash: StashState::default(),
+            slips: crate::slip::Slips::default(),
+            slip_scene: None,
             workspace: None,
             next_id: 3,
             theme_override: None,
@@ -523,6 +545,7 @@ impl State {
             window: String::new(),
             window_title: String::new(),
             session: SessionController::default(),
+            versions: crate::versions::VersionsState::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
             share: crate::margin_links::ShareState::default(),
@@ -547,10 +570,16 @@ impl State {
             switcher_open: false,
             assist_menu_open: false,
             more_menu_open: false,
+            more_export_open: false,
             toolbar_dimmed: false,
             title_scrolled: false,
             title_progress: rune::Live::new(0.0),
             outline: Default::default(),
+            gaps: Default::default(),
+            place: Default::default(),
+            paper_motion: Default::default(),
+            ribbons: Default::default(),
+            proof: crate::proof::ProofState::default(),
             comparison: None,
             sidebar_open: true,
             margin_open: true,
@@ -560,6 +589,8 @@ impl State {
             reply_draft: TextEdit::new(""),
             assist: AssistRuntime::new(),
             stash: StashState::default(),
+            slips: crate::slip::Slips::default(),
+            slip_scene: None,
             workspace: None,
             next_id: 0,
             theme_override: None,
@@ -577,6 +608,7 @@ impl State {
             window: String::new(),
             window_title: String::new(),
             session: SessionController::default(),
+            versions: crate::versions::VersionsState::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
             share: crate::margin_links::ShareState::default(),
@@ -668,8 +700,10 @@ impl State {
         state.next_id = notes.len();
         state.notes = notes;
         state.folders = folders;
+        state.ribbons.load(&workspace);
         state.workspace = Some(workspace);
         state.load_assist_config();
+        state.versions_bind_active();
         Ok(state)
     }
 
@@ -715,6 +749,13 @@ impl State {
             self.toolbar_dimmed = false;
             self.assist_bind_active();
             self.stash_bind_active();
+            if let Some(workspace) = &self.workspace {
+                self.ribbons.load(workspace);
+            }
+            self.return_to_place();
+            self.ribbons.opening(&self.notes[index]);
+            self.versions_bind_active();
+            crate::keep_going::ensure_for_active(self);
             if let Some(session) = self.session.active.as_mut() {
                 session.resume(now_seconds());
             }
@@ -734,6 +775,9 @@ impl State {
         self.stash.is_open = false;
         self.close_comparison();
         self.screen = Screen::Home;
+        if let Some(workspace) = &self.workspace {
+            self.ribbons.load(workspace);
+        }
         self.palette_open = false;
         self.find.open = false;
         self.switcher_open = false;
@@ -749,14 +793,23 @@ impl State {
     }
 
     pub fn create_note(&mut self, tx: &mut Tx) {
+        let under = self.paper_under();
         if let Some(id) = self.create_note_now() {
+            self.play_new_sheet(id, under);
+            // The page or Home it covers lies beneath at once, instead of leaving on top of it.
+            tx.instant();
             tx.focus(format!("title-{id}"), false);
+            tx.scroll_to_y("sidebar-list", 0.0);
         }
     }
 
     /// Create a new note inside a folder from the sidebar hover control.
     pub fn create_note_in_folder(&mut self, folder: &str, tx: &mut Tx) {
+        let under = self.paper_under();
         if let Some(id) = self.create_note_in(folder) {
+            self.play_new_sheet(id, under);
+            // The page or Home it covers lies beneath at once, instead of leaving on top of it.
+            tx.instant();
             tx.focus(format!("title-{id}"), false);
         }
     }
@@ -804,6 +857,7 @@ impl State {
         self.reveal_folder(folder);
         self.assist_bind_active();
         self.stash_bind_active();
+        self.versions_bind_active();
         self.announce_new_note();
         Some(id)
     }
@@ -1008,7 +1062,9 @@ impl State {
             eprintln!("Matilde: could not move note to Trash: {error}");
             return false;
         }
-        self.notes.remove(index);
+        let shown = removing_active && self.screen == Screen::Editor;
+        let offset = self.place.offset_of(self.notes[index].id);
+        let removed = self.notes.remove(index);
         for note in &mut self.notes {
             if note.parent.as_deref() == Some(draft_id.as_str()) {
                 note.parent = draft.parent.clone();
@@ -1025,6 +1081,7 @@ impl State {
             self.screen = Screen::Home;
             self.assist_bind_active();
             self.stash_bind_active();
+            self.versions_bind_active();
         } else if removing_active {
             self.active = index.min(self.notes.len() - 1);
             if windows::holder(&self.window, &self.notes[self.active].draft_id).is_some() {
@@ -1032,8 +1089,12 @@ impl State {
             }
             self.assist_bind_active();
             self.stash_bind_active();
+            self.versions_bind_active();
         } else if index < self.active {
             self.active -= 1;
+        }
+        if shown {
+            self.play_discard(removed, offset);
         }
         self.post_change(Change::Note(draft_id));
         self.publish_window();
@@ -1087,8 +1148,10 @@ impl State {
         self.sidebar_context_menu = None;
         self.toolbar_dimmed = false;
         self.reveal_folder(&folder);
+        self.return_to_place();
         self.assist_bind_active();
         self.stash_bind_active();
+        self.versions_bind_active();
         self.announce_new_note();
         Some(id)
     }
@@ -1129,6 +1192,7 @@ impl State {
     pub fn flush_active(&mut self) -> bool {
         self.autosave_due = None;
         self.stash_flush();
+        self.keep_place();
         if self.active >= self.notes.len() {
             return false;
         }
@@ -1183,6 +1247,11 @@ impl State {
     /// changed since the last observation. Returns the new deadline to arm a wake for.
     pub fn observe_edits_at(&mut self, now: f64) -> Option<f64> {
         let mut observed = false;
+        // Writing on the page quiets the toolbar and puts its menus away. The review's line is
+        // written inside such a menu, which has to stay.
+        let on_page = self.notes.iter().any(|note| {
+            note.title.text != note.observed_title || note.body.text != note.observed_body
+        });
         for note in &mut self.notes {
             if note.observe_changes() {
                 observed = true;
@@ -1201,12 +1270,16 @@ impl State {
         for (index, old, new) in pending {
             self.track_note_anchors(index, &old, &new);
         }
+        crate::keep_going::advance(self);
+        crate::versions::settle(self);
         let _ = self.observe_assist_changes(now);
         if observed {
-            self.toolbar_dimmed = true;
-            self.assist_menu_open = false;
-            self.more_menu_open = false;
-        self.session.menu_open = false;
+            if on_page {
+                self.toolbar_dimmed = true;
+                self.assist_menu_open = false;
+                self.more_menu_open = false;
+                self.session.menu_open = false;
+            }
             let due = now + AUTOSAVE_DEBOUNCE;
             self.autosave_due = Some(due);
             Some(due)
@@ -1438,6 +1511,7 @@ impl State {
                 self.screen = Screen::Home;
                 self.assist_bind_active();
                 self.stash_bind_active();
+                self.versions_bind_active();
             }
         }
     }
@@ -1466,6 +1540,7 @@ impl State {
         let title = note_title_label(&note.title.text);
         let body = format!("body-{}", note.id);
         self.session.start(now_seconds(), &id, &title, words);
+        crate::keep_going::begin(self);
         self.session.restore_sidebar = self.sidebar_open;
         self.sidebar_open = false;
         self.sidebar_focused = false;
@@ -1511,6 +1586,7 @@ impl State {
                 let _ = workspace.save_writing_session(&record);
             }
         }
+        crate::keep_going::advance(self);
         self.settle_after_session();
         true
     }
@@ -1532,7 +1608,8 @@ impl State {
         let title = note_title_label(&note.title.text);
         let goal = note.goal.text.clone();
         let body = note.body.text.clone();
-        let options = ExportOptions { include_title: true, include_goal: true };
+        // What the writer is going for stays between them and the review.
+        let options = ExportOptions { include_title: true, include_goal: false };
         let file_name = NoteExport::file_name(&title, format);
         let (root, folder) = match self.workspace.as_ref() {
             Some(workspace) => (workspace.root().to_path_buf(), note.folder.clone()),
@@ -1753,6 +1830,12 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         state.window_title = title;
     }
     state.sync_slash();
+    crate::place::arrive(state, tx);
+    crate::ribbon::arrive(state, tx);
+    if crate::paper_motion::tick(state, now, tx) {
+        redraw = true;
+    }
+    state.versions_bind_active();
     if let Some(result) = state.feedback.poll() {
         redraw = true;
         match result {
@@ -1776,6 +1859,9 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     if crate::find::refresh(state, tx) {
         redraw = true;
     }
+    if crate::proof::poll(state, now, tx) {
+        redraw = true;
+    }
     if crate::images::poll(state, now, tx) {
         redraw = true;
     }
@@ -1793,6 +1879,13 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if state.poll_stash(now) {
         redraw = true;
+    }
+    crate::slip::publish_context(state);
+    if state.poll_slips(now) {
+        redraw = true;
+    }
+    if state.workspace.is_some() {
+        tx.wake_at_key(SLIPS_WAKE, state.slips.next_check.max(now + 0.1));
     }
     if let Some(delay) = state.assist_wake_delay(now) {
         tx.wake_after_key(ASSIST_WAKE, delay);
@@ -1969,6 +2062,14 @@ mod tests {
     fn title_label_falls_back_when_empty() {
         assert_eq!(note_title_label("  "), "Untitled");
         assert_eq!(note_title_label("  My note  "), "My note");
+    }
+
+    #[test]
+    fn exports_leave_out_what_the_writer_is_going_for() {
+        let mut state = State::default();
+        state.notes[0].goal = TextEdit::new("Convince a skeptic");
+        let (bytes, _) = state.export_active(ExportFormat::Markdown).unwrap();
+        assert!(!String::from_utf8(bytes).unwrap().contains("Convince a skeptic"));
     }
 
     #[test]

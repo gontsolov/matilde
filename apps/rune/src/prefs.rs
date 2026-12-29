@@ -26,15 +26,11 @@ pub const LINE_SPACING_RANGE: (f32, f32) = (2.0, 12.0);
 /// Label sizes at the default 19-point writing size, scaled together with it.
 const TITLE_SIZE: f32 = 31.0;
 const TITLE_LINE_HEIGHT: f32 = 38.0;
-const GOAL_SIZE: f32 = 15.5;
-const GOAL_LINE_HEIGHT: f32 = 22.0;
 const BODY_LINE_HEIGHT: f32 = 28.0;
 const COMPARISON_BODY_SIZE: f32 = 18.0;
 const COMPARISON_LINE_HEIGHT: f32 = 27.0;
 const COMPARISON_TITLE_SIZE: f32 = 26.0;
 const COMPARISON_TITLE_LINE_HEIGHT: f32 = 32.0;
-const COMPARISON_GOAL_SIZE: f32 = 14.5;
-const COMPARISON_GOAL_LINE_HEIGHT: f32 = 21.0;
 
 /// Light, dark, or following the system paper. Stored as system / light / dark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -73,7 +69,6 @@ impl Appearance {
             Appearance::Dark => Some(true),
         }
     }
-
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -85,6 +80,10 @@ pub struct Preferences {
     pub spellcheck: bool,
     /// During a focus session, soften every paragraph but the one being written.
     pub soften_paragraphs: bool,
+    /// The global shortcut that drops a slip of paper over other apps.
+    pub slip_shortcut: bool,
+    /// Who reads a note back: a natural voice, used once it is downloaded, or the Mac's own.
+    pub reading_voice: String,
     /// The chosen notes folder, resolved when it was picked or first opened.
     pub workspace: Option<String>,
 }
@@ -97,6 +96,8 @@ impl Default for Preferences {
             line_spacing: DEFAULT_LINE_SPACING,
             spellcheck: DEFAULT_SPELLCHECK,
             soften_paragraphs: false,
+            slip_shortcut: true,
+            reading_voice: crate::voice::DEFAULT_VOICE.to_string(),
             workspace: None,
         }
     }
@@ -148,6 +149,12 @@ impl Preferences {
         }
         if let Some(soften) = object.get("softenParagraphs").and_then(|value| value.as_bool()) {
             prefs.soften_paragraphs = soften;
+        }
+        if let Some(slip) = object.get("slipShortcut").and_then(|value| value.as_bool()) {
+            prefs.slip_shortcut = slip;
+        }
+        if let Some(voice) = object.get("readingVoice").and_then(|value| value.as_str()) {
+            prefs.reading_voice = crate::voice::sanitized(voice);
         }
         if let Some(workspace) = object.get("workspace").and_then(|value| value.as_str()) {
             if !workspace.trim().is_empty() {
@@ -212,14 +219,6 @@ impl Preferences {
         self.leading(TITLE_LINE_HEIGHT)
     }
 
-    pub fn goal_size(&self) -> f32 {
-        GOAL_SIZE * self.scale()
-    }
-
-    pub fn goal_leading(&self) -> f32 {
-        self.leading(GOAL_LINE_HEIGHT)
-    }
-
     pub fn body_size(&self) -> f32 {
         self.text_size
     }
@@ -244,13 +243,6 @@ impl Preferences {
         self.leading(COMPARISON_TITLE_LINE_HEIGHT)
     }
 
-    pub fn comparison_goal_size(&self) -> f32 {
-        COMPARISON_GOAL_SIZE * self.scale()
-    }
-
-    pub fn comparison_goal_leading(&self) -> f32 {
-        self.leading(COMPARISON_GOAL_LINE_HEIGHT)
-    }
 }
 
 fn clamp_step(value: f32, range: (f32, f32), default: f32) -> f32 {
@@ -440,6 +432,8 @@ mod tests {
             line_spacing: 0.0,
             spellcheck: false,
             soften_paragraphs: true,
+            slip_shortcut: false,
+            reading_voice: "george".into(),
             workspace: Some("/tmp/notes".into()),
         }
         .sanitized();
@@ -452,6 +446,7 @@ mod tests {
         let loaded = Preferences::load(&path);
         assert_eq!(loaded, prefs);
         assert_eq!(loaded.appearance, Appearance::Dark);
+        assert!(!loaded.slip_shortcut);
         let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
             .unwrap()
             .flatten()
