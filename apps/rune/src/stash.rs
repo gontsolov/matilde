@@ -395,7 +395,7 @@ pub fn stash_panel(s: &State, p: Paper) -> El {
         .placeholder(STASH_PLACEHOLDER, p.muted.alpha(0.65))
         .return_inserts_newline(true)
         .w_full()
-        .min_h(240.0)
+        .min_h(if s.slips.items.is_empty() { 240.0 } else { 0.0 })
         .color(p.ink)
         .caret(p.accent, p.accent.alpha(0.2))
         .on_focus_change(|s: &mut State, focused, _tx| {
@@ -421,6 +421,9 @@ pub fn stash_panel(s: &State, p: Paper) -> El {
             .scroll(ScrollSpec::default())
             .child(editor),
     );
+    if let Some(slips) = crate::slip::stash_section(s, p) {
+        column = column.child(slips);
+    }
 
     el()
         .key("stash-panel")

@@ -32,6 +32,7 @@ mod outline;
 mod prefs;
 mod settings;
 mod shaders;
+mod slip;
 mod slash;
 mod spellcheck;
 mod stash;
@@ -256,6 +257,9 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.theme_override.unwrap_or_else(|| cx.system_dark());
     let p = Paper::of(dark);
+    if s.slip_scene.is_some() {
+        return crate::slip::scene_view(s, cx);
+    }
     let content = match s.screen {
         Screen::Welcome => welcome::welcome_view(s, p),
         Screen::Home => home_view(s, p),
@@ -536,7 +540,7 @@ fn home_view(s: &State, p: Paper) -> El {
     // flush with the window so the cards rise cleanly out of it.
     let fan_wrap = el().w_full().h(300.0).clip_y().child(fan.w_full());
 
-    let stage = col()
+    let mut stage = col()
         .key("home-stage")
         .grow(1.0)
         .min_w(0.0)
@@ -551,6 +555,9 @@ fn home_view(s: &State, p: Paper) -> El {
         .child(hero)
         .child(fan_wrap)
         .child(top_controls);
+    if let Some(slips) = crate::slip::home_slips(s, p) {
+        stage = stage.child(slips);
+    }
 
     // The same outer shell and sidebar key as the editor so switching between Home and a note
     // leaves the sidebar steady in place.
@@ -2261,6 +2268,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
 enum PaletteTarget {
     Note(usize),
     NewNote,
+    NewSlip,
     NewWindow,
     OpenInNewWindow,
     BranchDraft,
@@ -2385,6 +2393,12 @@ fn palette_groups(s: &State) -> PaletteGroups {
         "New Note".to_string(),
         Some("⌘N"),
         &icons::EDIT,
+    );
+    push_action(
+        PaletteTarget::NewSlip,
+        "New Slip".to_string(),
+        s.prefs.slip_shortcut.then_some(crate::slip::SHORTCUT_LABEL),
+        &crate::slip::SLIP_ICON,
     );
     push_action(
         PaletteTarget::NewWindow,
@@ -2633,6 +2647,12 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
         PaletteTarget::NewNote => {
             s.create_note(tx);
             tx.instant();
+        }
+        PaletteTarget::NewSlip => {
+            s.palette_open = false;
+            if let Err(message) = crate::slip::open_new(s) {
+                s.set_error_notice(message);
+            }
         }
         PaletteTarget::NewWindow => {
             s.palette_open = false;
@@ -3085,6 +3105,7 @@ fn window_closed(s: &mut State, tx: &mut Tx) {
     s.screen = Screen::Home;
     s.publish_window();
     windows::unregister(&s.window);
+    crate::slip::main_window_closed(&s.window);
 }
 
 /// Everything a Matilde window needs, whichever one it is.
@@ -3442,6 +3463,33 @@ fn main() {
             ("stash", |s| {
                 *s = stash_scene();
             }),
+            ("slip", |s| {
+                *s = slip::slip_scene(
+                    "Ask the framer about walnut shelves before Thursday — and whether the hinge can be brass.",
+                    false,
+                );
+            }),
+            ("slip-empty", |s| {
+                *s = slip::slip_scene("", false);
+            }),
+            ("slip-dark", |s| {
+                *s = slip::slip_scene(
+                    "Ask the framer about walnut shelves before Thursday — and whether the hinge can be brass.",
+                    true,
+                );
+            }),
+            ("slips-home", |s| {
+                *s = slip::home_scene(false);
+            }),
+            ("slips-home-dark", |s| {
+                *s = slip::home_scene(true);
+            }),
+            ("slips-stash", |s| {
+                *s = slip::stash_scene(false);
+            }),
+            ("slips-stash-dark", |s| {
+                *s = slip::stash_scene(true);
+            }),
             ("settings", |s| {
                 *s = settings_scene();
             }),
@@ -3677,7 +3725,11 @@ fn main() {
         ..AppSpec::new("Matilde (Rune)", (1240.0, 820.0), init_state, view)
     };
 
-    window_app(windows::MAIN, spec).run();
+    let app = window_app(windows::MAIN, spec);
+    if !is_tooling_run() {
+        slip::install_live();
+    }
+    app.run();
 }
 
 /// Drives the real view headlessly: where cards and menus land, and that menus open in full.
@@ -4079,7 +4131,12 @@ mod surface_tests {
         let runtime = editor();
         for item in palette_groups(&runtime.state).actions {
             if let Some(trailing) = item.trailing {
-                assert!(trailing.contains('⌘'), "{} shows {trailing}", item.title);
+                // The slip's shortcut is the one action that is not a Command chord.
+                assert!(
+                    trailing.contains('⌘') || trailing == crate::slip::SHORTCUT_LABEL,
+                    "{} shows {trailing}",
+                    item.title
+                );
             }
         }
     }
@@ -5319,5 +5376,73 @@ mod surface_tests {
         let range = runtime.state.find.matches[runtime.state.find.current].clone();
         assert_eq!(runtime.state.comparison.as_ref().unwrap().body.range(), (range.start, range.end));
         assert!(runtime.state.comparison.as_ref().unwrap().body.focused);
+    }
+
+    #[test]
+    fn the_slip_sheet_is_a_real_sheet_of_paper() {
+        let mut runtime = Runtime::new(
+            slip::slip_scene("Ask the framer about walnut shelves", false),
+            view,
+            (1240.0, 820.0),
+            Env::new(true, 1.0),
+        );
+        runtime.frame(0.0);
+        settle(&mut runtime);
+        let (sheet, opacity) = runtime.presented("slip-sheet").expect("the sheet is drawn");
+        assert_eq!(opacity, 1.0);
+        // The reported rect is the upright box around the slightly turned sheet.
+        assert!(sheet[2] >= slip::SHEET_W && sheet[2] < slip::SHEET_W + 10.0, "sheet is {:?}", sheet);
+        assert!(sheet[3] >= slip::SHEET_H && sheet[3] < slip::SHEET_H + 12.0, "sheet is {:?}", sheet);
+        // The sheet sits on a neutral backdrop, inset by its shadow room.
+        let (scene, _) = runtime.presented("slip-scene").unwrap();
+        assert!(sheet[0] > scene[0] + 200.0 && sheet[1] > scene[1] + 200.0);
+    }
+
+    #[test]
+    fn a_loose_slip_on_home_opens_as_a_new_note() {
+        let mut runtime = Runtime::new(slip::home_scene(false), view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        settle(&mut runtime);
+        let (card, _) = runtime.presented("home-slip-0").expect("the slip is tucked on Home");
+        click_at(&mut runtime, card[0] + card[2] / 2.0, card[1] + card[3] / 2.0);
+        settle(&mut runtime);
+        assert_eq!(runtime.state.screen, Screen::Editor);
+        assert_eq!(runtime.state.notes[runtime.state.active].body.text, "Ask the framer about walnut shelves before Thursday");
+        assert_eq!(runtime.state.slips.items.len(), 2);
+        // Home is clean again once the last slip has a home in a note.
+        assert!(runtime.presented("home-slip-0").is_none());
+    }
+
+    #[test]
+    fn loose_slips_in_the_stash_insert_at_the_caret_and_throw_away() {
+        let mut state = slip::stash_scene(false);
+        let at = "Most people tell you to visit Berlin in June".len();
+        state.notes[state.active].body.set_selection(at, at);
+        state.notes[state.active].body.focused = true;
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        settle(&mut runtime);
+        let before = runtime.state.notes[runtime.state.active].body.text.clone();
+
+        let (insert, _) = runtime.presented("slip-insert-0").expect("insert control");
+        click_at(&mut runtime, insert[0] + insert[2] / 2.0, insert[1] + insert[3] / 2.0);
+        settle(&mut runtime);
+        let note = &runtime.state.notes[runtime.state.active];
+        let after = note.body.text.clone();
+        assert!(after.contains("
+
+Ask the framer about walnut shelves before Thursday
+
+"), "{after:?}");
+        assert!(after.starts_with(&before[..at]));
+        assert_eq!(runtime.state.slips.items.len(), 2);
+        assert!(runtime.presented("slip-insert-2").is_none());
+
+        // Throwing the next slip away leaves the remaining one in the panel.
+        let (throw, _) = runtime.presented("slip-throw-0").expect("throw control");
+        click_at(&mut runtime, throw[0] + throw[2] / 2.0, throw[1] + throw[3] / 2.0);
+        settle(&mut runtime);
+        assert_eq!(runtime.state.slips.items.len(), 1);
+        assert_eq!(runtime.state.slips.items[0].text, "Book the train for the 17th");
     }
 }

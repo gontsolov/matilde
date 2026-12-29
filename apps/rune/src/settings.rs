@@ -42,6 +42,7 @@ pub struct SettingsDraft {
     pub text_size: f32,
     pub line_spacing: f32,
     pub spellcheck: bool,
+    pub slip_shortcut: bool,
 }
 
 impl Default for SettingsDraft {
@@ -58,6 +59,7 @@ impl SettingsDraft {
             text_size: prefs.text_size,
             line_spacing: prefs.line_spacing,
             spellcheck: prefs.spellcheck,
+            slip_shortcut: prefs.slip_shortcut,
         }
     }
 
@@ -99,8 +101,10 @@ impl State {
         prefs.text_size = self.settings.text_size;
         prefs.line_spacing = self.settings.line_spacing;
         prefs.spellcheck = self.settings.spellcheck;
+        prefs.slip_shortcut = self.settings.slip_shortcut;
         self.set_prefs(prefs);
         self.save_prefs();
+        crate::slip::shortcut_changed(&self.prefs);
         self.post_change(Change::Preferences(self.prefs.clone()));
     }
 
@@ -272,6 +276,22 @@ fn writing_section(s: &State, p: Paper) -> El {
         ))
 }
 
+/// A quiet keycap showing the slip's global shortcut, dimmed while it is switched off.
+fn shortcut_chip(on: bool, p: Paper) -> El {
+    el()
+        .key("slip-shortcut-chip")
+        .px(8.0)
+        .py(3.0)
+        .radius(ui::RADIUS_SM)
+        .fill(p.ink.alpha(if on { 0.05 } else { 0.025 }))
+        .border(1.0, p.ink.alpha(if on { 0.09 } else { 0.05 }))
+        .child(
+            text(crate::slip::SHORTCUT_LABEL.to_string())
+                .font(ui_font(11.5, 500.0))
+                .color(p.muted.alpha(if on { 1.0 } else { 0.5 })),
+        )
+}
+
 fn general_section(s: &State, p: Paper) -> El {
     let selected = Appearance::ALL
         .iter()
@@ -300,12 +320,30 @@ fn general_section(s: &State, p: Paper) -> El {
         s.assist.settings.status = None;
         s.sync.open();
     });
-    col()
+    let mut section = col()
         .w_full()
         .gap(ui::SPACE_SM)
         .child(setting_row("Appearance", el().w(230.0).child(appearance), p))
+        .child(setting_row(
+            "Quick slip",
+            row()
+                .center_y()
+                .gap(10.0)
+                .child(shortcut_chip(s.settings.slip_shortcut, p))
+                .child(switch(
+                    s.settings.slip_shortcut,
+                    "Quick slip shortcut",
+                    p,
+                    |s, _tx| s.settings.slip_shortcut = !s.settings.slip_shortcut,
+                )),
+            p,
+        ))
         .child(setting_row("Notes folder", folder, p))
-        .child(setting_row("Cloud Sync", sync, p))
+        .child(setting_row("Cloud Sync", sync, p));
+    if let Some(message) = crate::slip::shortcut_error() {
+        section = section.child(ui::caption(&message, p));
+    }
+    section
 }
 
 fn ask_matilde_section(s: &State, p: Paper) -> El {
@@ -440,17 +478,20 @@ mod tests {
         state.settings.step_line_spacing(-2.0);
         state.settings.spellcheck = false;
         state.settings.appearance = Appearance::Dark;
+        state.settings.slip_shortcut = false;
         state.save_settings_dialog();
         assert!(!state.assist.settings.open);
         assert_eq!(state.prefs.text_size, 22.0);
         assert_eq!(state.prefs.line_spacing, 7.0);
         assert!(!state.spellcheck);
+        assert!(!state.prefs.slip_shortcut);
         assert_eq!(state.theme_override, Some(true));
 
         let saved = Preferences::load(&store.path().join(crate::prefs::PREFERENCES_FILE));
         assert_eq!(saved.text_size, 22.0);
         assert_eq!(saved.line_spacing, 7.0);
         assert!(!saved.spellcheck);
+        assert!(!saved.slip_shortcut);
         assert_eq!(saved.appearance, Appearance::Dark);
     }
 

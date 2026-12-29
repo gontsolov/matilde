@@ -35,6 +35,7 @@ const LABEL_WAKE: WakeKey = WakeKey::new(3);
 const COMPARISON_WAKE: WakeKey = WakeKey::new(4);
 const ASSIST_WAKE: WakeKey = WakeKey::new(5);
 const STASH_WAKE: WakeKey = WakeKey::new(6);
+const SLIPS_WAKE: WakeKey = WakeKey::new(11);
 const SYNC_WAKE: WakeKey = WakeKey::new(7);
 const SESSION_WAKE: WakeKey = WakeKey::new(8);
 const FEEDBACK_WAKE: WakeKey = WakeKey::new(9);
@@ -295,6 +296,10 @@ pub struct State {
     pub reply_draft: TextEdit,
     pub assist: AssistRuntime,
     pub stash: StashState,
+    /// Loose slips shared by every window (`slip.rs`).
+    pub slips: crate::slip::Slips,
+    /// Some text while a headless `slip` scene previews the sheet over a neutral backdrop.
+    pub slip_scene: Option<String>,
     pub workspace: Option<Workspace>,
     pub next_id: usize,
     pub theme_override: Option<bool>,
@@ -506,6 +511,8 @@ impl State {
             reply_draft: TextEdit::new(""),
             assist: AssistRuntime::new(),
             stash: StashState::default(),
+            slips: crate::slip::Slips::default(),
+            slip_scene: None,
             workspace: None,
             next_id: 3,
             theme_override: None,
@@ -560,6 +567,8 @@ impl State {
             reply_draft: TextEdit::new(""),
             assist: AssistRuntime::new(),
             stash: StashState::default(),
+            slips: crate::slip::Slips::default(),
+            slip_scene: None,
             workspace: None,
             next_id: 0,
             theme_override: None,
@@ -1793,6 +1802,13 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if state.poll_stash(now) {
         redraw = true;
+    }
+    crate::slip::publish_context(state);
+    if state.poll_slips(now) {
+        redraw = true;
+    }
+    if state.workspace.is_some() {
+        tx.wake_at_key(SLIPS_WAKE, state.slips.next_check.max(now + 0.1));
     }
     if let Some(delay) = state.assist_wake_delay(now) {
         tx.wake_after_key(ASSIST_WAKE, delay);
