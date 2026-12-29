@@ -7,7 +7,7 @@
 
 use std::sync::LazyLock;
 
-use rune::{BackdropBlur, Color, ElementShader, El, ShaderSpec, ShaderUniforms, Shadow};
+use rune::{BackdropBlur, Color, ElementShader, El, ShaderSpec, ShaderUniforms, Shadow, el};
 
 /// Selectable procedural paper finishes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
