@@ -44,7 +44,7 @@ mod workspace;
 
 use rune::text::FontFace;
 use rune::{
-    Align, App, AppSpec, Color, Curve, Cursor, Cx, Easing, El, FileDialogOptions, Icon, Key,
+    Align, App, AppSpec, Color, Curve, Cursor, Cx, Easing, El, FileDialogOptions, Icon, Key, LineWidgetHeight,
     KeyEvent, PointerPress, ScrollFade, ScrollSpec, Side, TextEdit, Titlebar, Transition, Tx, col,
     el, icon, row, text, text_input,
 };
@@ -802,10 +802,6 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         } else {
             p.sidebar
         })
-        .border_sides(
-            [0.0, if s.sidebar_open { 1.0 } else { 0.0 }, 0.0, 0.0],
-            p.hairline,
-        )
         .motion(SIDEBAR_MOTION)
         .child(sidebar_top)
         .child(
@@ -817,8 +813,25 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         .child(el().w_full().h(1.0).fill(p.hairline))
         .child(sidebar_footer);
     sidebar = library::accept_file_import(sidebar);
+    sidebar.child(sidebar_fold(dark))
+}
 
-    sidebar
+/// The page's soft shadow on the sidebar's edge, as if the page lay on top: the Mac app's fold.
+fn sidebar_fold(dark: bool) -> El {
+    const WIDTH: f32 = 9.0;
+    let shade = |light: f32, deep: f32| {
+        if dark { Color::BLACK.alpha(deep) } else { Color::srgba_u8(56, 36, 18, 255).alpha(light) }
+    };
+    row()
+        .key("sidebar-fold")
+        .w(WIDTH + 1.0)
+        .h_full()
+        .absolute(SIDEBAR_WIDTH - WIDTH - 1.0, 0.0)
+        .child(el().w(WIDTH).h_full().linear_gradient(
+            std::f32::consts::FRAC_PI_2,
+            [(0.0, shade(0.0, 0.0)), (0.55, shade(0.012, 0.05)), (1.0, shade(0.055, 0.18))],
+        ))
+        .child(el().w(1.0).h_full().fill(shade(0.09, 0.20)))
 }
 
 /// How far a folder's rows step in: subfolders sit a little to the right of the folder they are in.
@@ -1275,6 +1288,29 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
     Some(controls)
 }
 
+/// Space between paragraphs, headings and lists. It is drawn below a line and never written into
+/// the Markdown; clicking it puts the caret at the end of that line.
+fn paragraph_gaps(
+    field: &str,
+    gaps: Vec<(usize, f32)>,
+    edit: impl Fn(&mut State) -> Option<&mut TextEdit> + Copy + 'static,
+) -> impl Iterator<Item = (usize, LineWidgetHeight, El)> {
+    let field = field.to_string();
+    gaps.into_iter().enumerate().map(move |(index, (at, height))| {
+        let target = field.clone();
+        let space = el()
+            .key(format!("{field}-gap-{index}"))
+            .cursor(Cursor::Text)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Some(edit) = edit(s) {
+                    edit.set_selection(at, at);
+                    tx.focus(target.clone(), false);
+                }
+            });
+        (at, LineWidgetHeight::Fixed(height), space)
+    })
+}
+
 fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note, p: Paper) -> El {
     let title_input = text_input(
         &active_note.title,
@@ -1330,6 +1366,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     // A focus session can soften every paragraph but the one being written.
     let keep = (s.session.is_active() && s.prefs.soften_paragraphs)
         .then(|| current_paragraphs(&active_note.body.text, active_note.body.range()));
+    let gaps = styled.gaps(s.prefs.body_size(), s.prefs.body_leading());
     if let Some(keep) = &keep {
         styled.soften_outside(keep.clone(), active_note.body.text.len(), p.ink);
     }
@@ -1358,6 +1395,9 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .replace_ranges(styled.replacements)
         .spellcheck(s.spellcheck)
         .spellcheck_skip(spellcheck::skipped(&active_note.body))
+        .line_widgets(paragraph_gaps(&body_key, gaps, move |s: &mut State| {
+            s.notes.get_mut(active_idx).map(|note| &mut note.body)
+        }))
         .pill_inline_image(move |id| pill_images.get(id).cloned())
         .pill_style(images::pill_style(s, Pane::Main, p))
         .pill_copy_text(move |id| pill_copy.get(id).cloned())
@@ -1469,12 +1509,28 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         page_group = page_group.child(comments::margin_column(s, cx, active_idx, p));
     }
 
+    // Where the page's own title ends, so the top bar's comes in just as that one leaves: below
+    // the page's top inset, and the draft switcher when there is one.
+    let title_height = cx
+        .layout(&format!("title-{}", active_note.id))
+        .map_or(s.prefs.title_leading(), |rect| rect[3]);
+    let has_drafts = s.family_indices(&active_note.family_key()).len() > 1;
+    let title_end = 54.0 + if has_drafts { 42.0 } else { 0.0 } + title_height;
     let scroll_canvas = col()
         .key(format!("canvas-scroll-{}", active_note.id))
         .w_full()
         .h_full()
         .scroll(ScrollSpec::default())
         .scroll_fade(ScrollFade::strength(30.0).blur(14.0))
+        .on_scroll_offset_state(move |s: &mut State, at, tx: &mut Tx| {
+            let progress = ((at.offset[1] - title_end + 28.0) / 28.0).clamp(0.0, 1.0);
+            s.title_progress.set(progress);
+            if s.title_scrolled == (progress > 0.0) {
+                tx.live_only();
+            } else {
+                s.title_scrolled = progress > 0.0;
+            }
+        })
         .child(page_group);
 
     let compare_label = if s.comparison.is_some() {
@@ -1598,7 +1654,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             },
         ).key("top-more"));
 
-    let top_bar = el()
+    let mut top_bar = el()
         .key("editor-top-bar")
         .w_full()
         .h(48.0)
@@ -1617,6 +1673,9 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .absolute(0.0, 0.0),
         )
         .absolute(0.0, 0.0);
+    if s.title_scrolled {
+        top_bar = top_bar.child(scrolled_title(s, active_note, p));
+    }
 
     let mut stage = el().key(format!("paper-stage-{}", active_note.id))
         .matched(format!("note-surface-{}", active_note.id))
@@ -1631,8 +1690,11 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             p.preset,
             false,
         ))
-        .child(scroll_canvas)
-        .child(top_bar);
+        .child(scroll_canvas);
+    if s.title_scrolled {
+        stage = stage.child(title_veil(s, p));
+    }
+    stage = stage.child(top_bar);
     if s.assist_menu_open {
         stage = stage.child(assist_menu_popover(s, p));
     }
@@ -1649,6 +1711,62 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         stage = stage.child(stash::stash_panel(s, p));
     }
     stage
+}
+
+/// Paper behind the top bar's title, so the writing dissolves before it reaches the words.
+fn title_veil(s: &State, p: Paper) -> El {
+    el()
+        .key("title-veil")
+        .w_full()
+        .h(72.0)
+        .absolute(0.0, 0.0)
+        .instant_changes()
+        .live_opacity(&s.title_progress)
+        .linear_gradient(
+            std::f32::consts::PI,
+            [
+                (0.0, p.bg),
+                (0.5, p.bg),
+                (0.75, p.bg.alpha(0.6)),
+                (1.0, p.bg.alpha(0.0)),
+            ],
+        )
+}
+
+/// The note's title, centred in the top bar once the page's own title has scrolled away.
+/// Pressing it returns to the top of the note.
+fn scrolled_title(s: &State, note: &Note, p: Paper) -> El {
+    let canvas = format!("canvas-scroll-{}", note.id);
+    let title = note_title_label(&note.title.text);
+    row()
+        .key("scrolled-title-row")
+        .w_full()
+        .h(48.0)
+        .px(150.0)
+        .center()
+        .window_drag()
+        .absolute(0.0, 0.0)
+        .instant_changes()
+        .live_opacity(&s.title_progress)
+        .child(
+            el()
+                .key("scrolled-title")
+                .max_w(300.0)
+                .min_w(0.0)
+                .shrink()
+                .px(10.0)
+                .py(4.0)
+                .cursor(Cursor::Pointer)
+                .label(format!("{title}, back to top"))
+                .on_press(move |_s: &mut State, tx: &mut Tx| tx.scroll_to_y(canvas.clone(), 0.0))
+                .child(
+                    text(title)
+                        .font(serif(15.0, 600.0, 20.0))
+                        .color(p.ink)
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        )
 }
 
 fn sidebar_nav_row(
@@ -1931,6 +2049,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
 
     let body_caret = comparison.body.focused.then(|| comparison.body.range());
     let mut styled = style_markdown_with(&comparison.body.text, body_caret, p, s.prefs.scale());
+    let gaps = styled.gaps(s.prefs.comparison_body_size(), s.prefs.comparison_body_leading());
     styled
         .conceal
         .extend(images::conceal_ranges(s, Pane::Comparison));
@@ -1964,6 +2083,9 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .replace_ranges(styled.replacements)
         .spellcheck(s.spellcheck)
         .spellcheck_skip(spellcheck::skipped(&comparison.body))
+        .line_widgets(paragraph_gaps(&body_key, gaps, |s: &mut State| {
+            s.comparison.as_mut().map(|comparison| &mut comparison.body)
+        }))
         .pill_inline_image(move |id| pill_images.get(id).cloned())
         .pill_style(images::pill_style(s, Pane::Comparison, p))
         .pill_copy_text(move |id| pill_copy.get(id).cloned())
@@ -3039,6 +3161,19 @@ fn comparison_scene(dark: bool) -> State {
 }
 
 /// A focus session five minutes in, with its sidebar set aside.
+/// A note written the usual way, with one Return between paragraphs, long enough to scroll.
+fn paragraphs_scene(dark: bool) -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.theme_override = Some(dark);
+    let note = &mut state.notes[0];
+    note.private_comments.clear();
+    note.reviews.clear();
+    let part = "Most people tell you to visit in June, when the canals smell like sunscreen and every courtyard has music coming out of it.\nThey are right, but I fell for the city in November. The light goes at four, the trams glow, and nobody is performing summer for you.\n## What the cold does\nYou start to notice small things: the baker who props the door open, the last yellow leaves on the bridge.\n- A coat that finally earns its keep\n- Soup, twice a week\n- [ ] Walk home the long way\n> Winter is when a city stops selling itself.\nSo I stayed another year, and then another.\n";
+    note.body = TextEdit::new(part.repeat(3)).with_return_inserts_newline(true);
+    state
+}
+
 fn session_scene(soften: bool) -> State {
     let mut s = State::default();
     s.screen = Screen::Editor;
@@ -3304,6 +3439,8 @@ fn main() {
                 body.set_selection(36, 50);
                 s.notes[0].body = body;
             }),
+            ("paragraphs", |s| *s = paragraphs_scene(false)),
+            ("paragraphs-dark", |s| *s = paragraphs_scene(true)),
             ("session-active", |s| *s = session_scene(false)),
             ("session-softened", |s| *s = session_scene(true)),
             ("session-softened-dark", |s| {
@@ -3457,6 +3594,57 @@ mod surface_tests {
         let id = runtime.state.notes[0].reviews[0].comments[0].id;
         assert!(runtime.presented(&format!("ask-composer-{id}")).is_some());
         assert!(runtime.state.assist.composer_text(id).focused);
+    }
+
+    #[test]
+    fn paragraphs_stand_apart_and_clicks_still_place_the_caret() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new("One\nTwo\n\nThree\n- [ ] Task\nEnd").with_return_inserts_newline(true);
+        });
+        settle(&mut runtime);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let top = |runtime: &Runtime<State>, word: &str| {
+            let at = runtime.state.notes[0].body.text.find(word).unwrap();
+            runtime.text_range_rects(&body, at..at + word.len())[0]
+        };
+        let (one, two, three) = (top(&runtime, "One"), top(&runtime, "Two"), top(&runtime, "Three"));
+        assert!((two[1] - one[1] - 44.0).abs() < 1.5, "one Return moves down {}", two[1] - one[1]);
+        assert!((three[1] - two[1] - 56.0).abs() < 1.5, "an empty line moves down {}", three[1] - two[1]);
+
+        // In the words, and in the space below them.
+        click_at(&mut runtime, two[0] + two[2] + 40.0, two[1] + 14.0);
+        assert_eq!(runtime.state.notes[0].body.range(), (7, 7));
+        click_at(&mut runtime, one[0] + 60.0, one[1] + 28.0 + 8.0);
+        assert_eq!(runtime.state.notes[0].body.range(), (3, 3));
+        assert!(runtime.state.notes[0].body.focused);
+
+        // The checkbox is still level with its line.
+        let task = top(&runtime, "Task");
+        let (tick, _) = runtime.presented(&format!("task-{body}-4")).unwrap();
+        assert!((tick[1] + tick[3] / 2.0 - task[1] - task[3] / 2.0).abs() < 5.0);
+    }
+
+    #[test]
+    fn the_title_moves_into_the_top_bar_while_scrolling() {
+        let mut runtime = editor();
+        assert!(runtime.presented("scrolled-title").is_none());
+        runtime.wheel(800.0, 500.0, -600.0);
+        settle(&mut runtime);
+        if runtime.presented("scrolled-title").is_none() {
+            runtime.wheel(800.0, 500.0, 600.0);
+            settle(&mut runtime);
+        }
+        let (title, _) = runtime.presented("scrolled-title").expect("the title is in the top bar");
+        assert_eq!(runtime.state.title_progress.get(), 1.0);
+        let (bar, _) = runtime.presented("editor-top-bar").unwrap();
+        assert!((title[0] + title[2] / 2.0 - bar[0] - bar[2] / 2.0).abs() < 1.0);
+        assert!(title[2] <= 300.0);
+
+        click_at(&mut runtime, title[0] + title[2] / 2.0, title[1] + title[3] / 2.0);
+        settle(&mut runtime);
+        assert!(runtime.presented("scrolled-title").is_none());
+        assert_eq!(runtime.state.title_progress.get(), 0.0);
     }
 
     #[test]
