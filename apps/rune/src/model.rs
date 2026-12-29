@@ -1,12 +1,14 @@
 //! Application state: notes loaded from the Markdown workspace, debounced autosave,
 //! and external-change detection.
 
+use std::collections::HashSet;
 use std::fs;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Datelike, Local, TimeZone};
 use rune::{TextEdit, Tx, WakeKey};
 
+use crate::comparison::Comparison;
 use crate::workspace::{Draft, ScanResult, Workspace, WorkspaceError, now_seconds, unix_seconds};
 
 /// Save debounce, matching the macOS app's ~650 ms autosave cadence.
@@ -17,6 +19,7 @@ const LABEL_REFRESH_INTERVAL: f64 = 60.0;
 const AUTOSAVE_WAKE: WakeKey = WakeKey::new(1);
 const EXTERNAL_WAKE: WakeKey = WakeKey::new(2);
 const LABEL_WAKE: WakeKey = WakeKey::new(3);
+const COMPARISON_WAKE: WakeKey = WakeKey::new(4);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -40,8 +43,9 @@ pub struct Note {
     /// Workspace-relative path, e.g. "Essays/My note.md".
     pub path: String,
     pub folder: String,
-    #[allow(dead_code)]
     pub family: String,
+    #[allow(dead_code)]
+    pub parent: Option<String>,
     pub title: TextEdit,
     pub goal: TextEdit,
     pub body: TextEdit,
@@ -61,6 +65,15 @@ pub struct Note {
 }
 
 impl Note {
+    /// Stable family key: sample notes without workspace families stand alone.
+    pub fn family_key(&self) -> String {
+        if self.family.is_empty() {
+            format!("note-{}", self.id)
+        } else {
+            self.family.clone()
+        }
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.title.text.trim() != self.saved_title
             || self.goal.text != self.saved_goal
@@ -126,6 +139,7 @@ impl Note {
             path: draft.path.clone(),
             folder: draft.folder(),
             family: draft.family.clone(),
+            parent: draft.parent.clone(),
             title: TextEdit::new(title.clone()),
             goal: TextEdit::new(goal.clone()),
             body: body_edit(&body),
@@ -151,6 +165,7 @@ impl Note {
             path: String::new(),
             folder: String::new(),
             family: String::new(),
+            parent: None,
             title: TextEdit::new(""),
             goal: TextEdit::new(""),
             body: body_edit(""),
@@ -187,6 +202,11 @@ pub struct State {
     pub active: usize,
     pub notes: Vec<Note>,
     pub folders: Vec<String>,
+    pub collapsed_folders: HashSet<String>,
+    pub hover_folder: Option<String>,
+    pub sidebar_focused: bool,
+    pub switcher_open: bool,
+    pub comparison: Option<Comparison>,
     pub sidebar_open: bool,
     pub margin_open: bool,
     pub palette_open: bool,
@@ -361,6 +381,11 @@ impl State {
             active: 0,
             notes,
             folders: vec![String::new()],
+            collapsed_folders: HashSet::new(),
+            hover_folder: None,
+            sidebar_focused: false,
+            switcher_open: false,
+            comparison: None,
             sidebar_open: true,
             margin_open: true,
             palette_open: false,
@@ -381,6 +406,11 @@ impl State {
             active: 0,
             notes: Vec::new(),
             folders: vec![String::new()],
+            collapsed_folders: HashSet::new(),
+            hover_folder: None,
+            sidebar_focused: false,
+            switcher_open: false,
+            comparison: None,
             sidebar_open: true,
             margin_open: true,
             palette_open: false,
@@ -423,25 +453,13 @@ impl State {
         let now = now_seconds();
         let mut notes = Vec::new();
         for draft in drafts {
-            let body = match workspace.read(&draft) {
-                Ok(body) => body,
+            match note_for_draft(notes.len(), &workspace, draft, now) {
+                Ok(note) => notes.push(note),
                 Err(error) => {
-                    eprintln!("Matilde: could not read {}: {error}", draft.path);
+                    eprintln!("Matilde: could not read note: {error}");
                     continue;
                 }
-            };
-            let untitled = workspace
-                .state(&format!("untitled:{}", draft.id))?
-                .as_deref()
-                == Some("true");
-            let title = if untitled {
-                String::new()
-            } else {
-                draft.title()
-            };
-            let mut note = Note::from_draft(notes.len(), draft, title, body, untitled, now);
-            note.refresh_disk_stamp(&workspace);
-            notes.push(note);
+            }
         }
         notes.sort_by(newest_first);
         for (index, note) in notes.iter_mut().enumerate() {
@@ -473,16 +491,20 @@ impl State {
     pub fn open_note(&mut self, index: usize) {
         if index < self.notes.len() {
             self.flush_active();
+            self.close_comparison();
             self.active = index;
             self.screen = Screen::Editor;
             self.palette_open = false;
+            self.switcher_open = false;
         }
     }
 
     pub fn go_home(&mut self) {
         self.flush_active();
+        self.close_comparison();
         self.screen = Screen::Home;
         self.palette_open = false;
+        self.switcher_open = false;
     }
 
     pub fn create_note(&mut self, tx: &mut Tx) {
@@ -491,33 +513,241 @@ impl State {
         }
     }
 
+    /// Create a new note inside a folder from the sidebar hover control.
+    pub fn create_note_in_folder(&mut self, folder: &str, tx: &mut Tx) {
+        if let Some(id) = self.create_note_in(folder) {
+            tx.focus(format!("title-{id}"), false);
+        }
+    }
+
     /// Create a new note immediately (a unique Untitled.md on disk) and select it.
     /// Returns the new note's runtime ID, so the caller can focus its inline title.
     pub fn create_note_now(&mut self) -> Option<usize> {
+        self.create_note_in("")
+    }
+
+    pub fn create_note_in(&mut self, folder: &str) -> Option<usize> {
         self.flush_active();
+        self.close_comparison();
         let id = self.next_id;
         let now = now_seconds();
         let note = if let Some(workspace) = self.workspace.as_ref() {
-            match workspace.create_untitled("") {
-                Ok(draft) => {
-                    let mut note =
-                        Note::from_draft(id, draft, String::new(), String::new(), true, now);
-                    note.refresh_disk_stamp(workspace);
-                    note
-                }
+            match workspace.create_untitled(folder) {
+                Ok(draft) => match note_for_draft(id, workspace, draft, now) {
+                    Ok(note) => note,
+                    Err(error) => {
+                        eprintln!("Matilde: could not create a note: {error}");
+                        return None;
+                    }
+                },
                 Err(error) => {
                     eprintln!("Matilde: could not create a note: {error}");
                     return None;
                 }
             }
         } else {
-            Note::sample_new(id)
+            let mut note = Note::sample_new(id);
+            note.folder = folder.to_string();
+            note
         };
         self.next_id = id + 1;
         self.notes.insert(0, note);
         self.active = 0;
         self.screen = Screen::Editor;
         self.palette_open = false;
+        self.switcher_open = false;
+        self.collapsed_folders.remove(folder);
+        Some(id)
+    }
+
+    /// Collapse or expand a folder in the sidebar (session-only state).
+    pub fn toggle_folder(&mut self, folder: &str) {
+        let key = folder.to_string();
+        if !self.collapsed_folders.remove(&key) {
+            self.collapsed_folders.insert(key);
+        }
+    }
+
+    pub fn is_folder_collapsed(&self, folder: &str) -> bool {
+        self.collapsed_folders.contains(folder)
+    }
+
+    /// Every note index that shares the family key, in sidebar order.
+    pub fn family_indices(&self, family_key: &str) -> Vec<usize> {
+        self.notes
+            .iter()
+            .enumerate()
+            .filter(|(_, note)| note.family_key() == family_key)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The draft whose row represents a family in the sidebar.
+    pub fn family_main_index(&self, family_key: &str) -> Option<usize> {
+        let members = self.family_indices(family_key);
+        members
+            .iter()
+            .copied()
+            .find(|&index| {
+                let note = &self.notes[index];
+                !note.draft_id.is_empty()
+                    && note.draft_id == note.family
+                    && note.family == family_key
+            })
+            .or_else(|| {
+                members
+                    .iter()
+                    .copied()
+                    .find(|&index| self.notes[index].parent.is_none())
+            })
+            .or_else(|| members.first().copied())
+    }
+
+    /// Families shown inside one folder: (main note index, branch count).
+    pub fn families_in_folder(&self, folder: &str) -> Vec<(usize, usize)> {
+        let mut families: Vec<String> = Vec::new();
+        for note in &self.notes {
+            let key = note.family_key();
+            if !families.contains(&key) {
+                families.push(key);
+            }
+        }
+        let mut rows = Vec::new();
+        for family in families {
+            let Some(main) = self.family_main_index(&family) else {
+                continue;
+            };
+            if self.notes[main].folder != folder {
+                continue;
+            }
+            let count = self.family_indices(&family).len();
+            rows.push((main, count));
+        }
+        rows
+    }
+
+    /// Move the active family's notes in this folder to another folder. Draft IDs,
+    /// metadata and snapshots stay intact; existing files are never overwritten.
+    pub fn move_active_to_folder(&mut self, folder: &str) -> bool {
+        self.flush_active();
+        let Some(note) = self.notes.get(self.active) else {
+            return false;
+        };
+        let family = note.family_key();
+        let from = note.folder.clone();
+        if from == folder {
+            return false;
+        }
+        let Some(workspace) = self.workspace.as_ref() else {
+            return false;
+        };
+        let drafts = match workspace.movable_note(&family, &from) {
+            Ok(drafts) => drafts,
+            Err(error) => {
+                eprintln!("Matilde: could not read notes to move: {error}");
+                return false;
+            }
+        };
+        if drafts.is_empty() {
+            return false;
+        }
+        let moves = match workspace.move_drafts_native(&drafts, folder) {
+            Ok(moves) => moves,
+            Err(error) => {
+                eprintln!("Matilde: could not move note: {error}");
+                return false;
+            }
+        };
+        for note in &mut self.notes {
+            if let Some(path) = moves.get(&note.draft_id) {
+                note.path = path.clone();
+                note.folder = folder.to_string();
+            }
+        }
+        self.collapsed_folders.remove(folder);
+        true
+    }
+
+    /// Move the active note's Markdown file to native Trash. Children survive and stay
+    /// in the workspace; snapshots are untouched.
+    pub fn trash_active(&mut self) -> bool {
+        if self.active >= self.notes.len() {
+            return false;
+        }
+        self.flush_active();
+        self.close_comparison();
+        let draft_id = self.notes[self.active].draft_id.clone();
+        if draft_id.is_empty() {
+            return false;
+        }
+        let Some(workspace) = self.workspace.as_ref() else {
+            return false;
+        };
+        let draft = match workspace.draft(&draft_id) {
+            Ok(Some(draft)) => draft,
+            Ok(None) => return false,
+            Err(error) => {
+                eprintln!("Matilde: could not load note for Trash: {error}");
+                return false;
+            }
+        };
+        if let Err(error) = workspace.trash_draft(&draft) {
+            eprintln!("Matilde: could not move note to Trash: {error}");
+            return false;
+        }
+        let removed = self.active;
+        self.notes.remove(removed);
+        for note in &mut self.notes {
+            if note.parent.as_deref() == Some(draft_id.as_str()) {
+                note.parent = draft.parent.clone();
+            }
+        }
+        self.switcher_open = false;
+        if self.notes.is_empty() {
+            self.active = 0;
+            self.screen = Screen::Home;
+        } else {
+            self.active = removed.min(self.notes.len() - 1);
+            self.screen = Screen::Editor;
+        }
+        true
+    }
+
+    /// Snapshot the active draft, create a uniquely named sibling branch, and open it.
+    pub fn branch_active(&mut self) -> Option<usize> {
+        self.flush_active();
+        self.close_comparison();
+        let draft_id = self.notes.get(self.active)?.draft_id.clone();
+        if draft_id.is_empty() {
+            return None;
+        }
+        let body = self.notes[self.active].body.text.clone();
+        let workspace = self.workspace.as_ref()?;
+        let source = workspace.draft(&draft_id).ok().flatten()?;
+        let child = match workspace.branch(&source, &body) {
+            Ok(child) => child,
+            Err(error) => {
+                eprintln!("Matilde: could not branch draft: {error}");
+                return None;
+            }
+        };
+        let id = self.next_id;
+        let now = now_seconds();
+        let note = match note_for_draft(id, workspace, child, now) {
+            Ok(note) => note,
+            Err(error) => {
+                eprintln!("Matilde: could not open new branch: {error}");
+                return None;
+            }
+        };
+        let folder = note.folder.clone();
+        self.next_id = id + 1;
+        self.notes.insert(0, note);
+        self.active = 0;
+        self.screen = Screen::Editor;
+        self.palette_open = false;
+        self.switcher_open = false;
+        self.collapsed_folders.remove(&folder);
         Some(id)
     }
 
@@ -735,6 +965,27 @@ fn flush_note(workspace: &Workspace, note: &mut Note) -> Result<(), WorkspaceErr
     Ok(())
 }
 
+fn note_for_draft(
+    id: usize,
+    workspace: &Workspace,
+    draft: Draft,
+    now: f64,
+) -> Result<Note, WorkspaceError> {
+    let body = workspace.read(&draft)?;
+    let untitled = workspace
+        .state(&format!("untitled:{}", draft.id))?
+        .as_deref()
+        == Some("true");
+    let title = if untitled {
+        String::new()
+    } else {
+        draft.title()
+    };
+    let mut note = Note::from_draft(id, draft, title, body, untitled, now);
+    note.refresh_disk_stamp(workspace);
+    Ok(note)
+}
+
 fn newest_first(left: &Note, right: &Note) -> std::cmp::Ordering {
     let left_time = left.edited_at.unwrap_or(0.0);
     let right_time = right.edited_at.unwrap_or(0.0);
@@ -759,11 +1010,20 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     if state.flush_if_due(now) {
         redraw = true;
     }
+    if let Some(due) = state.observe_comparison_edits(now) {
+        tx.wake_at_key(COMPARISON_WAKE, due);
+    }
+    if state.flush_comparison_if_due(now) {
+        redraw = true;
+    }
 
     if now >= state.next_external_check {
         state.next_external_check = now + EXTERNAL_CHECK_INTERVAL;
         tx.wake_at_key(EXTERNAL_WAKE, state.next_external_check);
         if state.check_external_changes() {
+            redraw = true;
+        }
+        if state.check_comparison_external() {
             redraw = true;
         }
     }
@@ -791,6 +1051,7 @@ fn sample_note(
         path: String::new(),
         folder: String::new(),
         family: String::new(),
+        parent: None,
         title: TextEdit::new(title),
         goal: TextEdit::new(goal),
         body: body_edit(body),
@@ -977,7 +1238,7 @@ mod tests {
             .iter()
             .position(|note| note.draft_id == first.id)
             .unwrap();
-        let second_index = state
+        let _second_index = state
             .notes
             .iter()
             .position(|note| note.draft_id == second.id)

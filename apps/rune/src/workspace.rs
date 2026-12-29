@@ -84,7 +84,7 @@ impl From<rusqlite::Error> for WorkspaceError {
 
 pub type Result<T> = std::result::Result<T, WorkspaceError>;
 
-fn message(text: impl Into<String>) -> WorkspaceError {
+pub(crate) fn message(text: impl Into<String>) -> WorkspaceError {
     WorkspaceError::Message(text.into())
 }
 
@@ -245,7 +245,7 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<()> {
     write_atomic(path, &bytes)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| message("The file has no parent folder."))?;
@@ -561,8 +561,8 @@ fn table_count(connection: &Connection, table: &str) -> rusqlite::Result<i64> {
 }
 
 pub struct Workspace {
-    root: PathBuf,
-    db: Connection,
+    pub(crate) root: PathBuf,
+    pub(crate) db: Connection,
     #[allow(dead_code)]
     store: WorkspaceStore,
 }
@@ -809,7 +809,7 @@ impl Workspace {
         raw.map(|draft| self.dated(draft)).transpose()
     }
 
-    fn dated(&self, mut draft: Draft) -> Result<Draft> {
+    pub(crate) fn dated(&self, mut draft: Draft) -> Result<Draft> {
         // A stale metadata row for a path that is no longer valid (for example a file
         // replaced by a symlink) must not break loading the rest of the workspace.
         let meta = self

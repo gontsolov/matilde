@@ -4,10 +4,14 @@
 
 #![forbid(unsafe_code)]
 
+mod branching;
+mod comparison;
 mod editor_rules;
+mod folders;
 mod markdown;
 mod model;
 mod theme;
+mod trash;
 mod workspace;
 
 use rune::text::FontFace;
@@ -16,15 +20,23 @@ use rune::{
     Tx, col, el, row, text, text_input,
 };
 
+use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
 use crate::markdown::style_markdown;
 use crate::model::{Note, Screen, State, note_title_label, poll_state, sidebar_goal_label};
+use crate::trash::should_trash_on_shortcut;
 use crate::theme::{
     BUTTON_MOTION, CARD_MOTION, NEWSREADER_ITALIC, NEWSREADER_ROMAN, Paper, SIDEBAR_MOTION, serif,
     ui_font,
 };
 
 fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if should_trash_on_shortcut(ev, s.sidebar_focused) {
+        if s.screen == Screen::Editor {
+            s.trash_active();
+        }
+        return true;
+    }
     if ev.is_command('k') {
         s.palette_open = !s.palette_open;
         if s.palette_open {
@@ -47,6 +59,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         if s.palette_open {
             s.palette_open = false;
+            return true;
+        }
+        if s.switcher_open {
+            s.switcher_open = false;
             return true;
         }
         if s.screen == Screen::Editor {
@@ -212,26 +228,22 @@ fn editor_view(s: &State, p: Paper) -> El {
 
     // Collapsible Linear-style sidebar (smooth zero-bounce spring)
     let sidebar_w = if s.sidebar_open { 252.0 } else { 0.0 };
-    let mut sidebar_list = col().w_full().gap(2.0).px(10.0);
+    let mut sidebar_list = col().w_full().gap(2.0).px(10.0).pb(16.0);
     for folder in &s.folders {
-        let is_root = folder.is_empty();
-        sidebar_list = sidebar_list.child(
-            text(if is_root {
-                "NOTES".to_string()
-            } else {
-                folder.clone()
-            })
-            .font(ui_font(10.5, 600.0).tracking(if is_root { 0.8 } else { 0.2 }))
-            .color(p.muted.alpha(0.8))
-            .px(10.0)
-            .pt(if is_root { 8.0 } else { 12.0 })
-            .pb(6.0),
-        );
-        for (i, note) in s.notes.iter().enumerate() {
-            if note.folder != *folder {
-                continue;
-            }
-            sidebar_list = sidebar_list.child(sidebar_note_row(i, note, i == active_idx, p));
+        let collapsed = s.is_folder_collapsed(folder);
+        sidebar_list = sidebar_list.child(folder_header(s, folder, collapsed, p));
+        if collapsed {
+            continue;
+        }
+        for (main_index, count) in s.families_in_folder(folder) {
+            let note = &s.notes[main_index];
+            sidebar_list = sidebar_list.child(sidebar_family_row(
+                main_index,
+                note,
+                count,
+                main_index == active_idx,
+                p,
+            ));
         }
     }
 
@@ -249,7 +261,10 @@ fn editor_view(s: &State, p: Paper) -> El {
             s.palette_open = true;
             s.palette_query = TextEdit::new("");
         }))
-        .child(icon_pill("+", p, |s, tx| s.create_note(tx)));
+        .child(icon_pill("+", p, |s, tx| {
+            s.sidebar_focused = true;
+            s.create_note(tx);
+        }));
 
     let sidebar = col()
         .key("sidebar")
@@ -270,7 +285,297 @@ fn editor_view(s: &State, p: Paper) -> El {
                 .min_h(0.0),
         );
 
-    // Main paper surface (matched to the Home card for shared-element glide)
+    let mut screen = row()
+        .key("editor-screen")
+        .w_full()
+        .h_full()
+        .child(sidebar)
+        .child(paper_stage(s, active_idx, active_note, p));
+
+    if s.comparison.is_some() {
+        screen = screen.child(comparison_pane(s, p));
+    }
+    screen
+}
+
+fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
+    let is_root = folder.is_empty();
+    let label = if is_root {
+        "NOTES".to_string()
+    } else {
+        folder.to_uppercase()
+    };
+    let chevron = if collapsed { "▸" } else { "▾" };
+    let toggle_folder = folder.to_string();
+    let hover_folder = folder.to_string();
+
+    let toggle = row()
+        .key(format!("folder-toggle-{folder}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .center_y()
+        .gap(5.0)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State| {
+            s.sidebar_focused = true;
+            s.toggle_folder(&toggle_folder);
+        })
+        .child(
+            text(chevron)
+                .font(ui_font(9.5, 500.0))
+                .color(p.muted.alpha(0.65)),
+        )
+        .child(
+            text(label)
+                .font(ui_font(10.5, if is_root { 600.0 } else { 500.0 })
+                    .tracking(if is_root { 0.8 } else { 0.2 }))
+                .color(p.muted.alpha(0.85))
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+
+    let mut header = row()
+        .key(format!("folder-row-{folder}"))
+        .w_full()
+        .center_y()
+        .gap(4.0)
+        .px(8.0)
+        .pt(if is_root { 8.0 } else { 10.0 })
+        .pb(4.0)
+        .radius(6.0)
+        .hover(p.ink.alpha(0.04))
+        .on_hover_change(move |s: &mut State, inside, _tx| {
+            if inside {
+                s.hover_folder = Some(hover_folder.clone());
+            } else if s.hover_folder.as_deref() == Some(hover_folder.as_str()) {
+                s.hover_folder = None;
+            }
+        })
+        .child(toggle);
+
+    if s.hover_folder.as_deref() == Some(folder) {
+        let folder_for_add = folder.to_string();
+        header = header.child(
+            el().key(format!("folder-add-{folder}"))
+                .px(5.0)
+                .py(1.0)
+                .radius(5.0)
+                .hover(p.ink.alpha(0.09))
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.sidebar_focused = true;
+                    let folder = folder_for_add.clone();
+                    s.create_note_in_folder(&folder, tx);
+                })
+                .child(
+                    text("+")
+                        .font(ui_font(12.0, 500.0))
+                        .color(p.muted.alpha(0.85)),
+                ),
+        );
+    }
+    header
+}
+
+fn sidebar_family_row(
+    index: usize,
+    note: &Note,
+    branch_count: usize,
+    selected: bool,
+    p: Paper,
+) -> El {
+    let title = note_title_label(&note.title.text);
+    let subtitle = sidebar_goal_label(&note.goal.text);
+    let mut title_row = row()
+        .w_full()
+        .center_y()
+        .gap(6.0)
+        .child(
+            text(title)
+                .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
+                .color(p.ink)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+    if branch_count > 1 {
+        title_row = title_row.child(
+            text(branch_count.to_string())
+                .font(ui_font(10.5, 500.0))
+                .color(p.muted)
+                .px(5.5)
+                .py(1.0)
+                .radius(999.0)
+                .fill(p.ink.alpha(0.06)),
+        );
+    }
+    col()
+        .key(format!("sb-note-{}", note.id))
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(3.0)
+        .radius(8.0)
+        .fill(if selected {
+            p.ink.alpha(0.07)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.ink.alpha(0.045))
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State| {
+            s.sidebar_focused = true;
+            s.open_note(index);
+        })
+        .child(title_row)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(subtitle)
+                        .font(ui_font(12.0, 400.0))
+                        .color(p.muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(note.edited.clone())
+                        .font(ui_font(11.5, 400.0))
+                        .color(p.muted),
+                ),
+        )
+}
+
+fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El {
+    let family_key = active_note.family_key();
+    let members = s.family_indices(&family_key);
+    let count = members.len().max(1);
+    let position = members
+        .iter()
+        .position(|member| *member == active_idx)
+        .unwrap_or(0)
+        + 1;
+    let label = format!("Draft {position} of {count}");
+    let open = s.switcher_open && count > 1;
+
+    let switcher = el()
+        .key("draft-switcher")
+        .px(8.0)
+        .py(4.0)
+        .radius(6.0)
+        .hover(p.ink.alpha(0.06))
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State| {
+            if s.notes.len() > 1 {
+                let current = s.active.min(s.notes.len().saturating_sub(1));
+                let key = s.notes[current].family_key();
+                if s.family_indices(&key).len() > 1 {
+                    s.switcher_open = !s.switcher_open;
+                }
+            }
+        })
+        .child(
+            row()
+                .center_y()
+                .gap(4.0)
+                .child(
+                    text(label)
+                        .font(ui_font(12.0, 500.0))
+                        .color(p.muted),
+                )
+                .child(
+                    text(if open { "▴" } else { "▾" })
+                        .font(ui_font(9.0, 500.0))
+                        .color(p.muted.alpha(0.75)),
+                ),
+        );
+
+    let branch_button = el()
+        .key("draft-branch")
+        .px(9.0)
+        .py(4.0)
+        .radius(6.0)
+        .fill(p.ink.alpha(0.05))
+        .hover(p.ink.alpha(0.09))
+        .press_scale(0.97)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .on_press(|s: &mut State, _tx| {
+            s.sidebar_focused = false;
+            s.branch_active();
+        })
+        .child(
+            text("Branch")
+                .font(ui_font(12.0, 500.0))
+                .color(p.ink.alpha(0.78)),
+        );
+
+    let mut controls = col()
+        .key("draft-controls")
+        .w_full()
+        .gap(8.0)
+        .pb(6.0)
+        .child(row().w_full().center_y().gap(6.0).child(switcher).child(branch_button));
+
+    if open {
+        let mut list = col()
+            .key("draft-switcher-list")
+            .w_full()
+            .padding(6.0)
+            .gap(2.0)
+            .radius(10.0)
+            .fill(p.card)
+            .border(1.0, p.hairline)
+            .shadow(6.0, 18.0, p.shadow.alpha(0.5));
+        for member in members {
+            let note = &s.notes[member];
+            let is_current = member == active_idx;
+            let title = note_title_label(&note.title.text);
+            list = list.child(
+                row()
+                    .key(format!("switcher-row-{member}"))
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(6.0)
+                    .fill(if is_current {
+                        p.ink.alpha(0.06)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(p.ink.alpha(0.05))
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut State| {
+                        s.sidebar_focused = false;
+                        s.open_note(member);
+                    })
+                    .child(
+                        text(title)
+                            .font(ui_font(12.5, if is_current { 600.0 } else { 400.0 }))
+                            .color(p.ink)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(
+                        text(if is_current { "Current" } else { "" })
+                            .font(ui_font(10.5, 500.0))
+                            .color(p.muted),
+                    ),
+            );
+        }
+        controls = controls.child(list);
+    }
+    controls
+}
+
+fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El {
     let title_input = text_input(&active_note.title, serif(31.0, 600.0, 38.0))
         .key(format!("title-{}", active_note.id))
         .label("Title")
@@ -279,6 +584,11 @@ fn editor_view(s: &State, p: Paper) -> El {
         .w_full()
         .color(p.ink)
         .caret(p.accent, p.accent.alpha(0.20))
+        .on_focus_change(|s: &mut State, focused, _tx| {
+            if focused {
+                s.sidebar_focused = false;
+            }
+        })
         .on_edit(move |s: &mut State| &mut s.notes[active_idx].title);
 
     let goal_row = row()
@@ -299,6 +609,11 @@ fn editor_view(s: &State, p: Paper) -> El {
                 .grow(1.0)
                 .color(p.muted)
                 .caret(p.accent, p.accent.alpha(0.20))
+                .on_focus_change(|s: &mut State, focused, _tx| {
+                    if focused {
+                        s.sidebar_focused = false;
+                    }
+                })
                 .on_edit(move |s: &mut State| &mut s.notes[active_idx].goal),
         );
 
@@ -317,17 +632,23 @@ fn editor_view(s: &State, p: Paper) -> El {
         .min_h(520.0)
         .color(p.ink)
         .caret(p.accent, p.accent.alpha(0.20))
+        .on_focus_change(|s: &mut State, focused, _tx| {
+            if focused {
+                s.sidebar_focused = false;
+            }
+        })
         .on_edit(move |s: &mut State| &mut s.notes[active_idx].body)
         .on_input_key(move |s: &mut State, ev, _tx| {
             handle_editor_key(&mut s.notes[active_idx].body, ev)
         });
 
     let writing_column = col()
-        .w(640.0)
+        .w_full()
         .max_w(640.0)
-        .pt(72.0)
+        .pt(58.0)
         .pb(120.0)
         .gap(14.0)
+        .child(draft_controls(s, active_idx, active_note, p))
         .child(title_input)
         .child(goal_row)
         .child(el().w_full().h(6.0))
@@ -361,6 +682,12 @@ fn editor_view(s: &State, p: Paper) -> El {
         }
     };
 
+    let compare_label = if s.comparison.is_some() {
+        "Compare ✓"
+    } else {
+        "Compare"
+    };
+
     let top_bar = row()
         .key("editor-top-bar")
         .w_full()
@@ -389,6 +716,12 @@ fn editor_view(s: &State, p: Paper) -> El {
         .child(
             row()
                 .gap(6.0)
+                .child(icon_pill(compare_label, p, |s, _tx| {
+                    s.toggle_comparison();
+                }))
+                .child(icon_pill("Trash", p, |s, _tx| {
+                    s.trash_active();
+                }))
                 .child(icon_pill(
                     if s.margin_open {
                         "Hide Margin"
@@ -412,7 +745,7 @@ fn editor_view(s: &State, p: Paper) -> El {
         .inert()
         .pin(Some(0.0), None, Some(0.0), Some(0.0));
 
-    let paper_stage = el()
+    el()
         .key(format!("paper-stage-{}", active_note.id))
         .matched(format!("note-surface-{}", active_note.id))
         .grow(1.0)
@@ -422,60 +755,136 @@ fn editor_view(s: &State, p: Paper) -> El {
         .motion(CARD_MOTION)
         .child(scroll_canvas)
         .child(top_bar)
-        .child(bottom_fade);
-
-    row()
-        .key("editor-screen")
-        .w_full()
-        .h_full()
-        .child(sidebar)
-        .child(paper_stage)
+        .child(bottom_fade)
 }
 
-fn sidebar_note_row(index: usize, note: &Note, selected: bool, p: Paper) -> El {
-    let title = note_title_label(&note.title.text);
-    let subtitle = sidebar_goal_label(&note.goal.text);
-    col()
-        .key(format!("sb-note-{}", note.id))
+fn comparison_pane(s: &State, p: Paper) -> El {
+    let Some(comparison) = s.comparison.as_ref() else {
+        return el();
+    };
+    let header = row()
+        .key("comparison-header")
         .w_full()
-        .px(8.0)
-        .py(8.0)
-        .gap(4.0)
-        .radius(8.0)
-        .fill(if selected {
-            p.ink.alpha(0.07)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(p.ink.alpha(0.045))
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut State| s.open_note(index))
-        .child(
-            text(title)
-                .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
-                .color(p.ink)
-                .w_full()
-                .truncate(),
-        )
+        .h(48.0)
+        .px(18.0)
+        .center_y()
+        .justify_between()
+        .window_drag()
         .child(
             row()
-                .w_full()
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text(subtitle)
-                        .font(ui_font(12.0, 400.0))
-                        .color(p.muted)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
+                    text("COMPARING")
+                        .font(ui_font(10.0, 600.0).tracking(0.8))
+                        .color(p.muted.alpha(0.7)),
                 )
                 .child(
-                    text(note.edited.clone())
-                        .font(ui_font(11.5, 400.0))
-                        .color(p.muted),
+                    text(comparison.title.clone())
+                        .font(serif(14.0, 500.0, 18.0))
+                        .color(p.muted)
+                        .max_w(240.0)
+                        .truncate(),
                 ),
         )
+        .child(
+            row()
+                .gap(6.0)
+                .child(icon_pill("Switch", p, |s, _tx| {
+                    s.cycle_comparison();
+                }))
+                .child(icon_pill("Close", p, |s, _tx| {
+                    s.close_comparison();
+                })),
+        );
+
+    let title = text(comparison.title.clone())
+        .font(serif(26.0, 600.0, 32.0))
+        .color(p.ink)
+        .w_full()
+        .wrap();
+    let goal = if comparison.goal.trim().is_empty() {
+        None
+    } else {
+        Some(
+            text(comparison.goal.clone())
+                .font(serif(14.5, 400.0, 21.0).italic())
+                .color(p.muted)
+                .w_full()
+                .wrap(),
+        )
+    };
+
+    let body_caret = comparison.body.focused.then(|| comparison.body.range());
+    let styled = style_markdown(&comparison.body.text, body_caret, p);
+    let body_input = text_input(&comparison.body, serif(18.0, 400.0, 29.0))
+        .key(format!("comparison-body-{}", comparison.draft_id))
+        .label("Comparison editor")
+        .placeholder("Start writing…", p.muted.alpha(0.45))
+        .return_inserts_newline(true)
+        .spans(styled.spans)
+        .conceal(styled.conceal)
+        .replace_ranges(styled.replacements)
+        .w_full()
+        .min_h(480.0)
+        .color(p.ink)
+        .caret(p.accent, p.accent.alpha(0.20))
+        .on_focus_change(|s: &mut State, focused, _tx| {
+            if focused {
+                s.sidebar_focused = false;
+            }
+        })
+        .on_edit(|s: &mut State| &mut s.comparison.as_mut().unwrap().body)
+        .on_input_key(|s: &mut State, ev, _tx| {
+            if let Some(comparison) = s.comparison.as_mut() {
+                handle_editor_key(&mut comparison.body, ev)
+            } else {
+                false
+            }
+        });
+
+    let mut column = col()
+        .w_full()
+        .max_w(640.0)
+        .pt(54.0)
+        .pb(120.0)
+        .gap(12.0)
+        .child(title);
+    if let Some(goal) = goal {
+        column = column.child(goal);
+    }
+    column = column
+        .child(el().w_full().h(4.0))
+        .child(body_input);
+
+    let scroll = el()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(row().w_full().justify_center().items_start().px(28.0).child(column));
+
+    let mut pane = col()
+        .key("comparison-pane")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .fill(p.bg)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline)
+        .motion(CARD_MOTION)
+        .child(header);
+
+    if let Some(error) = &comparison.error {
+        pane = pane.child(
+            el().px(22.0).py(8.0).child(
+                text(error.clone())
+                    .font(ui_font(11.5, 400.0))
+                    .color(p.accent)
+                    .wrap(),
+            ),
+        );
+    }
+    pane.child(scroll)
 }
 
 fn margin_column(s: &State, note: &Note, p: Paper) -> El {
@@ -594,6 +1003,37 @@ fn margin_column(s: &State, note: &Note, p: Paper) -> El {
     cards
 }
 
+fn command_matches(query: &str, label: &str) -> bool {
+    query.is_empty() || label.to_lowercase().contains(query)
+}
+
+fn palette_command(
+    key: String,
+    label: String,
+    hint: &str,
+    accent: bool,
+    p: Paper,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .px(12.0)
+        .py(9.0)
+        .radius(8.0)
+        .justify_between()
+        .center_y()
+        .hover(p.ink.alpha(0.06))
+        .cursor(Cursor::Pointer)
+        .on_press(on_press)
+        .child(
+            text(label)
+                .font(ui_font(13.5, 500.0))
+                .color(if accent { p.accent } else { p.ink }),
+        )
+        .child(text(hint.to_string()).font(ui_font(11.5, 400.0)).color(p.muted))
+}
+
 fn palette_overlay(s: &State, p: Paper) -> El {
     let q = s.palette_query.text.to_lowercase();
 
@@ -662,6 +1102,99 @@ fn palette_overlay(s: &State, p: Paper) -> El {
                 )
                 .child(text("Paper").font(ui_font(11.5, 400.0)).color(p.muted)),
         );
+
+    if command_matches(&q, "Branch Draft") {
+        results = results.child(palette_command(
+            "pal-branch".into(),
+            "Branch Draft".into(),
+            "Snapshot & duplicate",
+            true,
+            p,
+            |s, _tx| {
+                s.branch_active();
+                s.palette_open = false;
+            },
+        ));
+    }
+    let active_folder = s
+        .notes
+        .get(s.active)
+        .map(|note| note.folder.clone())
+        .unwrap_or_default();
+    for folder in &s.folders {
+        if *folder == active_folder {
+            continue;
+        }
+        let label = if folder.is_empty() {
+            "Move to Top Level".to_string()
+        } else {
+            format!("Move to {folder}")
+        };
+        if command_matches(&q, &label) {
+            let target = folder.clone();
+            results = results.child(palette_command(
+                format!("pal-move-{folder}"),
+                label,
+                "Move note",
+                false,
+                p,
+                move |s, _tx| {
+                    s.move_active_to_folder(&target);
+                    s.palette_open = false;
+                },
+            ));
+        }
+    }
+    if command_matches(&q, "Move to Trash") {
+        results = results.child(palette_command(
+            "pal-trash".into(),
+            "Move to Trash".into(),
+            "⌘⌫ in sidebar",
+            false,
+            p,
+            |s, _tx| {
+                s.trash_active();
+                s.palette_open = false;
+            },
+        ));
+    }
+    let compare_label = if s.comparison.is_some() {
+        "Close Comparison"
+    } else {
+        "Compare Draft"
+    };
+    if command_matches(&q, compare_label) {
+        results = results.child(palette_command(
+            "pal-compare-toggle".into(),
+            compare_label.into(),
+            "Side by side",
+            false,
+            p,
+            |s, _tx| {
+                s.toggle_comparison();
+                s.palette_open = false;
+            },
+        ));
+    }
+    for (index, note) in s.notes.iter().enumerate() {
+        if index == s.active {
+            continue;
+        }
+        let label = format!("Compare with {}", note_title_label(&note.title.text));
+        if command_matches(&q, &label) {
+            results = results.child(palette_command(
+                format!("pal-compare-{index}"),
+                label,
+                "Open side by side",
+                false,
+                p,
+                move |s, _tx| {
+                    s.open_comparison_for(index);
+                    s.palette_open = false;
+                },
+            ));
+        }
+    }
 
     let panel = col()
         .key("palette-panel")
@@ -760,6 +1293,45 @@ fn init_state() -> State {
 
 fn flush_on_exit(s: &mut State, _tx: &mut Tx) {
     s.flush_active();
+    s.close_comparison();
+}
+
+fn folders_scene() -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.folders = vec![String::new(), "Essays".into(), "Notes".into()];
+    state.notes[0].folder = "Essays".into();
+    state.notes[1].folder = "Notes".into();
+    state.notes[2].folder = "Essays".into();
+    state.active = 0;
+    state.hover_folder = Some("Notes".into());
+    state.theme_override = Some(false);
+    state
+}
+
+fn switcher_scene() -> State {
+    let mut state = folders_scene();
+    state.notes[0].family = "berlin".into();
+    state.notes[1].family = "berlin".into();
+    state.notes[1].parent = Some("sample-berlin".into());
+    state.notes[1].title = TextEdit::new("Why I Love Berlin in November — Alternative 2");
+    state.notes[1].goal = TextEdit::new("Try a colder, quieter opening");
+    state.active = 1;
+    state.switcher_open = true;
+    state.hover_folder = None;
+    state
+}
+
+fn comparison_scene(dark: bool) -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.active = 0;
+    state.folders = vec![String::new(), "Essays".into()];
+    state.notes[0].folder = "Essays".into();
+    state.notes[1].folder = "Essays".into();
+    state.comparison = Some(Comparison::from_note(&state.notes[1]));
+    state.theme_override = Some(dark);
+    state
 }
 
 fn main() {
@@ -789,6 +1361,18 @@ fn main() {
                 s.screen = Screen::Editor;
                 s.palette_open = true;
                 s.theme_override = Some(false);
+            }),
+            ("folders", |s| {
+                *s = folders_scene();
+            }),
+            ("switcher", |s| {
+                *s = switcher_scene();
+            }),
+            ("comparison", |s| {
+                *s = comparison_scene(false);
+            }),
+            ("comparison-dark", |s| {
+                *s = comparison_scene(true);
             }),
         ],
         poll: Some(poll_state),
