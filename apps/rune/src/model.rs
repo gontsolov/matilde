@@ -231,6 +231,9 @@ pub struct State {
     pub hover_folder: Option<String>,
     pub sidebar_focused: bool,
     pub switcher_open: bool,
+    pub assist_menu_open: bool,
+    pub more_menu_open: bool,
+    pub toolbar_dimmed: bool,
     pub comparison: Option<Comparison>,
     pub sidebar_open: bool,
     #[allow(dead_code)]
@@ -421,6 +424,9 @@ impl State {
             hover_folder: None,
             sidebar_focused: false,
             switcher_open: false,
+            assist_menu_open: false,
+            more_menu_open: false,
+            toolbar_dimmed: false,
             comparison: None,
             sidebar_open: true,
             margin_open: true,
@@ -453,6 +459,9 @@ impl State {
             hover_folder: None,
             sidebar_focused: false,
             switcher_open: false,
+            assist_menu_open: false,
+            more_menu_open: false,
+            toolbar_dimmed: false,
             comparison: None,
             sidebar_open: true,
             margin_open: true,
@@ -547,6 +556,9 @@ impl State {
             self.screen = Screen::Editor;
             self.palette_open = false;
             self.switcher_open = false;
+            self.assist_menu_open = false;
+            self.more_menu_open = false;
+            self.toolbar_dimmed = false;
             self.assist_bind_active();
             self.stash_bind_active();
             if let Some(session) = self.session.active.as_mut() {
@@ -564,6 +576,9 @@ impl State {
         self.screen = Screen::Home;
         self.palette_open = false;
         self.switcher_open = false;
+        self.assist_menu_open = false;
+        self.more_menu_open = false;
+        self.toolbar_dimmed = false;
         if let Some(session) = self.session.active.as_mut() {
             session.pause(now_seconds());
         }
@@ -618,6 +633,9 @@ impl State {
         self.screen = Screen::Editor;
         self.palette_open = false;
         self.switcher_open = false;
+        self.assist_menu_open = false;
+        self.more_menu_open = false;
+        self.toolbar_dimmed = false;
         self.collapsed_folders.remove(folder);
         self.assist_bind_active();
         self.stash_bind_active();
@@ -767,6 +785,9 @@ impl State {
             }
         }
         self.switcher_open = false;
+        self.assist_menu_open = false;
+        self.more_menu_open = false;
+        self.toolbar_dimmed = false;
         if self.notes.is_empty() {
             self.active = 0;
             self.screen = Screen::Home;
@@ -813,6 +834,9 @@ impl State {
         self.screen = Screen::Editor;
         self.palette_open = false;
         self.switcher_open = false;
+        self.assist_menu_open = false;
+        self.more_menu_open = false;
+        self.toolbar_dimmed = false;
         self.collapsed_folders.remove(&folder);
         self.assist_bind_active();
         self.stash_bind_active();
@@ -875,6 +899,9 @@ impl State {
         }
         let _ = self.observe_assist_changes(now);
         if observed {
+            self.toolbar_dimmed = true;
+            self.assist_menu_open = false;
+            self.more_menu_open = false;
             let due = now + AUTOSAVE_DEBOUNCE;
             self.autosave_due = Some(due);
             Some(due)

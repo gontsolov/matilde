@@ -114,6 +114,11 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
+        if s.assist_menu_open || s.more_menu_open {
+            s.assist_menu_open = false;
+            s.more_menu_open = false;
+            return true;
+        }
         if s.stash.is_open {
             s.stash_close(tx);
             return true;
@@ -380,8 +385,11 @@ fn editor_view(s: &State, p: Paper) -> El {
             )),
     );
     for folder in &s.folders {
-        let collapsed = s.is_folder_collapsed(folder);
-        sidebar_list = sidebar_list.child(folder_header(s, folder, collapsed, p));
+        let is_root = folder.is_empty();
+        let collapsed = !is_root && s.is_folder_collapsed(folder);
+        if !is_root {
+            sidebar_list = sidebar_list.child(folder_header(s, folder, collapsed, p));
+        }
         if collapsed {
             continue;
         }
@@ -422,6 +430,63 @@ fn editor_view(s: &State, p: Paper) -> El {
             |s, _tx| s.sidebar_open = !s.sidebar_open,
         ));
 
+    let dark = p.preset == shaders::PaperPreset::Sumi;
+    let sidebar_footer = row()
+        .key("sidebar-footer")
+        .w_full()
+        .h(40.0)
+        .px(10.0)
+        .center_y()
+        .justify_between()
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline.alpha(0.75))
+        .child(
+            row()
+                .key("sidebar-settings")
+                .h(28.0)
+                .px(7.0)
+                .gap(6.0)
+                .center_y()
+                .radius(7.0)
+                .hover(p.ink.alpha(0.06))
+                .press_scale(0.97)
+                .motion(BUTTON_MOTION)
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State, _tx: &mut Tx| s.open_settings())
+                .child(icon(&icons::SETTINGS, 15.0).color(p.muted.alpha(0.85)))
+                .child(
+                    text("Settings")
+                        .font(ui_font(12.0, 500.0))
+                        .color(p.muted),
+                ),
+        )
+        .child(
+            row()
+                .center_y()
+                .gap(2.0)
+                .child(icon_button(
+                    &icons::CLOUD_LOCK,
+                    "Cloud Sync",
+                    28.0,
+                    15.5,
+                    p,
+                    |s, _tx| s.sync.open(),
+                ))
+                .child(icon_button(
+                    if dark { &icons::SUN } else { &icons::MOON },
+                    if dark {
+                        "Switch to light paper"
+                    } else {
+                        "Switch to dark paper"
+                    },
+                    28.0,
+                    15.5,
+                    p,
+                    move |s, _tx| {
+                        s.theme_override = Some(!dark);
+                    },
+                )),
+        );
+
     let sidebar = col()
         .key("sidebar")
         .w(sidebar_w)
@@ -439,7 +504,8 @@ fn editor_view(s: &State, p: Paper) -> El {
                 .scroll(ScrollSpec::default())
                 .grow(1.0)
                 .min_h(0.0),
-        );
+        )
+        .child(sidebar_footer);
 
     let mut screen = row()
         .key("editor-screen")
@@ -651,11 +717,15 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
 
     let branch_button = el()
         .key("draft-branch")
-        .px(9.0)
+        .px(if count > 1 { 9.0 } else { 6.0 })
         .py(4.0)
         .radius(6.0)
-        .fill(p.ink.alpha(0.05))
-        .hover(p.ink.alpha(0.09))
+        .fill(if count > 1 {
+            p.ink.alpha(0.05)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.ink.alpha(0.07))
         .press_scale(0.97)
         .motion(BUTTON_MOTION)
         .cursor(Cursor::Pointer)
@@ -666,17 +736,25 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
         .child(
             text("Branch")
                 .font(ui_font(12.0, 500.0))
-                .color(p.ink.alpha(0.78)),
+                .color(if count > 1 {
+                    p.ink.alpha(0.78)
+                } else {
+                    p.muted.alpha(0.68)
+                }),
         );
 
-    let mut controls = col().key("draft-controls").w_full().gap(8.0).pb(6.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(6.0)
-            .child(switcher)
-            .child(branch_button),
-    );
+    let mut top_row = row().w_full().center_y().gap(6.0);
+    if count > 1 {
+        top_row = top_row.child(switcher);
+    }
+    top_row = top_row.child(branch_button);
+
+    let mut controls = col()
+        .key("draft-controls")
+        .w_full()
+        .gap(8.0)
+        .pb(4.0)
+        .child(top_row);
 
     if open {
         let mut list = col()
@@ -870,12 +948,81 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
             ))
     };
 
+    let dimmed = s.toolbar_dimmed && !s.assist_menu_open && !s.more_menu_open;
+    let base_tint = if dimmed { p.muted.alpha(0.30) } else { p.muted };
+    let assist_tint = if s.assist_menu_open || s.assist.is_running() {
+        p.accent
+    } else {
+        base_tint
+    };
+    let stash_tint = if s.stash.is_open { p.accent } else { base_tint };
+    let more_tint = if s.more_menu_open { p.accent } else { base_tint };
+
+    let top_actions = row()
+        .key("editor-top-actions")
+        .gap(4.0)
+        .center_y()
+        .on_hover_change(|s: &mut State, inside, _tx| {
+            if inside {
+                s.toolbar_dimmed = false;
+            }
+        })
+        .child(quiet_icon_button(
+            if s.assist.is_running() {
+                &icons::PLAYER_STOP
+            } else if s.assist.quiet_error.is_some() {
+                &icons::MESSAGE_EXCLAMATION
+            } else {
+                &icons::SPARKLES
+            },
+            if let Some(error) = &s.assist.quiet_error {
+                error.as_str()
+            } else if s.assist.is_running() {
+                "Ask Matilde · Reviewing"
+            } else {
+                "Ask Matilde"
+            },
+            assist_tint,
+            s.assist_menu_open,
+            p,
+            |s, _tx| {
+                s.toolbar_dimmed = false;
+                s.more_menu_open = false;
+                s.switcher_open = false;
+                s.assist_menu_open = !s.assist_menu_open;
+            },
+        ))
+        .child(quiet_icon_button(
+            &icons::INBOX,
+            "Stash · ⇧⌘J",
+            stash_tint,
+            s.stash.is_open,
+            p,
+            |s, tx| {
+                s.toolbar_dimmed = false;
+                s.assist_menu_open = false;
+                s.more_menu_open = false;
+                s.stash_toggle(tx);
+            },
+        ))
+        .child(quiet_icon_button(
+            &icons::DOTS,
+            "More actions",
+            more_tint,
+            s.more_menu_open,
+            p,
+            |s, _tx| {
+                s.toolbar_dimmed = false;
+                s.assist_menu_open = false;
+                s.switcher_open = false;
+                s.more_menu_open = !s.more_menu_open;
+            },
+        ));
+
     let top_bar = el()
         .key("editor-top-bar")
         .w_full()
         .h(48.0)
-        .backdrop_blur(shaders::frosted_blur())
-        .gradient(p.frost_fill, p.bg.alpha(0.0))
         .window_drag()
         .child(
             row()
@@ -897,80 +1044,7 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
                             el()
                         }),
                 )
-                .child(
-                    row()
-                        .gap(6.0)
-                        .child(icon_button(
-                            &icons::MESSAGE_PLUS,
-                            "Add comment · ⇧⌘K",
-                            30.0,
-                            17.0,
-                            p,
-                            |s, tx| s.add_comment_shortcut(tx),
-                        ))
-                        .child(icon_button(
-                            if s.assist.is_running() {
-                                &icons::PLAYER_STOP
-                            } else if s.assist.quiet_error.is_some() {
-                                &icons::MESSAGE_EXCLAMATION
-                            } else {
-                                &icons::SPARKLES
-                            },
-                            if let Some(error) = &s.assist.quiet_error {
-                                error.as_str()
-                            } else if s.assist.is_running() {
-                                "Cancel review"
-                            } else {
-                                "Ask Matilde · Review now"
-                            },
-                            30.0,
-                            17.0,
-                            p,
-                            |s, _tx| s.toggle_review(),
-                        ))
-                        .child(icon_pill(
-                            if s.assist.automatic_paused {
-                                "Auto paused"
-                            } else {
-                                "Auto"
-                            },
-                            p,
-                            |s, _tx| s.toggle_automatic_pause(),
-                        ))
-                        .child(icon_button(
-                            &icons::HOURGLASS,
-                            "Ask Matilde history",
-                            30.0,
-                            17.0,
-                            p,
-                            |s, _tx| s.assist.history_open = true,
-                        ))
-                        .child(icon_button(
-                            &icons::INBOX,
-                            "Stash · ⇧⌘J",
-                            30.0,
-                            17.0,
-                            p,
-                            |s, tx| s.stash_toggle(tx),
-                        ))
-                        .child(icon_button(
-                            &icons::SETTINGS,
-                            "Settings",
-                            30.0,
-                            17.0,
-                            p,
-                            |s, _tx| s.open_settings(),
-                        ))
-                        .child(icon_pill(compare_label, p, |s, _tx| {
-                            s.toggle_comparison();
-                        }))
-                        .child(icon_pill("Trash", p, |s, _tx| {
-                            s.trash_active();
-                        }))
-                        .child(icon_pill("Theme", p, |s, _tx| {
-                            s.theme_override = Some(!s.theme_override.unwrap_or(false));
-                        })),
-                )
+                .child(top_actions)
                 .absolute(0.0, 0.0),
         )
         .absolute(0.0, 0.0);
@@ -990,6 +1064,12 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         ))
         .child(scroll_canvas)
         .child(top_bar);
+    if s.assist_menu_open {
+        stage = stage.child(assist_menu_popover(s, p));
+    }
+    if s.more_menu_open {
+        stage = stage.child(more_menu_popover(s, compare_label, p));
+    }
     if s.stash.is_open {
         stage = stage.child(stash::stash_panel(s, p));
     }
@@ -1044,6 +1124,192 @@ fn icon_button(
         .help(label)
         .on_press(on_press)
         .child(icon(glyph, glyph_size).color(p.muted))
+}
+
+fn quiet_icon_button(
+    glyph: &'static Icon,
+    label: &str,
+    tint: Color,
+    active: bool,
+    p: Paper,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    el()
+        .size(30.0, 30.0)
+        .center()
+        .radius(7.0)
+        .fill(if active {
+            p.ink.alpha(0.07)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.ink.alpha(0.06))
+        .press_scale(0.94)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .label(label)
+        .help(label)
+        .on_press(on_press)
+        .child(icon(glyph, 17.0).color(tint))
+}
+
+fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
+    el()
+        .key(key)
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|s: &mut State, _tx: &mut Tx| {
+            s.assist_menu_open = false;
+            s.more_menu_open = false;
+        })
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .pt(44.0)
+                .pr(right_inset)
+                .child(menu),
+        )
+}
+
+fn menu_item(
+    label: &str,
+    hint: &str,
+    destructive: bool,
+    p: Paper,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let mut item = row()
+        .w_full()
+        .px(10.0)
+        .py(6.5)
+        .radius(6.0)
+        .center_y()
+        .justify_between()
+        .gap(12.0)
+        .hover(p.ink.alpha(0.06))
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.assist_menu_open = false;
+            s.more_menu_open = false;
+            on_press(s, tx);
+        })
+        .child(
+            text(label)
+                .font(ui_font(12.5, 500.0))
+                .color(if destructive { p.accent } else { p.ink }),
+        );
+    if !hint.is_empty() {
+        item = item.child(
+            text(hint)
+                .font(ui_font(11.0, 500.0))
+                .color(p.muted.alpha(0.75)),
+        );
+    }
+    item
+}
+
+fn menu_divider(p: Paper) -> El {
+    el().w_full().h(1.0).my(3.0).fill(p.hairline)
+}
+
+fn assist_menu_popover(s: &State, p: Paper) -> El {
+    let review_label = if s.assist.is_running() {
+        "Cancel Review"
+    } else {
+        "Review Draft"
+    };
+    let auto_hint = if s.assist.automatic_paused {
+        "Paused"
+    } else {
+        "On"
+    };
+    let card = col()
+        .key("assist-menu-card")
+        .w(216.0)
+        .padding(5.0)
+        .gap(1.0)
+        .radius(10.0)
+        .fill(p.frost_fill)
+        .backdrop_blur(shaders::frosted_blur())
+        .border(1.0, p.hairline)
+        .shadow(8.0, 22.0, p.shadow.alpha(0.55))
+        .child(menu_item(review_label, "", false, p, |s, _tx| {
+            s.toggle_review();
+        }))
+        .child(menu_item("Auto-review", auto_hint, false, p, |s, _tx| {
+            s.toggle_automatic_pause();
+        }))
+        .child(menu_item("Review History", "", false, p, |s, _tx| {
+            s.assist.history_open = true;
+        }))
+        .child(menu_divider(p))
+        .child(menu_item("Ask Matilde Settings", "", false, p, |s, _tx| {
+            s.open_settings();
+        }));
+    top_menu_shell("assist-menu-shell", 84.0, card)
+}
+
+fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
+    let session_active = s.session.is_active();
+    let session_label = if session_active {
+        "End Writing Session"
+    } else {
+        "Start Writing Session"
+    };
+    let compare_title = if compare_label == "Compare" {
+        "Compare Drafts"
+    } else {
+        "Close Comparison"
+    };
+    let card = col()
+        .key("more-menu-card")
+        .w(224.0)
+        .padding(5.0)
+        .gap(1.0)
+        .radius(10.0)
+        .fill(p.frost_fill)
+        .backdrop_blur(shaders::frosted_blur())
+        .border(1.0, p.hairline)
+        .shadow(8.0, 22.0, p.shadow.alpha(0.55))
+        .child(menu_item("Add Comment", "⇧⌘K", false, p, |s, tx| {
+            s.add_comment_shortcut(tx);
+        }))
+        .child(menu_item(session_label, "", false, p, move |s, tx| {
+            if session_active {
+                s.end_writing_session(tx);
+            } else {
+                s.session.open_setup();
+            }
+        }))
+        .child(menu_item("Your Week", "", false, p, |s, _tx| {
+            s.open_writing_week();
+        }))
+        .child(menu_item(compare_title, "", false, p, |s, _tx| {
+            s.toggle_comparison();
+        }))
+        .child(menu_divider(p))
+        .child(menu_item("Export as PDF", "", false, p, |s, tx| {
+            start_export(s, ExportFormat::Pdf, tx);
+        }))
+        .child(menu_item("Export as Word (.docx)", "", false, p, |s, tx| {
+            start_export(s, ExportFormat::Word, tx);
+        }))
+        .child(menu_item("Export as Markdown", "", false, p, |s, tx| {
+            start_export(s, ExportFormat::Markdown, tx);
+        }))
+        .child(menu_item("Import Files…", "", false, p, |_s, tx| {
+            start_import_files(tx);
+        }))
+        .child(menu_item("Import Folder…", "", false, p, |_s, tx| {
+            start_import_folder(tx);
+        }))
+        .child(menu_divider(p))
+        .child(menu_item("Move to Trash", "", true, p, |s, _tx| {
+            s.trash_active();
+        }));
+    top_menu_shell("more-menu-shell", 16.0, card)
 }
 
 fn comparison_pane(s: &State, p: Paper) -> El {
