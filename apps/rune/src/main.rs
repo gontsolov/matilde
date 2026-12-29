@@ -548,9 +548,39 @@ fn home_view(s: &State, p: Paper) -> El {
         .child(stage)
 }
 
+/// Leave images out and keep only the words of links: `[words](address)` becomes `words`.
+fn without_link_syntax(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(middle) = rest.find("](") {
+        // The nearest bracket opens the link, so a checkbox before it stays apart.
+        let Some(open) = rest[..middle].rfind('[') else { break };
+        let Some(close) = rest[middle..].find(')').map(|end| middle + end) else { break };
+        let image = rest[..open].ends_with('!');
+        out.push_str(&rest[..open - usize::from(image)]);
+        if !image {
+            out.push_str(&rest[open + 1..middle]);
+        }
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Strip Markdown syntax symbols for a clean card preview excerpt.
 fn plain_preview(md: &str, max_chars: usize) -> String {
-    let cleaned = md
+    let mut lines: Vec<String> = Vec::new();
+    for line in md.lines() {
+        let words = without_link_syntax(line);
+        // An image on its own line leaves nothing behind, and blank lines never pile up.
+        let blank = words.trim().is_empty();
+        if blank && lines.last().is_none_or(|last| last.trim().is_empty()) {
+            continue;
+        }
+        lines.push(words);
+    }
+    let cleaned = lines
+        .join("\n")
         .replace("**", "")
         .replace('*', "")
         .replace('`', "")
@@ -3721,6 +3751,17 @@ mod surface_tests {
         // Escape closes the dialog again.
         press(&mut runtime, Key::Escape);
         assert!(!runtime.state.whats_new.open);
+    }
+
+    #[test]
+    fn card_previews_leave_out_images_and_link_addresses() {
+        assert_eq!(
+            plain_preview("A *walk*.\n\n![Icon](.assets/pic.png)\n\nSee [Matilde](https://matilde.page).", 150),
+            "A walk.\n\nSee Matilde."
+        );
+        assert_eq!(plain_preview("- [x] Über [this", 150), "Über [this");
+        assert_eq!(plain_preview("![a](b.png)\nFirst words", 150), "First words");
+        assert_eq!(plain_preview("- [ ] See [é](u)", 150), "See é");
     }
 
     // ---- Find, links, images and spelling ------------------------------------------------
