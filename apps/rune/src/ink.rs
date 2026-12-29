@@ -383,8 +383,10 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let exchange = rune_param(17u);
 
     let mid_y = u_rune.size.y * 0.5 - 2.0;
-    let left = vec2<f32>(SHEET.x + 9.0, mid_y);
-    let right = vec2<f32>(u_rune.size.x - SHEET.x - 9.0, mid_y);
+    // Far enough in that the dialog's close button has its corner to itself.
+    let inset = SHEET.x + 42.0;
+    let left = vec2<f32>(inset, mid_y);
+    let right = vec2<f32>(u_rune.size.x - inset, mid_y);
 
     var c = rune_sample_srgb(in.uv);
     let ql = turn(px - left, TILT);

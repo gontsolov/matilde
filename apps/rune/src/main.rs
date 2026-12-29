@@ -4215,6 +4215,32 @@ mod surface_tests {
     }
 
     #[test]
+    fn every_dialog_closes_from_its_top_right_corner() {
+        let opens: [(&str, fn(&mut State)); 4] = [
+            ("settings-panel", |s| s.open_settings()),
+            ("library-dialog-panel", |s| s.open_new_folder_dialog("")),
+            ("feedback-panel", |s| s.feedback.open = true),
+            ("sync-panel", |s| s.sync.stage = crate::sync::ui::SyncStage::Email),
+        ];
+        for (panel, open) in opens {
+            let mut state = State::default();
+            state.screen = Screen::Editor;
+            state.theme_override = Some(false);
+            open(&mut state);
+            let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+            settle(&mut runtime);
+            let card = runtime.presented(panel).expect(panel).0;
+            let close = runtime.find_by_role_in(panel, "button", "Close").expect(panel).rect;
+            let right = card[0] + card[2] - close[0] - close[2];
+            assert!((right - ui::SPACE_XL).abs() < 1.5, "{panel}: {right} from the right");
+            let top = close[1] - card[1];
+            assert!((top - ui::SPACE_XL).abs() < 1.5, "{panel}: {top} from the top");
+            click_button(&mut runtime, panel, "Close");
+            assert!(!modal_open(&runtime.state), "{panel} closes");
+        }
+    }
+
+    #[test]
     fn the_rename_dialog_renames_the_note_file() {
         let root = tempfile::tempdir().unwrap();
         let store = tempfile::tempdir().unwrap();
