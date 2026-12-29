@@ -2360,6 +2360,8 @@ impl State {
             || self.comparison.is_some()
             || self.assist.automatic_paused
             || self.assist.is_running()
+            // Matilde stays quiet during a focus session until asked.
+            || self.session.is_active()
         {
             return false;
         }

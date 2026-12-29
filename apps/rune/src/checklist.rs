@@ -6,7 +6,7 @@
 use rune::{Color, Cursor, Cx, El, TextEdit, TextHighlight, Tx, el, icon};
 
 use crate::icons;
-use crate::markdown::Checkbox;
+use crate::markdown::{Checkbox, SOFTENED};
 use crate::model::State;
 use crate::theme::Paper;
 
@@ -64,6 +64,7 @@ pub fn with_boxes(
     let origin = cx.layout(&stack_key);
     let mut stack = el().key(stack_key).w_full().child(input);
     for task in boxes {
+        let strength = if task.soft { SOFTENED } else { 1.0 };
         let (Some(origin), Some(rect)) = (origin, cx.layout(&marker_key(field, task.line))) else {
             continue;
         };
@@ -75,11 +76,11 @@ pub fn with_boxes(
             .radius(4.5 * scale)
             .center();
         face = if task.checked {
-            face.fill(paper.ink)
+            face.fill(paper.ink.alpha(strength))
                 .child(icon(&icons::CHECK_BOLD, 12.0 * scale).color(paper.bg))
         } else {
-            face.fill(paper.ink.alpha(0.04))
-                .border(1.25, paper.ink.alpha(0.34))
+            face.fill(paper.ink.alpha(0.04 * strength))
+                .border(1.25, paper.ink.alpha(0.34 * strength))
         };
         stack = stack.child(
             el()

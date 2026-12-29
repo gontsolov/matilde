@@ -51,11 +51,11 @@ use rune::{
 
 use crate::comments::MarginKey;
 use crate::exchange::ExportFormat;
-use crate::sessions::{session_chip, session_overlay, SessionModal};
+use crate::sessions::{session_menu, session_overlay, session_status, SessionModal};
 use crate::sync::ui::{sync_overlay, SyncStage};
 use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
-use crate::markdown::style_markdown_with;
+use crate::markdown::{current_paragraphs, style_markdown_with};
 use crate::pane::Pane;
 use crate::model::{Note, Notice, Screen, SidebarContextMenu, State, note_title_label, poll_state, sidebar_goal_label};
 use crate::theme::{
@@ -222,9 +222,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             find::close(s, tx);
             return true;
         }
-        if s.assist_menu_open || s.more_menu_open {
+        if s.assist_menu_open || s.more_menu_open || s.session.menu_open {
             s.assist_menu_open = false;
             s.more_menu_open = false;
+            s.session.menu_open = false;
             return true;
         }
         if s.stash.is_open {
@@ -309,7 +310,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(sync_overlay(&s.sync, p, dark));
     }
     if s.session.modal != SessionModal::None {
-        root = root.child(session_overlay(&s.session, p, dark));
+        root = root.child(session_overlay(s, p, dark));
     }
     if s.feedback.open {
         root = root.child(feedback::feedback_modal(s, p, dark));
@@ -987,6 +988,7 @@ fn sidebar_family_row(
             s.sidebar_focused = true;
             s.assist_menu_open = false;
             s.more_menu_open = false;
+            s.session.menu_open = false;
             s.switcher_open = false;
             s.library.folder_menu = None;
             s.sidebar_context_menu = Some(SidebarContextMenu {
@@ -1325,6 +1327,12 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     let body_caret = active_note.body.focused.then(|| active_note.body.range());
     let mut styled = style_markdown_with(&active_note.body.text, body_caret, p, s.prefs.scale());
     comments::apply_highlights(&mut styled, s, active_idx, p);
+    // A focus session can soften every paragraph but the one being written.
+    let keep = (s.session.is_active() && s.prefs.soften_paragraphs)
+        .then(|| current_paragraphs(&active_note.body.text, active_note.body.range()));
+    if let Some(keep) = &keep {
+        styled.soften_outside(keep.clone(), active_note.body.text.len(), p.ink);
+    }
     styled
         .conceal
         .extend(images::conceal_ranges(s, Pane::Main));
@@ -1354,7 +1362,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .pill_style(images::pill_style(s, Pane::Main, p))
         .pill_copy_text(move |id| pill_copy.get(id).cloned())
         .text_highlights(
-            comments::passage_highlights(s, active_idx, p)
+            comments::passage_highlights(s, active_idx, keep.as_ref(), p)
                 .into_iter()
                 .chain(checklist::marker_highlights(&body_key, &styled.checkboxes))
                 .chain(images::selection_markers(s, Pane::Main))
@@ -1443,7 +1451,10 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .child(body_input.instant_changes());
 
     let split = s.comparison.is_some();
-    let has_margin = !split && comments::has_margin_items(s, active_idx);
+    // Comments step aside for a focus session until one of them is used.
+    let margin_aside =
+        s.session.is_active() && !s.session.margin_revealed && s.assist.open_margin.is_none();
+    let has_margin = !split && !margin_aside && comments::has_margin_items(s, active_idx);
     let mut page_group = row()
         .key("page-group")
         .w_full()
@@ -1497,7 +1508,10 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             ))
     };
 
-    let dimmed = s.toolbar_dimmed && !s.assist_menu_open && !s.more_menu_open;
+    let dimmed = s.toolbar_dimmed
+        && !s.assist_menu_open
+        && !s.more_menu_open
+        && !s.session.menu_open;
     let base_tint = if dimmed { p.muted.alpha(0.30) } else { p.muted };
     let assist_tint = if s.assist_menu_open || s.assist.is_running() {
         p.accent
@@ -1507,6 +1521,14 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     let stash_tint = if s.stash.is_open { p.accent } else { base_tint };
     let more_tint = if s.more_menu_open { p.accent } else { base_tint };
 
+    // The session's time or words show beside its ring only while they clear the writing.
+    let status_label = cx
+        .layout("editor-top-bar")
+        .zip(cx.layout(&body_key))
+        .is_some_and(|(bar, body)| {
+            body[0] + body[2] + SESSION_STATUS_ROOM <= bar[0] + bar[2]
+        });
+
     let top_actions = row()
         .key("editor-top-actions")
         .gap(4.0)
@@ -1515,6 +1537,11 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             if inside {
                 s.toolbar_dimmed = false;
             }
+        })
+        .child(if s.session.is_active() {
+            session_status(&s.session, status_label, base_tint, if dimmed { 0.45 } else { 1.0 }, p)
+        } else {
+            el()
         })
         .child(quiet_icon_button(
             if s.assist.is_running() {
@@ -1537,10 +1564,11 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             |s, _tx| {
                 s.toolbar_dimmed = false;
                 s.more_menu_open = false;
+                s.session.menu_open = false;
                 s.switcher_open = false;
                 s.assist_menu_open = !s.assist_menu_open;
             },
-        ))
+        ).key("top-ask"))
         .child(quiet_icon_button(
             &icons::INBOX,
             "Stash · ⇧⌘J",
@@ -1551,9 +1579,10 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 s.toolbar_dimmed = false;
                 s.assist_menu_open = false;
                 s.more_menu_open = false;
+                s.session.menu_open = false;
                 s.stash_toggle(tx);
             },
-        ))
+        ).key("top-stash"))
         .child(quiet_icon_button(
             &icons::DOTS,
             "More actions",
@@ -1564,9 +1593,10 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 s.toolbar_dimmed = false;
                 s.assist_menu_open = false;
                 s.switcher_open = false;
+                s.session.menu_open = false;
                 s.more_menu_open = !s.more_menu_open;
             },
-        ));
+        ).key("top-more"));
 
     let top_bar = el()
         .key("editor-top-bar")
@@ -1582,17 +1612,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .center_y()
                 .justify_between()
                 .window_drag()
-                .child(
-                    row()
-                        .center_y()
-                        .gap(6.0)
-                        .child(collapsed_controls)
-                        .child(if s.session.is_active() {
-                            session_chip(&s.session, p, crate::workspace::now_seconds())
-                        } else {
-                            el()
-                        }),
-                )
+                .child(collapsed_controls)
                 .child(top_actions)
                 .absolute(0.0, 0.0),
         )
@@ -1615,6 +1635,9 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .child(top_bar);
     if s.assist_menu_open {
         stage = stage.child(assist_menu_popover(s, p));
+    }
+    if s.session.menu_open && s.session.is_active() {
+        stage = stage.child(top_menu_shell("session-menu-shell", 118.0, session_menu(s, p)));
     }
     if s.more_menu_open {
         stage = stage.child(more_menu_popover(s, compare_label, p));
@@ -1721,6 +1744,10 @@ fn quiet_icon_button(
         .child(icon(glyph, 17.0).color(tint))
 }
 
+/// Room the session's status needs right of the writing: its longest label, the three
+/// controls beside it and their inset.
+const SESSION_STATUS_ROOM: f32 = 276.0;
+
 fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
     ui::floating(el())
         .key(key)
@@ -1730,6 +1757,7 @@ fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
         .on_press(|s: &mut State, _tx: &mut Tx| {
             s.assist_menu_open = false;
             s.more_menu_open = false;
+            s.session.menu_open = false;
         })
         .child(
             row()
@@ -1774,9 +1802,9 @@ fn assist_menu_popover(s: &State, p: Paper) -> El {
 fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
     let session_active = s.session.is_active();
     let session_label = if session_active {
-        "End Writing Session"
+        "End Focus Session"
     } else {
-        "Start Writing Session"
+        sessions::copy::START_TITLE
     };
     let compare_title = if compare_label == "Compare" {
         "Compare Drafts"
@@ -1790,6 +1818,7 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
         }))
         .child(ui::menu_row("Branch Draft", "⇧⌘B", false, p, |s, _tx| {
             s.more_menu_open = false;
+            s.session.menu_open = false;
             s.sidebar_focused = false;
             s.branch_active();
         }))
@@ -2124,7 +2153,14 @@ fn palette_groups(s: &State) -> PaletteGroups {
     let mut actions = Vec::new();
     let mut push_action =
         |target: PaletteTarget, title: String, trailing: Option<&str>, icon: &'static Icon| {
-            if query.is_empty() || title.to_lowercase().contains(&query) {
+            let also_known_as = match target {
+                PaletteTarget::StartWritingSession => "writing session",
+                _ => "",
+            };
+            if query.is_empty()
+                || title.to_lowercase().contains(&query)
+                || also_known_as.contains(&query)
+            {
                 actions.push(PaletteItem {
                     target,
                     title,
@@ -2242,12 +2278,15 @@ fn palette_groups(s: &State) -> PaletteGroups {
         None,
         &icons::SUN_MOON,
     );
-    push_action(
-        PaletteTarget::StartWritingSession,
-        crate::sessions::copy::START_TITLE.to_string(),
-        None,
-        &icons::HOURGLASS,
-    );
+    let session_active = s.session.is_active();
+    if session_active || (s.screen == Screen::Editor && !s.notes.is_empty()) {
+        push_action(
+            PaletteTarget::StartWritingSession,
+            if session_active { "End Focus Session" } else { sessions::copy::START_TITLE }.to_string(),
+            None,
+            &icons::HOURGLASS,
+        );
+    }
     if s.can_share() {
         push_action(
             PaletteTarget::ShareNote,
@@ -2423,7 +2462,9 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
         }
         PaletteTarget::StartWritingSession => {
             s.palette_open = false;
-            if !s.session.is_active() {
+            if s.session.is_active() {
+                s.end_writing_session(tx);
+            } else {
                 s.session.open_setup();
             }
         }
@@ -2997,6 +3038,22 @@ fn comparison_scene(dark: bool) -> State {
     state
 }
 
+/// A focus session five minutes in, with its sidebar set aside.
+fn session_scene(soften: bool) -> State {
+    let mut s = State::default();
+    s.screen = Screen::Editor;
+    s.theme_override = Some(false);
+    s.sidebar_open = false;
+    s.prefs.soften_paragraphs = soften;
+    let now = crate::workspace::now_seconds();
+    s.session.goal = sessions::SessionGoal::Minutes(25);
+    s.session.start(now - 300.0, "draft", "Why I Love Berlin in November", 520);
+    s.session.tick(now, "draft", "Why I Love Berlin in November", 590);
+    let caret = s.notes[0].body.text.char_indices().nth(200).map_or(0, |(at, _)| at);
+    s.notes[0].body.set_selection(caret, caret);
+    s
+}
+
 fn main() {
     updates::packaging_self_test();
     rune::gpu::register_wgsl_compiler();
@@ -3247,14 +3304,15 @@ fn main() {
                 body.set_selection(36, 50);
                 s.notes[0].body = body;
             }),
-            ("session-active", |s| {
-                *s = State::default();
-                s.screen = Screen::Editor;
-                s.theme_override = Some(false);
-                let now = crate::workspace::now_seconds();
-                s.session.goal = crate::sessions::SessionGoal::Minutes(25);
-                s.session.start(now - 300.0, "draft", "Why I Love Berlin in November", 520);
-                s.session.tick(now, "draft", "Why I Love Berlin in November", 590);
+            ("session-active", |s| *s = session_scene(false)),
+            ("session-softened", |s| *s = session_scene(true)),
+            ("session-softened-dark", |s| {
+                *s = session_scene(true);
+                s.theme_override = Some(true);
+            }),
+            ("session-menu", |s| {
+                *s = session_scene(false);
+                s.session.menu_open = true;
             }),
         ],
         poll: Some(poll_state),
@@ -3576,6 +3634,86 @@ mod surface_tests {
         let path = glide(&mut runtime);
         assert!((x(&runtime) - start).abs() < 1.0);
         assert!(path.windows(2).all(|step| step[1] - step[0] < 30.0), "it jumped: {path:?}");
+    }
+
+    #[test]
+    fn a_focus_session_sets_the_sidebar_and_comments_aside_until_it_ends() {
+        let mut runtime = editor();
+        let id = runtime.state.add_private_comment_range(20..60).unwrap();
+        *runtime.state.private_comment_editor_mut(id).unwrap() = TextEdit::new("Nice line");
+        runtime.update(|s, _tx| s.close_margin());
+        settle(&mut runtime);
+        let card = format!("margin-private-{id}");
+        assert!(runtime.state.sidebar_open);
+        assert!(runtime.presented(&card).is_some());
+
+        runtime.update(|s, tx| s.start_writing_session(tx));
+        settle(&mut runtime);
+        assert!(!runtime.state.sidebar_open);
+        assert!(runtime.presented(&card).is_none());
+        assert!(runtime.state.notes[0].body.focused, "you can write straight away");
+
+        // Opening the commented passage brings the margin back for the rest of the session.
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let rect = runtime.text_range_rects(&body, 20..60)[0];
+        click_at(&mut runtime, rect[0] + 60.0, rect[1] + rect[3] / 2.0);
+        assert!(runtime.presented(&card).is_some());
+        runtime.update(|s, _tx| s.close_margin());
+        settle(&mut runtime);
+        assert!(runtime.presented(&card).is_some());
+
+        runtime.update(|s, tx| s.end_writing_session(tx));
+        settle(&mut runtime);
+        assert!(runtime.state.sidebar_open);
+        assert!(!runtime.state.session.margin_revealed);
+        assert!(runtime.presented(&card).is_some());
+    }
+
+    #[test]
+    fn the_session_status_sits_clear_of_the_writing_and_its_menu_ends_the_session() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            s.session.goal = sessions::SessionGoal::Minutes(25);
+            s.start_writing_session(tx);
+        });
+        settle(&mut runtime);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let (text, _) = runtime.presented(&body).unwrap();
+        let (status, _) = runtime.presented("session-status").unwrap();
+        assert!(status[0] >= text[0] + text[2], "it covers the writing: {status:?} {text:?}");
+        assert!(status[2] > 80.0, "the time left is written out");
+
+        click_at(&mut runtime, status[0] + 12.0, status[1] + 15.0);
+        assert!(runtime.state.session.menu_open);
+        runtime.update(|s, tx| {
+            handle_global_key(s, &KeyEvent { key: Key::Escape, mods: rune::Mods::NONE }, tx);
+        });
+        settle(&mut runtime);
+        assert!(!runtime.state.session.menu_open);
+        assert!(runtime.state.session.is_active());
+
+        click_at(&mut runtime, status[0] + 12.0, status[1] + 15.0);
+        let (menu, _) = runtime.presented("session-menu-card").unwrap();
+        click_at(&mut runtime, menu[0] + 40.0, menu[1] + menu[3] - 18.0);
+        assert!(!runtime.state.session.is_active());
+        assert!(runtime.state.sidebar_open);
+        assert!(runtime.presented("session-status").is_none());
+    }
+
+    #[test]
+    fn a_reached_goal_brings_the_sidebar_back() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            s.session.goal = sessions::SessionGoal::Words(10);
+            s.start_writing_session(tx);
+        });
+        assert!(!runtime.state.sidebar_open);
+        runtime.state.notes[0].body.text.push_str(&" word".repeat(10));
+        let now = crate::workspace::now_seconds();
+        runtime.state.tick_writing_session(now);
+        assert!(!runtime.state.session.is_active());
+        assert!(runtime.state.sidebar_open);
+        assert_eq!(runtime.state.session.modal, SessionModal::Summary);
     }
 
     #[test]

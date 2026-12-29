@@ -7,7 +7,7 @@
 
 use std::sync::LazyLock;
 
-use rune::{BackdropBlur, Color, ElementShader, El, ShaderSpec, ShaderUniforms, Shadow, el};
+use rune::{Color, ElementShader, El, ShaderSpec, ShaderUniforms, Shadow, el};
 
 /// Selectable procedural paper finishes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,12 +242,6 @@ pub fn paper_surface(
         .inert()
 }
 
-/// Warm frosted backdrop blur for floating paper chrome (palette, top bar): a gentle blur that
-/// keeps the sheet's warmth rather than going grey.
-pub fn frosted_blur() -> BackdropBlur {
-    BackdropBlur::new(20.0).saturate(1.14).contrast(1.02)
-}
-
 /// Delicate inner light along the top edge of a frosted paper surface.
 pub fn inner_highlight(color: Color) -> Shadow {
     Shadow {
@@ -382,10 +376,6 @@ mod tests {
 
     #[test]
     fn frosted_material_helpers_stay_calm() {
-        let blur = frosted_blur();
-        assert!(blur.sigma() >= 14.0 && blur.sigma() <= 30.0);
-        assert!(blur.matrix().is_finite());
-        assert!(!blur.matrix().is_identity());
         let hi = inner_highlight(Color::WHITE);
         assert!(hi.inset && hi.y > 0.0 && hi.color.a > 0.0);
         let depth = inner_depth(Color::BLACK);

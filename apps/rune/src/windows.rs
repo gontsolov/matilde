@@ -268,7 +268,8 @@ impl State {
         state.prefs_path = self.prefs_path.clone();
         state.default_root = self.default_root.clone();
         state.assist.authorized_key = self.assist.authorized_key.clone();
-        state.sidebar_open = self.sidebar_open;
+        // A focus session only sets this window's sidebar aside.
+        state.sidebar_open = self.sidebar_open || self.session.restore_sidebar;
         state.collapsed_folders = self.collapsed_folders.clone();
         if let Some(index) =
             draft_id.and_then(|id| state.notes.iter().position(|note| note.draft_id == id))

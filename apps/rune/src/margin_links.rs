@@ -490,6 +490,7 @@ impl State {
         self.palette_open = false;
         self.assist_menu_open = false;
         self.more_menu_open = false;
+        self.session.menu_open = false;
         if !self.can_share() {
             return;
         }

@@ -1,4 +1,4 @@
-//! Writing sessions (UI-32), matching packages/MatildeKit/Sources/MatildeKit/Sessions/:
+//! Focus sessions (UI-32; "writing sessions" in the code and the database), matching packages/MatildeKit/Sources/MatildeKit/Sessions/:
 //! word counting, a timed or word-goal focus session, the progress ring, the session summary
 //! card and the weekly view. History lives in the local writing_sessions SQLite table
 //! (never synced, never written into the Markdown files).
@@ -6,10 +6,10 @@
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Weekday};
 use rune::canvas;
 use rune::shape::Shape;
-use rune::{Cursor, El, Key, TextEdit, col, el, row, text, text_input};
+use rune::{Color, Cursor, El, Key, TextEdit, col, el, row, text, text_input};
 
 use crate::model::State;
-use crate::shaders;
+use crate::settings::{setting_row, switch};
 use crate::theme::{BUTTON_MOTION, Paper, serif, ui_font};
 use crate::ui;
 use crate::workspace::{Result, Workspace};
@@ -614,16 +614,17 @@ impl Workspace {
 pub mod copy {
     use super::*;
 
-    pub const START_TITLE: &str = "Start Writing Session…";
+    pub const START_TITLE: &str = "Start Focus Session…";
     pub const WEEK_TITLE: &str = "Your Week";
-    pub const SETUP_TITLE: &str = "Writing session";
-    pub const SETUP_PROMISE: &str = "Comments step aside, and Matilde stays quiet until you ask.";
+    pub const SETUP_TITLE: &str = "Focus session";
+    pub const SETUP_PROMISE: &str = "The sidebar and comments step aside, and Matilde stays quiet until you ask.";
     pub const NO_GOAL: &str = "Just write";
     pub const GOAL: &str = "Goal";
     pub const TIME_GOAL: &str = "Time";
     pub const WORD_GOAL: &str = "Words";
     pub const CUSTOM: &str = "Custom";
     pub const END_SESSION: &str = "End Session";
+    pub const SOFTEN: &str = "Soften other paragraphs";
     pub const DONE: &str = "Done";
     pub const SEE_WEEK: &str = "See Your Week";
     pub const EMPTY_WEEK: &str = "Your week starts whenever you do.";
@@ -765,6 +766,12 @@ pub struct SessionController {
     pub show_custom: bool,
     pub custom_minutes: TextEdit,
     pub custom_words: TextEdit,
+    /// The status menu in the top bar.
+    pub menu_open: bool,
+    /// A comment was used during this session, so the margin stays.
+    pub margin_revealed: bool,
+    /// The session closed the sidebar and reopens it at the end.
+    pub restore_sidebar: bool,
 }
 
 impl Default for SessionController {
@@ -778,6 +785,9 @@ impl Default for SessionController {
             show_custom: false,
             custom_minutes: TextEdit::new(""),
             custom_words: TextEdit::new(""),
+            menu_open: false,
+            margin_revealed: false,
+            restore_sidebar: false,
         }
     }
 }
@@ -802,6 +812,8 @@ impl SessionController {
     pub fn start(&mut self, now: f64, draft_id: &str, title: &str, words: usize) {
         self.active = Some(WritingSession::new(self.goal, now, draft_id, title, words));
         self.modal = SessionModal::None;
+        self.menu_open = false;
+        self.margin_revealed = false;
     }
 
     /// Record the open note's word count. Returns the finished record when the goal is
@@ -867,9 +879,10 @@ impl SessionController {
 // MARK: - Views
 
 /// The setup, summary and week dialogs. Callers place it above the editor when open.
-pub fn session_overlay(s: &SessionController, p: Paper, dark: bool) -> El {
+pub fn session_overlay(state: &State, p: Paper, dark: bool) -> El {
+    let s = &state.session;
     match s.modal {
-        SessionModal::Setup => setup_dialog(s, p),
+        SessionModal::Setup => setup_dialog(s, state.prefs.soften_paragraphs, p),
         SessionModal::Summary => summary_dialog(s, p),
         SessionModal::Week => week_dialog(s, p),
         SessionModal::None => return el(),
@@ -878,7 +891,7 @@ pub fn session_overlay(s: &SessionController, p: Paper, dark: bool) -> El {
     .build(p, dark, |s: &mut State| s.session.close_modal())
 }
 
-fn setup_dialog(s: &SessionController, p: Paper) -> ui::Dialog {
+fn setup_dialog(s: &SessionController, soften: bool, p: Paper) -> ui::Dialog {
     let choice = |goal: SessionGoal, label: String| -> El {
         ui::choice_chip(&label, s.goal == goal && !s.show_custom, p, move |s: &mut State, _tx| {
             s.session.goal = goal;
@@ -946,6 +959,11 @@ fn setup_dialog(s: &SessionController, p: Paper) -> ui::Dialog {
     ui::Dialog::new("session", copy::SETUP_TITLE)
         .subtitle(copy::SETUP_PROMISE)
         .section(goals)
+        .section(setting_row(
+            copy::SOFTEN,
+            switch(soften, copy::SOFTEN, p, |s: &mut State, _tx| s.toggle_soften_paragraphs()),
+            p,
+        ))
         .footer(
             None,
             vec![
@@ -1036,47 +1054,61 @@ pub fn handle_session_key(s: &mut crate::model::State, ev: &rune::KeyEvent, _tx:
     }
 }
 
-/// The small progress ring shown while a session is running (in the writing page's top bar).
-pub fn session_chip(s: &SessionController, p: Paper, now: f64) -> El {
+/// The session's status among the page's quiet controls: a small ring, with the time or words
+/// beside it where there is room. Pressing it opens the session's menu.
+pub fn session_status(s: &SessionController, with_label: bool, tint: Color, strength: f32, p: Paper) -> El {
     let Some(session) = &s.active else { return el() };
+    let now = crate::workspace::now_seconds();
     let progress = session.progress(now).unwrap_or(0.0) as f32;
     let label = copy::progress(session, now);
-    row()
-        .key("session-chip")
+    let mut status = row()
+        .key("session-status")
+        .h(30.0)
+        .px(7.0)
+        .gap(7.0)
         .center_y()
-        .gap(10.0)
-        .px(12.0)
-        .py(7.0)
-        .radius(999.0)
-        .fill(p.frost_fill)
-        .backdrop_blur(shaders::frosted_blur())
-        .border_gradient(1.0, p.frost_border_top, p.frost_border_bottom)
-        .shadow(1.0, 3.0, p.shadow.alpha(0.12))
-        .shadow(9.0, 28.0, p.shadow.alpha(0.20))
-        .child(progress_ring(progress, 26.0, p))
-        .child(text(label).font(ui_font(12.0, 500.0)).color(p.ink.alpha(0.85)))
-        .child(
-            el()
-                .key("session-chip-end")
-                .px(9.0)
-                .py(4.0)
-                .radius(999.0)
-                .fill(p.ink.alpha(0.07))
-                .hover(p.ink.alpha(0.12))
-                .press_scale(0.97)
-                .motion(BUTTON_MOTION)
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut crate::model::State, tx: &mut rune::Tx| {
-                    s.end_writing_session(tx);
-                })
-                .child(text(copy::END_SESSION).font(ui_font(12.0, 500.0)).color(p.ink.alpha(0.8))),
-        )
+        .radius(7.0)
+        .fill(if s.menu_open { p.ink.alpha(0.07) } else { Color::TRANSPARENT })
+        .hover(p.ink.alpha(0.06))
+        .press_scale(0.97)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(format!("Focus session · {label}"))
+        .help(format!("Focus session · {label}"))
+        .on_press(|s: &mut State, _tx: &mut rune::Tx| {
+            s.toolbar_dimmed = false;
+            s.assist_menu_open = false;
+            s.more_menu_open = false;
+            s.switcher_open = false;
+            s.session.menu_open = !s.session.menu_open;
+        })
+        .child(progress_ring(progress, 16.0, strength, p));
+    if with_label {
+        status = status.child(text(label).font(ui_font(12.0, 500.0)).color(tint));
+    }
+    status
+}
+
+/// What the status opens: where the session stands, the softening choice and the way out.
+pub fn session_menu(state: &State, p: Paper) -> El {
+    let Some(session) = &state.session.active else { return el() };
+    let soften = if state.prefs.soften_paragraphs { "On" } else { "Off" };
+    ui::popover_card(232.0, p)
+        .key("session-menu-card")
+        .child(ui::menu_section_header(
+            &format!("Focus session · {}", copy::progress(session, crate::workspace::now_seconds())),
+            p,
+        ))
+        .child(ui::menu_row(copy::SOFTEN, soften, false, p, |s, _tx| s.toggle_soften_paragraphs()))
+        .child(ui::menu_divider(p))
+        .child(ui::menu_row(copy::END_SESSION, "", false, p, |s, tx| s.end_writing_session(tx)))
 }
 
 /// A ring painted as a stroked arc with a quiet track underneath.
-fn progress_ring(progress: f32, size: f32, p: Paper) -> El {
+fn progress_ring(progress: f32, size: f32, strength: f32, p: Paper) -> El {
     let progress = progress.clamp(0.0, 1.0);
-    let stroke = 3.0;
+    let stroke = 2.0;
     let radius = size / 2.0 - stroke;
     let points = |fraction: f32| -> Vec<[f32; 2]> {
         let steps = 48;
@@ -1089,9 +1121,9 @@ fn progress_ring(progress: f32, size: f32, p: Paper) -> El {
             })
             .collect()
     };
-    let track = Shape::new().stroke_with(points(1.0), false, stroke, rune::shape::LineCap::Round, p.ink.alpha(0.12));
+    let track = Shape::new().stroke_with(points(1.0), false, stroke, rune::shape::LineCap::Round, p.ink.alpha(0.16 * strength));
     let shape = if progress > 0.005 {
-        track.stroke_with(points(progress), false, stroke, rune::shape::LineCap::Round, p.accent)
+        track.stroke_with(points(progress), false, stroke, rune::shape::LineCap::Round, p.accent.alpha(strength))
     } else {
         track
     };
