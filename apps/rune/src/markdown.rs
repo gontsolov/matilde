@@ -18,7 +18,18 @@ pub struct StyledMarkdown {
     pub conceal: Vec<Range<usize>>,
     pub replacements: Vec<(Range<usize>, String)>,
     pub checkboxes: Vec<Checkbox>,
+    pub headings: Vec<Heading>,
     lines: Vec<(Range<usize>, Option<Block>)>,
+}
+
+/// A heading with words in it, for the page's outline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    pub level: usize,
+    /// The heading's words in the note, without the `# `.
+    pub range: Range<usize>,
+    /// How it reads on the page.
+    pub title: String,
 }
 
 /// What a line of writing is, for the space around it.
@@ -180,6 +191,11 @@ pub fn style_markdown_with(
             if has_text {
                 // Conceal `# ` once the heading has text.
                 out.conceal.push(line_start..content_start);
+                out.headings.push(Heading {
+                    level,
+                    range: content_start..line_end,
+                    title: crate::plain_line(raw_line),
+                });
                 out.spans.push(
                     Span::new(content_start, line_end)
                         .weight(600.0)
@@ -735,6 +751,15 @@ mod tests {
         for s in &styled.spans {
             assert!(doc.is_char_boundary(s.start as usize) && doc.is_char_boundary(s.end as usize));
         }
+    }
+
+    #[test]
+    fn headings_read_as_they_do_on_the_page() {
+        let text = "# One\n~\n## A *soft* [link](https://a.b)\n~~~\n# not a heading\n~~~\n### \n### Über".replace("~~~", "```");
+        let styled = style_markdown(&text, None, Paper::of(false));
+        let found: Vec<_> = styled.headings.iter().map(|h| (h.level, h.title.as_str())).collect();
+        assert_eq!(found, [(1, "One"), (2, "A soft link"), (3, "Über")]);
+        assert_eq!(&text[styled.headings[2].range.clone()], "Über");
     }
 
     #[test]
