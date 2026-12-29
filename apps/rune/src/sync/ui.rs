@@ -6,6 +6,8 @@
 //! ever shows counts and codes.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use rune::{Color, Cursor, El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text, text_input};
@@ -46,6 +48,14 @@ enum VerifyOutcome {
     KeyReady,
     NeedsPhrase(Option<RecoveryKeyFormat>),
     CreatedKey(Vec<String>),
+}
+
+/// Windows share one account session, and two requests must never refresh it at once.
+static ACCOUNT: Mutex<()> = Mutex::new(());
+static UNSEEN_RESULT: AtomicBool = AtomicBool::new(false);
+
+fn account_turn() -> MutexGuard<'static, ()> {
+    ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub struct SyncManager {
@@ -105,6 +115,13 @@ pub const KEY_CAPTION: &str = "Write these 12 words down somewhere safe. They ar
 pub const KEY_CONFIRM_LABEL: &str = "I have saved my Matilde key";
 
 impl SyncManager {
+    /// Another window signed in or out.
+    pub fn refresh_account(&mut self) {
+        if !self.busy {
+            self.signed_in = load_settings(&self.settings_path).signed_in();
+        }
+    }
+
     pub fn open(&mut self) {
         self.error = None;
         self.busy = false;
@@ -226,6 +243,7 @@ impl SyncManager {
         let (tx, rx) = channel();
         self.rx = Some(rx);
         std::thread::spawn(move || {
+            let _turn = account_turn();
             let result = run_verify(path, email, code);
             let _ = tx.send(SyncEvent::Verified(result));
         });
@@ -249,6 +267,7 @@ impl SyncManager {
         let (tx, rx) = channel();
         self.rx = Some(rx);
         std::thread::spawn(move || {
+            let _turn = account_turn();
             let result = run_recover(path, recovery).map_err(|error| describe_error(&error));
             let _ = tx.send(SyncEvent::PhraseAccepted(result));
         });
@@ -277,8 +296,13 @@ impl SyncManager {
         let (tx, rx) = channel();
         self.rx = Some(rx);
         std::thread::spawn(move || {
-            let result = run_sync(path, root, store_base).map_err(|error| describe_error(&error));
-            let _ = tx.send(SyncEvent::Synced(result));
+            let result = {
+                let _turn = account_turn();
+                run_sync(path, root, store_base).map_err(|error| describe_error(&error))
+            };
+            if tx.send(SyncEvent::Synced(result)).is_err() {
+                UNSEEN_RESULT.store(true, Ordering::Release);
+            }
         });
     }
 
@@ -288,6 +312,7 @@ impl SyncManager {
             return;
         }
         let path = self.settings_path.clone();
+        let _turn = account_turn();
         let transport = HttpSyncTransport::new(path);
         transport.logout();
         self.signed_in = false;
@@ -358,7 +383,7 @@ impl SyncManager {
 
     /// Drain worker results and run periodic/auto sync. Returns true when the workspace
     /// should be reloaded from disk.
-    pub fn poll(&mut self, now: f64, paths: &Option<(PathBuf, PathBuf)>) -> bool {
+    pub fn poll(&mut self, now: f64, paths: &Option<(PathBuf, PathBuf)>, automatic: bool) -> bool {
         let mut events = Vec::new();
         if let Some(rx) = &self.rx {
             loop {
@@ -437,8 +462,12 @@ impl SyncManager {
         if self.reload_pending && reload {
             self.reload_pending = false;
         }
-        // Edit-triggered sync (5 s debounce) and the 60 s poll.
-        if paths.is_some() && self.signed_in && !self.busy && self.stage != SyncStage::KeyShow {
+        // A window that started a sync may have closed before hearing back.
+        if automatic && UNSEEN_RESULT.swap(false, Ordering::AcqRel) {
+            reload = true;
+        }
+        // Edit-triggered sync (5 s debounce) and the 60 s poll, in one window only.
+        if automatic && paths.is_some() && self.signed_in && !self.busy && self.stage != SyncStage::KeyShow {
             if let Some(due) = self.edit_due {
                 if now >= due {
                     self.edit_due = None;
@@ -870,7 +899,10 @@ fn sync_status(dialog: ui::Dialog, s: &SyncManager, p: Paper) -> ui::Dialog {
                 .child(lines),
         )
         .footer(
-            Some(ui::ghost_button("Sign out", p, |s, _tx| s.sync.sign_out())),
+            Some(ui::ghost_button("Sign out", p, |s, _tx| {
+                s.sync.sign_out();
+                s.post_change(crate::windows::Change::SyncAccount);
+            })),
             vec![ui::primary_button(
                 if s.busy { "Syncing…" } else { "Sync now" },
                 !s.busy,

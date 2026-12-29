@@ -1,7 +1,7 @@
 //! Application state: notes loaded from the Markdown workspace, debounced autosave,
 //! and external-change detection.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::time::SystemTime;
 
@@ -18,6 +18,7 @@ use crate::sessions::{SessionController, WritingWeek, word_count};
 use crate::slash::SlashState;
 use crate::stash::StashState;
 use crate::sync::ui::SyncManager;
+use crate::windows::{self, Change};
 use crate::workspace::{Draft, ScanResult, Workspace, WorkspaceError, now_seconds, unix_seconds};
 
 /// Save debounce, matching the macOS app's ~650 ms autosave cadence.
@@ -134,6 +135,24 @@ impl Note {
         self.observed_title = self.title.text.clone();
         self.observed_goal = self.goal.text.clone();
         self.observed_body = self.body.text.clone();
+    }
+
+    /// Keep the caret and undo history of fields whose text is the same after a fresh read.
+    fn keep_editing_state(&mut self, old: Note, keep_comments: bool) {
+        if self.title.text == old.title.text {
+            self.title = old.title;
+        }
+        if self.goal.text == old.goal.text {
+            self.goal = old.goal;
+        }
+        if self.body.text == old.body.text {
+            self.body = old.body;
+            if keep_comments {
+                self.private_comments = old.private_comments;
+                self.archived_comments = old.archived_comments;
+                self.reviews = old.reviews;
+            }
+        }
     }
 
     fn refresh_disk_stamp(&mut self, workspace: &Workspace) {
@@ -278,6 +297,9 @@ pub struct State {
     pub slash: SlashState,
     pub feedback: FeedbackState,
     pub notice: Option<Notice>,
+    /// This window's key among the open windows (empty in headless runs).
+    pub window: String,
+    window_title: String,
 }
 
 pub fn body_edit(text: &str) -> TextEdit {
@@ -466,6 +488,8 @@ impl State {
             next_external_check: 0.0,
             next_label_refresh: 0.0,
             sync: SyncManager::default(),
+            window: String::new(),
+            window_title: String::new(),
             session: SessionController::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
@@ -503,6 +527,8 @@ impl State {
             next_external_check: 0.0,
             next_label_refresh: 0.0,
             sync: SyncManager::default(),
+            window: String::new(),
+            window_title: String::new(),
             session: SessionController::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
@@ -575,10 +601,20 @@ impl State {
     }
 
     pub fn open_note(&mut self, index: usize) {
-        if index < self.notes.len() {
+        if let Some(id) = self.notes.get(index).map(|note| note.id) {
+            self.palette_open = false;
+            self.sidebar_context_menu = None;
+            let draft_id = self.notes[index].draft_id.clone();
+            if self.focus_note_elsewhere(&draft_id) {
+                return;
+            }
             self.close_margin();
             self.flush_active();
             self.close_comparison();
+            // Take in what another window just did to this note before showing it.
+            self.apply_window_changes(0.0);
+            // Saving re-sorts the list, so find the note again.
+            let Some(index) = self.index_of(id) else { return };
             self.active = index;
             self.screen = Screen::Editor;
             self.palette_open = false;
@@ -592,7 +628,12 @@ impl State {
             if let Some(session) = self.session.active.as_mut() {
                 session.resume(now_seconds());
             }
+            self.publish_window();
         }
+    }
+
+    fn index_of(&self, id: usize) -> Option<usize> {
+        self.notes.iter().position(|note| note.id == id)
     }
 
     pub fn go_home(&mut self) {
@@ -612,6 +653,7 @@ impl State {
         if let Some(session) = self.session.active.as_mut() {
             session.pause(now_seconds());
         }
+        self.publish_window();
     }
 
     pub fn create_note(&mut self, tx: &mut Tx) {
@@ -669,6 +711,7 @@ impl State {
         self.collapsed_folders.remove(folder);
         self.assist_bind_active();
         self.stash_bind_active();
+        self.announce_new_note();
         Some(id)
     }
 
@@ -746,8 +789,11 @@ impl State {
 
     /// Move the family containing `index` in its current folder to `folder`.
     pub fn move_note_to_folder(&mut self, index: usize, folder: &str) -> bool {
+        let Some(id) = self.notes.get(index).map(|note| note.id) else {
+            return false;
+        };
         self.flush_active();
-        let Some(note) = self.notes.get(index) else {
+        let Some(note) = self.notes.iter().find(|note| note.id == id) else {
             return false;
         };
         let family = note.family_key();
@@ -781,6 +827,9 @@ impl State {
                 note.folder = folder.to_string();
             }
         }
+        for draft_id in moves.keys() {
+            self.post_change(Change::Note(draft_id.clone()));
+        }
         self.collapsed_folders.remove(folder);
         self.sidebar_context_menu = None;
         true
@@ -798,10 +847,17 @@ impl State {
         if index >= self.notes.len() {
             return false;
         }
+        self.sidebar_context_menu = None;
+        if self.trash_elsewhere(&self.notes[index].draft_id) {
+            return true;
+        }
         let removing_active = index == self.active;
+        // Saving re-sorts the list, so follow the note rather than its row.
+        let mut index = index;
         if removing_active {
             self.flush_active();
             self.close_comparison();
+            index = self.active;
         } else if self
             .comparison
             .as_ref()
@@ -846,11 +902,16 @@ impl State {
             self.stash_bind_active();
         } else if removing_active {
             self.active = index.min(self.notes.len() - 1);
+            if windows::holder(&self.window, &self.notes[self.active].draft_id).is_some() {
+                self.screen = Screen::Home;
+            }
             self.assist_bind_active();
             self.stash_bind_active();
         } else if index < self.active {
             self.active -= 1;
         }
+        self.post_change(Change::Note(draft_id));
+        self.publish_window();
         true
     }
 
@@ -861,8 +922,10 @@ impl State {
 
     /// Snapshot the draft at `index`, create a uniquely named sibling branch, and open it.
     pub fn branch_note(&mut self, index: usize) -> Option<usize> {
+        let id = self.notes.get(index)?.id;
         self.flush_active();
         self.close_comparison();
+        let index = self.index_of(id)?;
         let draft_id = self.notes.get(index)?.draft_id.clone();
         if draft_id.is_empty() {
             return None;
@@ -900,7 +963,13 @@ impl State {
         self.collapsed_folders.remove(&folder);
         self.assist_bind_active();
         self.stash_bind_active();
+        self.announce_new_note();
         Some(id)
+    }
+
+    fn announce_new_note(&mut self) {
+        self.post_change(Change::Note(self.notes[self.active].draft_id.clone()));
+        self.publish_window();
     }
 
     /// Absolute filesystem path for the note at `index`, when backed by a workspace.
@@ -951,7 +1020,9 @@ impl State {
         }
         match flush_note(workspace, note) {
             Ok(()) => {
+                let draft_id = note.draft_id.clone();
                 self.resort_notes();
+                self.post_change(Change::Note(draft_id));
                 true
             }
             Err(error) => {
@@ -1016,8 +1087,14 @@ impl State {
         let now = now_seconds();
         let mut changed = false;
         let mut reloaded: Vec<(usize, String, String)> = Vec::new();
+        // Each window looks after the note it has open; the lead window after the rest.
+        let lead = windows::is_lead(&self.window);
+        let open = (self.screen == Screen::Editor).then_some(self.active);
         for (index, note) in self.notes.iter_mut().enumerate() {
-            if note.draft_id.is_empty() {
+            if note.draft_id.is_empty()
+                || (open != Some(index)
+                    && (!lead || windows::holder(&self.window, &note.draft_id).is_some()))
+            {
                 continue;
             }
             let Ok(path) = workspace.url(&note.path) else {
@@ -1060,6 +1137,7 @@ impl State {
         }
         for (index, old_body, new_body) in reloaded {
             self.track_note_anchors(index, &old_body, &new_body);
+            self.post_change(Change::Note(self.notes[index].draft_id.clone()));
         }
         if changed {
             self.resort_notes();
@@ -1093,38 +1171,104 @@ impl State {
 
     /// Rebuild the notes from the workspace after the sync engine applied remote records.
     pub fn reload_from_workspace(&mut self) {
-        self.flush_active();
         self.close_comparison();
+        self.refresh_library();
+    }
+
+    /// Read the whole workspace again. The open note stays open, with its caret and undo
+    /// history when its text is unchanged.
+    pub fn refresh_library(&mut self) {
+        self.flush_active();
         let Some(workspace) = self.workspace.as_ref() else { return };
-        let active_id = self.notes.get(self.active).map(|note| note.draft_id.clone());
         let Ok(scan) = workspace.scan() else { return };
         let now = now_seconds();
+        let active_id = self.notes.get(self.active).map(|note| note.draft_id.clone());
+        let mut known: HashMap<String, Note> =
+            self.notes.drain(..).map(|note| (note.draft_id.clone(), note)).collect();
         let mut notes = Vec::new();
         for draft in scan.drafts {
-            match note_for_draft(notes.len(), workspace, draft.clone(), now) {
-                Ok(note) => notes.push(note),
-                Err(error) => {
-                    eprintln!("Matilde: could not read note: {error}");
+            let old = known.remove(&draft.id);
+            let open = active_id.as_deref() == Some(draft.id.as_str());
+            let id = old.as_ref().map_or(self.next_id, |note| note.id);
+            match note_for_draft(id, workspace, draft, now) {
+                Ok(mut note) => {
+                    match old {
+                        Some(old) => note.keep_editing_state(old, open && self.assist_in_use()),
+                        None => self.next_id += 1,
+                    }
+                    notes.push(note);
                 }
+                Err(error) => eprintln!("Matilde: could not read note: {error}"),
             }
         }
         notes.sort_by(newest_first);
-        for (index, note) in notes.iter_mut().enumerate() {
-            note.id = index;
-        }
-        self.next_id = notes.len();
         self.notes = notes;
         self.folders = scan.folders;
-        if let Some(active_id) = active_id {
-            if let Some(index) = self.notes.iter().position(|note| note.draft_id == active_id) {
-                self.active = index;
+        self.settle_active(active_id);
+    }
+
+    /// Read one note again after another window changed, made or removed it.
+    pub fn refresh_note(&mut self, draft_id: &str) {
+        let Some(workspace) = self.workspace.as_ref() else { return };
+        let index = self.notes.iter().position(|note| note.draft_id == draft_id);
+        if index.is_some_and(|index| self.notes[index].is_dirty()) {
+            // Words typed here are saved first; they are newer than what was announced.
+            return;
+        }
+        let active_id = self.notes.get(self.active).map(|note| note.draft_id.clone());
+        let Ok(draft) = workspace.draft(draft_id) else { return };
+        let id = index.map_or(self.next_id, |index| self.notes[index].id);
+        let note = draft.and_then(|draft| note_for_draft(id, workspace, draft, now_seconds()).ok());
+        let in_use = active_id.as_deref() == Some(draft_id) && self.assist_in_use();
+        match (index, note) {
+            (Some(index), Some(mut note)) => {
+                let old = self.notes.remove(index);
+                note.keep_editing_state(old, in_use);
+                self.notes.push(note);
+            }
+            (None, Some(note)) => {
+                self.next_id += 1;
+                self.notes.push(note);
+            }
+            (Some(index), None) => {
+                self.notes.remove(index);
+                for note in &mut self.notes {
+                    if note.parent.as_deref() == Some(draft_id) {
+                        note.parent = None;
+                    }
+                }
+            }
+            (None, None) => return,
+        }
+        self.notes.sort_by(newest_first);
+        self.settle_active(active_id);
+    }
+
+    /// Point `active` at the same note after the list was rebuilt, or go Home if it is gone.
+    fn settle_active(&mut self, draft_id: Option<String>) {
+        let found = draft_id
+            .and_then(|id| self.notes.iter().position(|note| note.draft_id == id));
+        match found {
+            Some(index) => self.active = index,
+            None => {
+                self.active = self.active.min(self.notes.len().saturating_sub(1));
+                self.screen = Screen::Home;
+                self.assist_bind_active();
+                self.stash_bind_active();
             }
         }
-        if self.active >= self.notes.len() {
-            self.active = self.notes.len().saturating_sub(1);
-        }
-        if self.notes.is_empty() {
-            self.screen = Screen::Home;
+    }
+
+    /// An open card or a running request belongs to the comments in memory.
+    fn assist_in_use(&self) -> bool {
+        self.assist.open_margin.is_some() || self.assist.is_running()
+    }
+
+    /// The name in the Window menu and Mission Control.
+    fn window_title_label(&self) -> String {
+        match self.notes.get(self.active) {
+            Some(note) if self.screen == Screen::Editor => note_title_label(&note.title.text),
+            _ => "Matilde".into(),
         }
     }
 
@@ -1227,6 +1371,7 @@ impl State {
         });
         let first = summary.first_draft_id.clone();
         self.reload_from_workspace();
+        self.post_change(Change::Library);
         if let Some(id) = first {
             if let Some(index) = self.notes.iter().position(|note| note.draft_id == id) {
                 self.open_note(index);
@@ -1396,7 +1541,13 @@ fn newest_first(left: &Note, right: &Note) -> std::cmp::Ordering {
 /// Per-frame poll hook: detects edits, debounces autosave, checks for external changes,
 /// and refreshes relative timestamps. Returns true when visible state changed.
 pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let mut redraw = false;
+    let mut redraw = state.apply_window_changes(now);
+    state.publish_window();
+    let title = state.window_title_label();
+    if title != state.window_title {
+        tx.set_title(title.clone());
+        state.window_title = title;
+    }
     state.sync_slash();
     if let Some(result) = state.feedback.poll() {
         redraw = true;
@@ -1469,8 +1620,14 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
 
     // Sync: drain worker results, auto-sync, and poll while a job is in flight.
     let paths = state.workspace_store_paths();
-    if state.sync.poll(now, &paths) {
+    let account = state.sync.signed_in;
+    let reload = state.sync.poll(now, &paths, windows::is_lead(&state.window));
+    if state.sync.signed_in != account {
+        state.post_change(Change::SyncAccount);
+    }
+    if reload {
         state.reload_from_workspace();
+        state.post_change(Change::Library);
         redraw = true;
     }
     if state.sync.busy {

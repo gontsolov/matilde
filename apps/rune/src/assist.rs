@@ -2068,9 +2068,7 @@ impl State {
                 self.assist.automatic_paused = value == "true";
             }
             if let Ok(Some(value)) = workspace.state("assist.keySaved") {
-                if value == "true" {
-                    self.assist.key_present = true;
-                }
+                self.assist.key_present = value == "true";
             }
         }
         self.assist.key_present = self.assist.key_present || self.assist.key_store.hint_present();
@@ -2286,6 +2284,7 @@ impl State {
                 if self.assist.automatic_paused { "true" } else { "false" },
             );
         }
+        self.post_change(crate::windows::Change::AssistSettings(self.assist.authorized_key.clone()));
         if self.assist.automatic_paused {
             self.assist.idle_deadline = None;
             self.assist_cancel_job(true);
@@ -2315,6 +2314,10 @@ impl State {
     /// Called from poll after text changes. Tracks reviews, cancels stale requests and arms
     /// the 30-second automatic review timer after meaningful body/goal edits.
     pub fn observe_assist_changes(&mut self, now: f64) -> Option<f64> {
+        if crate::windows::holder(&self.window, &self.assist_draft_id()).is_some() {
+            // Another window is looking after this note.
+            return None;
+        }
         let input = self.assist_input()?;
         let draft_id = self.assist_draft_id();
         if self.assist.last_input.as_ref() == Some(&input) && self.assist.last_draft == draft_id {
@@ -3019,6 +3022,7 @@ impl State {
         self.assist.config.model = model;
         self.assist.config.guidance = guidance;
         self.assist.config.save(self.workspace.as_ref());
+        self.post_change(crate::windows::Change::AssistSettings(self.assist.authorized_key.clone()));
         self.assist.settings.api_key = TextEdit::new("");
         self.assist.settings.status = None;
         self.assist.settings.open = false;
@@ -3031,6 +3035,7 @@ impl State {
         if let Some(workspace) = self.workspace.as_ref() {
             let _ = workspace.set_state("assist.keySaved", "false");
         }
+        self.post_change(crate::windows::Change::AssistSettings(self.assist.authorized_key.clone()));
         self.assist.settings.api_key = TextEdit::new("");
     }
 }

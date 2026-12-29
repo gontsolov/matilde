@@ -24,6 +24,7 @@ mod sync;
 mod theme;
 mod trash;
 mod ui;
+mod windows;
 mod workspace;
 
 use rune::text::FontFace;
@@ -46,6 +47,7 @@ use crate::theme::{
     ui_font,
 };
 use crate::trash::should_trash_on_shortcut;
+use crate::windows::Change;
 
 fn open_palette(s: &mut State) {
     s.palette_open = true;
@@ -123,6 +125,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command('\\') {
         s.sidebar_open = !s.sidebar_open;
+        return true;
+    }
+    if ev.is_command('n') && ev.mods.shift {
+        open_window(s, None);
         return true;
     }
     if ev.is_command('n') {
@@ -642,6 +648,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                     p,
                     move |s, _tx| {
                         s.theme_override = Some(!dark);
+                        s.post_change(Change::Theme(s.theme_override));
                     },
                 )),
         );
@@ -799,6 +806,10 @@ fn sidebar_family_row(
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.sidebar_context_menu = None;
+            if tx.mods().cmd {
+                open_window(s, Some(index));
+                return;
+            }
             s.sidebar_focused = true;
             s.open_note(index);
             // Release any focused editor field so ⌘⌫ targets the sidebar selection.
@@ -850,6 +861,16 @@ fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -
     let mut card = ui::popover_card(224.0, p)
         .key("sidebar-context-menu")
         .on_press(|_s: &mut State, _tx: &mut Tx| {})
+        .child(ui::menu_row(
+            "Open in New Window",
+            "",
+            false,
+            p,
+            move |s, _tx| {
+                s.sidebar_context_menu = None;
+                open_window(s, Some(target));
+            },
+        ))
         .child(ui::menu_row(
             "Branch Draft",
             if selected { "⇧⌘B" } else { "" },
@@ -1729,6 +1750,8 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
 enum PaletteTarget {
     Note(usize),
     NewNote,
+    NewWindow,
+    OpenInNewWindow,
     BranchDraft,
     MoveToFolder(String),
     MoveToTrash,
@@ -1814,6 +1837,20 @@ fn palette_groups(s: &State) -> PaletteGroups {
         Some("⌘N"),
         &icons::EDIT,
     );
+    push_action(
+        PaletteTarget::NewWindow,
+        "New Window".to_string(),
+        Some("⇧⌘N"),
+        &icons::FILE_TEXT,
+    );
+    if s.screen == Screen::Editor && !s.notes.is_empty() {
+        push_action(
+            PaletteTarget::OpenInNewWindow,
+            "Open in New Window".to_string(),
+            None,
+            &icons::FILE_TEXT,
+        );
+    }
     push_action(
         PaletteTarget::BranchDraft,
         "Branch Draft".to_string(),
@@ -1991,6 +2028,14 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
             s.create_note(tx);
             tx.instant();
         }
+        PaletteTarget::NewWindow => {
+            s.palette_open = false;
+            open_window(s, None);
+        }
+        PaletteTarget::OpenInNewWindow => {
+            s.palette_open = false;
+            open_window(s, Some(s.active));
+        }
         PaletteTarget::BranchDraft => {
             s.branch_active();
             s.palette_open = false;
@@ -2013,6 +2058,7 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
         }
         PaletteTarget::ToggleTheme => {
             s.theme_override = Some(!s.theme_override.unwrap_or(false));
+            s.post_change(Change::Theme(s.theme_override));
             s.palette_open = false;
         }
         PaletteTarget::OpenSync => {
@@ -2373,8 +2419,68 @@ fn init_state() -> State {
     if is_tooling_run() {
         State::default()
     } else {
-        State::launch()
+        let mut state = State::launch();
+        state.window = windows::MAIN.into();
+        state
     }
+}
+
+/// Close this window: save it, then let the other windows carry on without it.
+fn window_closed(s: &mut State, tx: &mut Tx) {
+    flush_on_exit(s, tx);
+    // Its notes are free again for the other windows.
+    s.screen = Screen::Home;
+    s.publish_window();
+    windows::unregister(&s.window);
+}
+
+/// Everything a Matilde window needs, whichever one it is.
+fn window_app(key: &str, spec: AppSpec<State>) -> App<State> {
+    let created = key.to_string();
+    let app = App::new(spec)
+        .titlebar(Titlebar::new(42.0).traffic_lights(16.0, 14.0))
+        .on_window(move |native| windows::attach(&created, native))
+        .on_close(window_closed)
+        .on_quit(flush_on_exit)
+        .add_static_font_with(NEWSREADER_ROMAN, FontFace::new())
+        .add_static_font_with(NEWSREADER_ITALIC, FontFace::new());
+    windows::register(key, Some(app.handle()));
+    app
+}
+
+/// Open another window, on Home or on a note. A note is only ever open in one window: one that
+/// is open elsewhere comes to the front, and one that is open here moves to the new window.
+fn open_window(s: &mut State, index: Option<usize>) {
+    let draft_id = index.and_then(|index| s.notes.get(index)).map(|note| note.draft_id.clone());
+    if let Some(id) = &draft_id {
+        if id.is_empty() || s.focus_note_elsewhere(id) {
+            return;
+        }
+        if s.comparison.as_ref().is_some_and(|comparison| comparison.draft_id == *id) {
+            s.close_comparison();
+        }
+        if s.screen == Screen::Editor && s.notes.get(s.active).is_some_and(|note| note.draft_id == *id) {
+            s.go_home();
+        }
+        s.publish_window();
+    }
+    let key = format!("window-{}", uuid::Uuid::new_v4());
+    let place = windows::cascade(&s.window);
+    let spec = AppSpec {
+        poll: Some(poll_state),
+        on_key: Some(handle_global_key),
+        ..AppSpec::new("Matilde", (1240.0, 820.0), State::empty, view)
+    };
+    let mut app = window_app(&key, spec);
+    let Some(state) = s.for_new_window(&key, draft_id.as_deref()) else {
+        windows::unregister(&key);
+        s.set_error_notice("Could not open a new window.");
+        return;
+    };
+    if let Some(place) = place {
+        app = app.window_placement(place);
+    }
+    rune::open_window(rune::WindowSpec::from_app(key, app).state(state));
 }
 
 fn flush_on_exit(s: &mut State, _tx: &mut Tx) {
@@ -2692,13 +2798,7 @@ fn main() {
         ..AppSpec::new("Matilde (Rune)", (1240.0, 820.0), init_state, view)
     };
 
-    App::new(spec)
-        .titlebar(Titlebar::new(42.0).traffic_lights(16.0, 14.0))
-        .on_close(flush_on_exit)
-        .on_quit(flush_on_exit)
-        .add_static_font_with(NEWSREADER_ROMAN, FontFace::new())
-        .add_static_font_with(NEWSREADER_ITALIC, FontFace::new())
-        .run();
+    window_app(windows::MAIN, spec).run();
 }
 
 /// Drives the real view headlessly: where cards and menus land, and that menus open in full.

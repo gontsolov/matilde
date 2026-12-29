@@ -231,6 +231,9 @@ impl State {
         }
         // Capture identity before flushing: saving the active note may re-sort the list.
         let draft_id = self.notes[index].draft_id.clone();
+        if self.focus_note_elsewhere(&draft_id) {
+            return false;
+        }
         self.flush_active();
         self.flush_comparison();
         let sample_index = self
@@ -258,6 +261,7 @@ impl State {
         match Comparison::open(workspace, &draft) {
             Ok(comparison) => {
                 self.comparison = Some(comparison);
+                self.publish_window();
                 true
             }
             Err(error) => {
