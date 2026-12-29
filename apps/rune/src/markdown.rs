@@ -84,6 +84,13 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
             continue;
         }
 
+        // A standalone image line: the image module shows the picture (or a quiet placeholder)
+        // over the Markdown, so the line is left unstyled here.
+        if parse_image_line(raw_line).is_some() {
+            offset = line_end + 1;
+            continue;
+        }
+
         // Horizontal rule: `---`, `***`, or `___` (at least 3 chars, only whitespace otherwise).
         if is_horizontal_rule(raw_line) {
             if !line_has_caret {
@@ -219,6 +226,42 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
     out
 }
 
+/// A standalone image line: `![alt](reference)` with only spaces or tabs after it, matching the
+/// Mac app's `EditorImage.linePattern`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageLine {
+    /// The alt text between `![` and `]`.
+    pub alt: Range<usize>,
+    /// The reference between `(` and `)`.
+    pub reference: Range<usize>,
+    /// The whole `![alt](reference)` run.
+    pub full: Range<usize>,
+}
+
+/// Parses a standalone image line (offsets relative to `line`).
+pub fn parse_image_line(line: &str) -> Option<ImageLine> {
+    let rest = line.strip_prefix("![")?;
+    let close = rest.find(']')?;
+    if rest[..close].contains('\n') {
+        return None;
+    }
+    let after = rest[close + 1..].strip_prefix('(')?;
+    let paren = after.find(')')?;
+    let reference = &after[..paren];
+    if reference.is_empty() || reference.chars().any(|c| c.is_whitespace()) {
+        return None;
+    }
+    let trailing = &after[paren + 1..];
+    if !trailing.chars().all(|c| c == ' ' || c == '\t') {
+        return None;
+    }
+    let alt_start = 2;
+    let alt_end = alt_start + rest[..close].len();
+    let ref_start = alt_end + 2;
+    let ref_end = ref_start + reference.len();
+    Some(ImageLine { alt: alt_start..alt_end, reference: ref_start..ref_end, full: 0..ref_end + 1 })
+}
+
 pub fn parse_heading(line: &str) -> Option<(usize, usize)> {
     let bytes = line.as_bytes();
     let mut hashes = 0usize;
@@ -336,6 +379,19 @@ fn parse_inline(
             }
             i += 1;
             continue;
+        }
+
+        // 1b. Bare URLs: styled like links, as NSDataDetector does on the Mac.
+        if matches!(bytes[i], b'h' | b'H' | b'm' | b'M') {
+            if let Some(end) = crate::links::bare_url_end(line, i) {
+                out.spans.push(
+                    Span::new(line_start + i, line_start + end)
+                        .color(paper.accent)
+                        .underline(paper.accent.alpha(0.45)),
+                );
+                i = end;
+                continue;
+            }
         }
 
         // 2. Links: [label](url)

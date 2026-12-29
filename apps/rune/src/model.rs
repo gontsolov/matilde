@@ -297,6 +297,14 @@ pub struct State {
     pub slash: SlashState,
     pub feedback: FeedbackState,
     pub notice: Option<Notice>,
+    /// Whether writing fields mark misspelled words; toggled from a field's menu or Settings.
+    pub spellcheck: bool,
+    /// Find in the note: bar state, matches and the current match.
+    pub find: crate::find::FindState,
+    /// Local Markdown images: decoded pixels and their placeholder states.
+    pub images: crate::images::ImageState,
+    /// The link dialog opened by ⌘K over selected words.
+    pub links: crate::links::LinkState,
     /// This window's key among the open windows (empty in headless runs).
     pub window: String,
     window_title: String,
@@ -494,6 +502,10 @@ impl State {
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
             notice: None,
+            spellcheck: true,
+            find: crate::find::FindState::default(),
+            images: crate::images::ImageState::default(),
+            links: crate::links::LinkState::default(),
         }
     }
 
@@ -533,6 +545,10 @@ impl State {
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
             notice: None,
+            spellcheck: true,
+            find: crate::find::FindState::default(),
+            images: crate::images::ImageState::default(),
+            links: crate::links::LinkState::default(),
         }
     }
 
@@ -603,6 +619,7 @@ impl State {
     pub fn open_note(&mut self, index: usize) {
         if let Some(id) = self.notes.get(index).map(|note| note.id) {
             self.palette_open = false;
+            self.find.open = false;
             self.sidebar_context_menu = None;
             let draft_id = self.notes[index].draft_id.clone();
             if self.focus_note_elsewhere(&draft_id) {
@@ -645,6 +662,7 @@ impl State {
         self.close_comparison();
         self.screen = Screen::Home;
         self.palette_open = false;
+        self.find.open = false;
         self.switcher_open = false;
         self.assist_menu_open = false;
         self.more_menu_open = false;
@@ -1565,6 +1583,17 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if state.feedback.busy {
         tx.wake_at_key(FEEDBACK_WAKE, now + 0.12);
+    }
+    if crate::find::refresh(state, tx) {
+        redraw = true;
+    }
+    if crate::images::poll(state, now, tx) {
+        redraw = true;
+    }
+    if let Some(pane) = state.links.focus_after_close.take()
+        && let Some(key) = pane.body_key(state)
+    {
+        tx.focus(key, false);
     }
     if let Some(due) = state.observe_edits_at(now) {
         tx.wake_at_key(AUTOSAVE_WAKE, due);

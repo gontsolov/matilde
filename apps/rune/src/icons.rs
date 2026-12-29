@@ -251,3 +251,15 @@ tabler!(
     "player-stop-filled",
     r##"<path fill="currentColor" stroke="none" d="M17 4h-10a3 3 0 0 0 -3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3 -3v-10a3 3 0 0 0 -3 -3z" />"##
 );
+
+tabler!(
+    CHEVRON_UP,
+    "chevron-up",
+    r##"<path d="M6 15l6 -6l6 6" />"##
+);
+
+tabler!(
+    CHEVRON_DOWN,
+    "chevron-down",
+    r##"<path d="M6 9l6 6l6 -6" />"##
+);

@@ -1236,7 +1236,7 @@ fn card_shell(state: &State, card: Card, top: f32, width: f32, paper: Paper) -> 
     shell.absolute(0.0, top)
 }
 
-fn private_card(comment: &UserComment, paper: Paper, open: bool) -> Card {
+fn private_card(comment: &UserComment, paper: Paper, open: bool, spellcheck: bool) -> Card {
     let key = MarginKey::Private(comment.id);
     let id = comment.id;
     let empty = comment.editor.text.trim().is_empty();
@@ -1257,6 +1257,7 @@ fn private_card(comment: &UserComment, paper: Paper, open: bool) -> Card {
             .label("Comment")
             .placeholder("Add a note…", paper.muted.alpha(0.75))
             .return_inserts_newline(true)
+            .spellcheck(spellcheck)
             .w_full()
             .color(paper.ink)
             .caret(paper.accent, paper.accent.alpha(0.2))
@@ -1419,6 +1420,7 @@ fn thread(state: &State, comment: &ReviewComment, paper: Paper) -> El {
             if messages.is_empty() { "How can I help with this passage?" } else { "Reply…" },
             paper.muted.alpha(0.75),
         )
+        .spellcheck(state.spellcheck)
         .w_full()
         .color(paper.ink)
         .caret(paper.accent, paper.accent.alpha(0.2))
@@ -1567,7 +1569,7 @@ pub fn margin_column(state: &State, cx: &Cx<State>, note_index: usize, paper: Pa
     for ((key, item), top) in items.into_iter().zip(tops) {
         let is_open = state.assist.open_margin == Some(key);
         let card = match item {
-            MarginItem::Private(comment) => private_card(comment, paper, is_open),
+            MarginItem::Private(comment) => private_card(comment, paper, is_open, state.spellcheck),
             MarginItem::Ask(comment) => ask_card(state, comment, paper, is_open),
         };
         column = column.child(card_shell(state, card, top, width, paper));
