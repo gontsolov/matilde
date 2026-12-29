@@ -9,8 +9,8 @@ use rune::{Color, Span};
 
 use crate::theme::Paper;
 
-/// Heading sizes (pt) matching Matilde's Newsreader scale below the 31 pt document title.
-const HEADING_SIZES: [f32; 6] = [27.0, 23.0, 21.0, 20.0, 19.0, 19.0];
+/// Heading sizes (pt) matching the Mac app's Newsreader scale below the 31 pt document title.
+const HEADING_SIZES: [f32; 6] = [27.0, 24.0, 21.5, 19.0, 19.0, 19.0];
 
 #[derive(Debug, Default)]
 pub struct StyledMarkdown {
@@ -18,6 +18,48 @@ pub struct StyledMarkdown {
     pub conceal: Vec<Range<usize>>,
     pub replacements: Vec<(Range<usize>, String)>,
     pub checkboxes: Vec<Checkbox>,
+    lines: Vec<(Range<usize>, Option<Block>)>,
+}
+
+/// What a line of writing is, for the space around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Block {
+    Paragraph,
+    Heading(usize),
+    List,
+    Quote,
+    Code,
+    Divider,
+    Image,
+}
+
+impl Block {
+    /// Space above, below and between lines of the same kind, in ems of the writing size. The
+    /// same scale as `Typography.spacing` in the Mac app.
+    fn spacing(self) -> (f32, f32, Option<f32>) {
+        match self {
+            Block::Heading(1) => (2.0, 0.6, None),
+            Block::Heading(2) => (1.6, 0.5, None),
+            Block::Heading(3) => (1.3, 0.4, None),
+            Block::Heading(_) => (1.1, 0.3, None),
+            Block::Paragraph => (0.0, 0.85, Some(0.85)),
+            Block::List => (0.0, 0.85, Some(0.3)),
+            Block::Quote => (0.0, 0.85, Some(0.15)),
+            Block::Code => (0.0, 0.85, Some(0.0)),
+            Block::Divider => (1.0, 1.0, None),
+            Block::Image => (0.0, 0.85, None),
+        }
+    }
+
+    /// Space between two neighbouring blocks: the larger wish wins, like collapsing margins.
+    fn gap(self, next: Block, text_size: f32) -> f32 {
+        let (_, after, within) = self.spacing();
+        let ems = match within {
+            Some(within) if self == next => within,
+            _ => after.max(next.spacing().0),
+        };
+        (ems * text_size).round()
+    }
 }
 
 /// One checklist marker. `checklist::with_boxes` draws the box over it.
@@ -59,6 +101,8 @@ pub fn style_markdown_with(
 
     let mut in_fence = false;
     let mut offset = 0usize;
+    // What each line is, for the space between them; None for an empty line.
+    let mut blocks: Vec<(Range<usize>, Option<Block>)> = Vec::new();
 
     for (line, raw_line) in text.split('\n').enumerate() {
         let line_start = offset;
@@ -68,6 +112,7 @@ pub fn style_markdown_with(
         let trimmed = raw_line.trim_start();
         if trimmed.starts_with("```") {
             in_fence = !in_fence;
+            blocks.push((line_start..line_end, Some(Block::Code)));
             if line_start < line_end {
                 if !line_has_caret {
                     out.conceal.push(line_start..line_end);
@@ -85,6 +130,7 @@ pub fn style_markdown_with(
         }
 
         if in_fence {
+            blocks.push((line_start..line_end, Some(Block::Code)));
             if line_start < line_end {
                 out.spans.push(
                     Span::new(line_start, line_end)
@@ -101,12 +147,14 @@ pub fn style_markdown_with(
         // A standalone image line: the image module shows the picture (or a quiet placeholder)
         // over the Markdown, so the line is left unstyled here.
         if parse_image_line(raw_line).is_some() {
+            blocks.push((line_start..line_end, Some(Block::Image)));
             offset = line_end + 1;
             continue;
         }
 
         // Horizontal rule: `---`, `***`, or `___` (at least 3 chars, only whitespace otherwise).
         if is_horizontal_rule(raw_line) {
+            blocks.push((line_start..line_end, Some(Block::Divider)));
             if !line_has_caret {
                 out.replacements
                     .push((line_start..line_end, "────────────────────────".to_string()));
@@ -125,6 +173,7 @@ pub fn style_markdown_with(
 
         // Headings: `# `..`###### `
         if let Some((level, prefix_len)) = parse_heading(raw_line) {
+            blocks.push((line_start..line_end, Some(Block::Heading(level))));
             let size = HEADING_SIZES[level - 1] * scale;
             let content_start = line_start + prefix_len;
             let has_text = !raw_line[prefix_len..].trim().is_empty();
@@ -153,6 +202,7 @@ pub fn style_markdown_with(
 
         // Blockquotes: `> `
         if let Some(prefix_len) = parse_blockquote(raw_line) {
+            blocks.push((line_start..line_end, Some(Block::Quote)));
             let content_start = line_start + prefix_len;
             out.replacements
                 .push((line_start..content_start, "│ ".to_string()));
@@ -175,6 +225,7 @@ pub fn style_markdown_with(
 
         // Checklists: `<indent>- [ ] ` or `<indent>- [x] `
         if let Some((indent_len, marker_end, checked)) = parse_checklist(raw_line) {
+            blocks.push((line_start..line_end, Some(Block::List)));
             let marker_start = line_start + indent_len;
             let content_start = line_start + marker_end;
             out.replacements
@@ -199,6 +250,7 @@ pub fn style_markdown_with(
 
         // Bullet lists: `<indent>- ` or `<indent>* `
         if let Some((indent_len, marker_end)) = parse_bullet_list(raw_line) {
+            blocks.push((line_start..line_end, Some(Block::List)));
             let marker_start = line_start + indent_len;
             let content_start = line_start + marker_end;
             out.replacements
@@ -217,6 +269,7 @@ pub fn style_markdown_with(
 
         // Numbered lists: `<indent>1. `
         if let Some((indent_len, marker_end)) = parse_numbered_list(raw_line) {
+            blocks.push((line_start..line_end, Some(Block::List)));
             let marker_start = line_start + indent_len;
             let content_start = line_start + marker_end;
             out.spans.push(
@@ -232,12 +285,15 @@ pub fn style_markdown_with(
         }
 
         // Normal paragraph line
+        let block = (!raw_line.trim().is_empty()).then_some(Block::Paragraph);
+        blocks.push((line_start..line_end, block));
         if line_start < line_end {
             parse_inline(raw_line, line_start, 0, paper, scale, &mut out);
         }
         offset = line_end + 1;
     }
 
+    out.lines = blocks;
     out
 }
 
@@ -260,6 +316,30 @@ pub fn current_paragraphs(text: &str, selection: (usize, usize)) -> Range<usize>
 }
 
 impl StyledMarkdown {
+    /// The space below each line that has any, as (end of the line, points). It is only drawn:
+    /// the Markdown never changes. Empty lines between two blocks, each `leading` points tall,
+    /// count toward the space between them instead of adding to it.
+    pub fn gaps(&self, text_size: f32, leading: f32) -> Vec<(usize, f32)> {
+        let mut gaps: Vec<(usize, f32)> = Vec::new();
+        let mut previous: Option<Block> = None;
+        let mut blanks = 0;
+        for (line, block) in &self.lines {
+            let Some(block) = *block else {
+                blanks += 1;
+                continue;
+            };
+            if let (Some(previous), Some(last)) = (previous, gaps.last_mut()) {
+                last.1 = (previous.gap(block, text_size) - blanks as f32 * leading).max(0.0);
+            }
+            // The last block keeps its space below, so a new line starts where its paragraph will.
+            gaps.push((line.end, (block.spacing().1 * text_size).round()));
+            previous = Some(block);
+            blanks = 0;
+        }
+        gaps.retain(|(_, height)| *height > 0.0);
+        gaps
+    }
+
     /// Fades everything outside keep, for a focus session. Only colours change, so the page
     /// never reflows.
     pub fn soften_outside(&mut self, keep: Range<usize>, len: usize, ink: Color) {
@@ -613,7 +693,7 @@ mod tests {
         let p = Paper::of(false);
         let filled = style_markdown("## Quiet Tools", None, p);
         assert_eq!(filled.conceal, vec![0..3]);
-        assert!(filled.spans.iter().any(|s| s.start == 3 && s.end == 14 && s.size == Some(23.0)));
+        assert!(filled.spans.iter().any(|s| s.start == 3 && s.end == 14 && s.size == Some(24.0)));
 
         let empty = style_markdown("## ", None, p);
         assert!(empty.conceal.is_empty());
@@ -700,5 +780,23 @@ mod tests {
         let inside = text.find('é').unwrap() + 1;
         assert_eq!(current_paragraphs(text, (inside, inside)).start, 0);
         assert_eq!(current_paragraphs("", (0, 0)), 0..0);
+    }
+
+    #[test]
+    fn paragraphs_are_spaced_like_the_mac_app() {
+        let p = Paper::of(false);
+        let gaps = |text: &str| style_markdown(text, None, p).gaps(19.0, 28.0);
+        // One Return is enough to set paragraphs apart; the last keeps its space below.
+        assert_eq!(gaps("One\nTwo"), vec![(3, 16.0), (7, 16.0)]);
+        assert_eq!(gaps("One\n"), vec![(3, 16.0)]);
+        // An empty line takes the place of the space instead of adding to it.
+        assert_eq!(gaps("One\n\nTwo"), vec![(8, 16.0)]);
+        assert_eq!(gaps("One\n\n## Two"), vec![(3, 2.0), (11, 10.0)]);
+        assert_eq!(gaps("One\n\n# Two"), vec![(3, 10.0), (10, 11.0)]);
+        assert_eq!(gaps("# A\nB"), vec![(3, 11.0), (5, 16.0)]);
+        // List items and quotes sit closer together, and code lines touch.
+        assert_eq!(gaps("- a\n- b\nC"), vec![(3, 6.0), (7, 16.0), (9, 16.0)]);
+        assert_eq!(gaps("```\nx\n\ny\n```\nC"), vec![(12, 16.0), (14, 16.0)]);
+        assert!(gaps("").is_empty() && gaps("\n\n").is_empty());
     }
 }

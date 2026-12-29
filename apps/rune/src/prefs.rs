@@ -28,9 +28,9 @@ const TITLE_SIZE: f32 = 31.0;
 const TITLE_LINE_HEIGHT: f32 = 38.0;
 const GOAL_SIZE: f32 = 15.5;
 const GOAL_LINE_HEIGHT: f32 = 22.0;
-const BODY_LINE_HEIGHT: f32 = 31.0;
+const BODY_LINE_HEIGHT: f32 = 28.0;
 const COMPARISON_BODY_SIZE: f32 = 18.0;
-const COMPARISON_LINE_HEIGHT: f32 = 29.0;
+const COMPARISON_LINE_HEIGHT: f32 = 27.0;
 const COMPARISON_TITLE_SIZE: f32 = 26.0;
 const COMPARISON_TITLE_LINE_HEIGHT: f32 = 32.0;
 const COMPARISON_GOAL_SIZE: f32 = 14.5;
@@ -467,8 +467,8 @@ mod tests {
         assert_eq!(defaults.title_size(), 31.0);
         assert_eq!(defaults.title_leading(), 38.0);
         assert_eq!(defaults.body_size(), 19.0);
-        assert_eq!(defaults.body_leading(), 31.0);
-        assert_eq!(defaults.comparison_body_leading(), 29.0);
+        assert_eq!(defaults.body_leading(), 28.0);
+        assert_eq!(defaults.comparison_body_leading(), 27.0);
 
         let larger = Preferences { text_size: 26.0, line_spacing: 12.0, ..Preferences::default() };
         assert!(larger.title_size() > defaults.title_size());
