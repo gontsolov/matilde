@@ -1474,36 +1474,6 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         })
         .on_edit(move |s: &mut State| &mut s.notes[active_idx].title);
 
-    let goal_row = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(
-            text("⚑")
-                .font(ui_font(12.5, 500.0))
-                .color(p.muted.alpha(0.7)),
-        )
-        .child(
-            text_input(
-                &active_note.goal,
-                serif(s.prefs.goal_size(), 400.0, s.prefs.goal_leading()).italic(),
-            )
-                .key(format!("goal-{}", active_note.id))
-                .label("Goal")
-                .placeholder("Add a writing goal…", p.muted.alpha(0.55))
-                .single_line()
-                .grow(1.0)
-                .color(p.muted)
-                .caret(p.accent, p.accent.alpha(0.20))
-                .spellcheck(s.spellcheck)
-                .on_focus_change(|s: &mut State, focused, _tx| {
-                    if focused {
-                        s.sidebar_focused = false;
-                    }
-                })
-                .on_edit(move |s: &mut State| &mut s.notes[active_idx].goal),
-        );
-
     let body_caret = active_note.body.focused.then(|| active_note.body.range());
     let mut styled = style_markdown_with(&active_note.body.text, body_caret, p, s.prefs.scale());
     comments::apply_highlights(&mut styled, s, active_idx, p);
@@ -1645,8 +1615,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         writing_column = writing_column.child(controls.instant_changes());
     }
     writing_column = writing_column
-        .child(title_input.instant_changes())
-        .child(goal_row.instant_changes());
+        .child(title_input.instant_changes());
     if let Some(banner) = assist::error_banner(s, p) {
         writing_column = writing_column.child(banner.instant_changes());
     }
@@ -2095,6 +2064,49 @@ fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
         )
 }
 
+/// What the writer is going for, asked where it is used: above the review. It is kept with the
+/// note, and leaving it empty is fine.
+fn intent_field(s: &State, p: Paper) -> Option<El> {
+    let index = s.active;
+    let note = s.notes.get(index)?;
+    let key = format!("goal-{}", note.id);
+    let field = ui::style_input(text_input(&note.goal, serif(15.0, 400.0, 20.0)), p)
+        .key(key.clone())
+        .label("What are you going for?")
+        .placeholder("Optional", p.muted.alpha(0.55))
+        .spellcheck(s.spellcheck)
+        .on_focus_change(|s: &mut State, focused, _tx| {
+            if focused {
+                s.sidebar_focused = false;
+            }
+        })
+        // Long lines wrap, so Return is free to ask for the review.
+        .on_input_key(|s: &mut State, ev, _tx| {
+            if ev.key != Key::Enter {
+                return false;
+            }
+            s.assist_menu_open = false;
+            if !s.assist.is_running() {
+                s.start_review(true);
+            }
+            true
+        })
+        .on_edit_opt(move |s: &mut State| s.notes.get_mut(index).map(|note| &mut note.goal));
+    // A press beside the line lands in it instead of closing the menu.
+    Some(
+        el().w_full()
+            .pb(5.0)
+            .on_press(move |_s: &mut State, tx: &mut Tx| tx.focus(key.clone(), false))
+            .child(
+                col()
+                    .w_full()
+                    .gap(5.0)
+                    .child(ui::menu_section_header("What are you going for?", p))
+                    .child(ui::input_box(field, note.goal.focused, p)),
+            ),
+    )
+}
+
 fn assist_menu_popover(s: &State, p: Paper) -> El {
     let review_label = if s.assist.is_running() {
         "Cancel Review"
@@ -2106,8 +2118,11 @@ fn assist_menu_popover(s: &State, p: Paper) -> El {
     } else {
         "On"
     };
-    let card = ui::popover_card(216.0, p)
-        .key("assist-menu-card")
+    let mut card = ui::popover_card(260.0, p).key("assist-menu-card");
+    if let Some(intent) = intent_field(s, p) {
+        card = card.child(intent);
+    }
+    let card = card
         .child(ui::menu_row(review_label, "", false, p, |s, _tx| {
             s.toggle_review();
         }))
@@ -2238,25 +2253,6 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .color(p.ink)
         .w_full()
         .wrap();
-    let goal = if comparison.goal.trim().is_empty() {
-        None
-    } else {
-        Some(
-            text(comparison.goal.clone())
-                .font(
-                    serif(
-                        s.prefs.comparison_goal_size(),
-                        400.0,
-                        s.prefs.comparison_goal_leading(),
-                    )
-                    .italic(),
-                )
-                .color(p.muted)
-                .w_full()
-                .wrap(),
-        )
-    };
-
     let body_caret = comparison.body.focused.then(|| comparison.body.range());
     let mut styled = style_markdown_with(&comparison.body.text, body_caret, p, s.prefs.scale());
     let gaps = styled.gaps(s.prefs.comparison_body_size(), s.prefs.comparison_body_leading());
@@ -2351,17 +2347,15 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
     let body_input =
         images::with_selection_frames(body_input, s, Pane::Comparison, &body_key, body_avail, cx, p);
 
-    let mut column = col()
+    let column = col()
         .w_full()
         .max_w(640.0)
         .pt(54.0)
         .pb(120.0)
         .gap(12.0)
-        .child(title);
-    if let Some(goal) = goal {
-        column = column.child(goal);
-    }
-    column = column.child(el().w_full().h(4.0)).child(body_input);
+        .child(title)
+        .child(el().w_full().h(4.0))
+        .child(body_input);
 
     let scroll = col()
         .w_full()
@@ -2493,8 +2487,7 @@ fn palette_groups(s: &State) -> PaletteGroups {
         let title_match = palette_match::find(&title, &query);
         let mut passage = None;
         if !query.is_empty() && title_match.is_none() {
-            passage = palette_match::passage(&note.body.text, &query, plain_line)
-                .or_else(|| palette_match::excerpt(&note.goal.text, &query));
+            passage = palette_match::passage(&note.body.text, &query, plain_line);
             if passage.is_none() {
                 continue;
             }
@@ -3514,6 +3507,14 @@ fn settings_scene() -> State {
     state
 }
 
+fn assist_menu_scene(dark: bool) -> State {
+    let mut state = settings_scene();
+    state.assist.settings.open = false;
+    state.assist_menu_open = true;
+    state.theme_override = Some(dark);
+    state
+}
+
 fn comparison_scene(dark: bool) -> State {
     let mut state = State::default();
     state.screen = Screen::Editor;
@@ -3856,6 +3857,12 @@ fn main() {
                 s.settings.tab = settings::SettingsTab::AskMatilde;
                 s.theme_override = Some(true);
             }),
+            ("assist-menu", |s| *s = assist_menu_scene(false)),
+            ("assist-menu-dark", |s| *s = assist_menu_scene(true)),
+            ("assist-menu-empty", |s| {
+                *s = assist_menu_scene(false);
+                s.notes[0].goal = TextEdit::new("");
+            }),
             ("more-menu", |s| {
                 *s = settings_scene();
                 s.assist.settings.open = false;
@@ -4184,6 +4191,38 @@ mod surface_tests {
         let (rect, opacity) = runtime.presented("sidebar-context-menu").unwrap();
         assert_eq!(opacity, 1.0);
         assert!(rect[3] < 420.0);
+    }
+
+    #[test]
+    fn what_you_are_going_for_is_asked_with_the_review_not_on_the_page() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].goal = TextEdit::new("");
+            s.assist.config.model.clear();
+        });
+        settle(&mut runtime);
+        let key = format!("goal-{}", runtime.state.notes[0].id);
+        assert!(runtime.presented(&key).is_none(), "nothing under the title");
+        runtime.update(|s, _tx| s.assist_menu_open = true);
+        settle(&mut runtime);
+        let (line, _) = runtime.presented(&key).expect("the line is in the menu");
+        click_at(&mut runtime, line[0] + 20.0, line[1] + line[3] / 2.0);
+        assert!(runtime.state.assist_menu_open, "clicking into the line keeps the menu open");
+        assert!(runtime.state.notes[0].goal.focused);
+        // A press on the box's edge, beside the text, stays in the line too.
+        click_at(&mut runtime, line[0] - 6.0, line[1] - 4.0);
+        assert!(runtime.state.assist_menu_open && runtime.state.notes[0].goal.focused);
+        runtime.key(KeyEvent { key: Key::Text("Convince a skeptic".into()), mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        runtime.update(|s, _tx| { s.observe_edits_at(1.0); });
+        settle(&mut runtime);
+        assert!(runtime.state.assist_menu_open, "typing in the line keeps the menu open");
+        assert_eq!(runtime.state.notes[0].goal.text, "Convince a skeptic");
+        assert!(runtime.state.notes[0].is_dirty(), "it is saved with the note");
+        runtime.key(KeyEvent { key: Key::Enter, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(!runtime.state.assist_menu_open);
+        assert!(runtime.state.assist.error.is_some(), "Return asks for the review, which needs a model here");
     }
 
     #[test]

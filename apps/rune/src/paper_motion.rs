@@ -13,7 +13,7 @@ use rune::{Curve, Cx, El, ElementShader, Live, ShaderSpec, ShaderUniforms, TextE
 use crate::markdown::style_markdown_with;
 use crate::model::{Note, Screen, State};
 use crate::shaders;
-use crate::theme::{Paper, serif, ui_font};
+use crate::theme::{Paper, serif};
 
 const WAKE: WakeKey = WakeKey::new(27);
 
@@ -318,11 +318,6 @@ fn still_page(s: &State, cx: &Cx<State>, note: &Note, offset: f32, place: Option
     } else {
         (note.title.text.to_string(), p.ink)
     };
-    let (goal, goal_ink) = if note.goal.text.is_empty() {
-        ("Add a writing goal…".to_string(), p.muted.alpha(0.55))
-    } else {
-        (note.goal.text.to_string(), p.muted)
-    };
     let column = match place {
         Some(place) => col().w(place.width).pt(place.y).absolute(place.x, 0.0),
         None => col().w_full().max_w(640.0).shrink().pt(54.0),
@@ -330,21 +325,6 @@ fn still_page(s: &State, cx: &Cx<State>, note: &Note, offset: f32, place: Option
     let column = column
         .gap(14.0)
         .child(text(title).font(serif(s.prefs.title_size(), 600.0, s.prefs.title_leading())).color(title_ink).w_full().wrap())
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(text("⚑").font(ui_font(12.5, 500.0)).color(p.muted.alpha(0.7)))
-                .child(
-                    text(goal)
-                        .font(serif(s.prefs.goal_size(), 400.0, s.prefs.goal_leading()).italic())
-                        .color(goal_ink)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                ),
-        )
         .child(el().w_full().h(6.0))
         .child(body);
     el().key(format!("still-page-{}", note.id))

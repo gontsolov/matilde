@@ -402,7 +402,7 @@ fn ask_matilde_section(s: &State, p: Paper) -> El {
             p,
         ))
         .child(ui::caption(
-            "Only this draft\u{2019}s title, goal, text and comments go to Langdock. Other drafts, your stash and images stay on your Mac, and your key is kept in Keychain.",
+            "Only this draft\u{2019}s title, text, comments and what you\u{2019}re going for go to Langdock. Other drafts, your stash and images stay on your Mac, and your key is kept in Keychain.",
             p,
         ))
 }

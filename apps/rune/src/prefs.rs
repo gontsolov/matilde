@@ -26,15 +26,11 @@ pub const LINE_SPACING_RANGE: (f32, f32) = (2.0, 12.0);
 /// Label sizes at the default 19-point writing size, scaled together with it.
 const TITLE_SIZE: f32 = 31.0;
 const TITLE_LINE_HEIGHT: f32 = 38.0;
-const GOAL_SIZE: f32 = 15.5;
-const GOAL_LINE_HEIGHT: f32 = 22.0;
 const BODY_LINE_HEIGHT: f32 = 28.0;
 const COMPARISON_BODY_SIZE: f32 = 18.0;
 const COMPARISON_LINE_HEIGHT: f32 = 27.0;
 const COMPARISON_TITLE_SIZE: f32 = 26.0;
 const COMPARISON_TITLE_LINE_HEIGHT: f32 = 32.0;
-const COMPARISON_GOAL_SIZE: f32 = 14.5;
-const COMPARISON_GOAL_LINE_HEIGHT: f32 = 21.0;
 
 /// Light, dark, or following the system paper. Stored as system / light / dark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -73,7 +69,6 @@ impl Appearance {
             Appearance::Dark => Some(true),
         }
     }
-
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -224,14 +219,6 @@ impl Preferences {
         self.leading(TITLE_LINE_HEIGHT)
     }
 
-    pub fn goal_size(&self) -> f32 {
-        GOAL_SIZE * self.scale()
-    }
-
-    pub fn goal_leading(&self) -> f32 {
-        self.leading(GOAL_LINE_HEIGHT)
-    }
-
     pub fn body_size(&self) -> f32 {
         self.text_size
     }
@@ -256,13 +243,6 @@ impl Preferences {
         self.leading(COMPARISON_TITLE_LINE_HEIGHT)
     }
 
-    pub fn comparison_goal_size(&self) -> f32 {
-        COMPARISON_GOAL_SIZE * self.scale()
-    }
-
-    pub fn comparison_goal_leading(&self) -> f32 {
-        self.leading(COMPARISON_GOAL_LINE_HEIGHT)
-    }
 }
 
 fn clamp_step(value: f32, range: (f32, f32), default: f32) -> f32 {

@@ -1247,6 +1247,11 @@ impl State {
     /// changed since the last observation. Returns the new deadline to arm a wake for.
     pub fn observe_edits_at(&mut self, now: f64) -> Option<f64> {
         let mut observed = false;
+        // Writing on the page quiets the toolbar and puts its menus away. The review's line is
+        // written inside such a menu, which has to stay.
+        let on_page = self.notes.iter().any(|note| {
+            note.title.text != note.observed_title || note.body.text != note.observed_body
+        });
         for note in &mut self.notes {
             if note.observe_changes() {
                 observed = true;
@@ -1269,10 +1274,12 @@ impl State {
         crate::versions::settle(self);
         let _ = self.observe_assist_changes(now);
         if observed {
-            self.toolbar_dimmed = true;
-            self.assist_menu_open = false;
-            self.more_menu_open = false;
-        self.session.menu_open = false;
+            if on_page {
+                self.toolbar_dimmed = true;
+                self.assist_menu_open = false;
+                self.more_menu_open = false;
+                self.session.menu_open = false;
+            }
             let due = now + AUTOSAVE_DEBOUNCE;
             self.autosave_due = Some(due);
             Some(due)
@@ -1601,7 +1608,8 @@ impl State {
         let title = note_title_label(&note.title.text);
         let goal = note.goal.text.clone();
         let body = note.body.text.clone();
-        let options = ExportOptions { include_title: true, include_goal: true };
+        // What the writer is going for stays between them and the review.
+        let options = ExportOptions { include_title: true, include_goal: false };
         let file_name = NoteExport::file_name(&title, format);
         let (root, folder) = match self.workspace.as_ref() {
             Some(workspace) => (workspace.root().to_path_buf(), note.folder.clone()),
@@ -2054,6 +2062,14 @@ mod tests {
     fn title_label_falls_back_when_empty() {
         assert_eq!(note_title_label("  "), "Untitled");
         assert_eq!(note_title_label("  My note  "), "My note");
+    }
+
+    #[test]
+    fn exports_leave_out_what_the_writer_is_going_for() {
+        let mut state = State::default();
+        state.notes[0].goal = TextEdit::new("Convince a skeptic");
+        let (bytes, _) = state.export_active(ExportFormat::Markdown).unwrap();
+        assert!(!String::from_utf8(bytes).unwrap().contains("Convince a skeptic"));
     }
 
     #[test]
