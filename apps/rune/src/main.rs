@@ -1817,7 +1817,7 @@ fn palette_groups(s: &State) -> PaletteGroups {
     push_action(
         PaletteTarget::BranchDraft,
         "Branch Draft".to_string(),
-        Some("Snapshot & duplicate"),
+        Some("⇧⌘B"),
         &icons::FILE_TEXT,
     );
     let active_folder = s
@@ -1837,7 +1837,7 @@ fn palette_groups(s: &State) -> PaletteGroups {
         push_action(
             PaletteTarget::MoveToFolder(folder.clone()),
             label,
-            Some("Move note"),
+            None,
             &icons::FILE_TEXT,
         );
     }
@@ -1855,7 +1855,7 @@ fn palette_groups(s: &State) -> PaletteGroups {
     push_action(
         PaletteTarget::ToggleComparison,
         compare_label.to_string(),
-        Some("Side by side"),
+        None,
         &icons::SIDEBAR,
     );
     for (index, note) in s.notes.iter().enumerate() {
@@ -1866,7 +1866,7 @@ fn palette_groups(s: &State) -> PaletteGroups {
         push_action(
             PaletteTarget::CompareWith(index),
             label,
-            Some("Open side by side"),
+            None,
             &icons::SIDEBAR,
         );
     }
@@ -1879,49 +1879,49 @@ fn palette_groups(s: &State) -> PaletteGroups {
     push_action(
         PaletteTarget::StartWritingSession,
         crate::sessions::copy::START_TITLE.to_string(),
-        Some("Focus"),
+        None,
         &icons::HOURGLASS,
     );
     push_action(
         PaletteTarget::ExportNote(ExportFormat::Pdf),
         "Export as PDF".to_string(),
-        Some("Export"),
+        None,
         &icons::FILE_EXPORT,
     );
     push_action(
         PaletteTarget::ExportNote(ExportFormat::Word),
         "Export as Word (.docx)".to_string(),
-        Some("Export"),
+        None,
         &icons::FILE_EXPORT,
     );
     push_action(
         PaletteTarget::ExportNote(ExportFormat::Markdown),
         "Export as Markdown".to_string(),
-        Some("Export"),
+        None,
         &icons::FILE_EXPORT,
     );
     push_action(
         PaletteTarget::ImportFiles,
         "Import Files…".to_string(),
-        Some("Import"),
+        None,
         &icons::FILE_IMPORT,
     );
     push_action(
         PaletteTarget::ImportFolder,
         "Import Folder…".to_string(),
-        Some("Import"),
+        None,
         &icons::FILE_IMPORT,
     );
     push_action(
         PaletteTarget::OpenSync,
         "Sync…".to_string(),
-        Some("End-to-end encrypted"),
+        None,
         &icons::CLOUD_LOCK,
     );
     push_action(
         PaletteTarget::Feedback,
         "Send Feedback…".to_string(),
-        Some("Your notes are never included."),
+        None,
         &icons::MESSAGE_2,
     );
 
@@ -2915,6 +2915,16 @@ mod surface_tests {
             }
         }
         panic!("the menu did not scroll");
+    }
+
+    #[test]
+    fn palette_actions_only_show_shortcuts_on_the_right() {
+        let runtime = editor();
+        for item in palette_groups(&runtime.state).actions {
+            if let Some(trailing) = item.trailing {
+                assert!(trailing.contains('⌘'), "{} shows {trailing}", item.title);
+            }
+        }
     }
 
     #[test]
