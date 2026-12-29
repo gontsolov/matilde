@@ -252,16 +252,10 @@ struct MarginLinkSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Share for Feedback")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(Color(Paper.ink))
-                    .accessibilityAddTraits(.isHeader)
-                Text("Anyone with the link can read this note and leave a note in the margin. The key is in the link itself, after the #, and never reaches the server.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color(Paper.muted))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text("Share for Feedback")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Color(Paper.ink))
+                .accessibilityAddTraits(.isHeader)
 
             if links.notSignedIn {
                 signedOut
@@ -298,10 +292,7 @@ struct MarginLinkSheet: View {
     // MARK: Signed out
 
     private var signedOut: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Sharing uses Sync")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color(Paper.ink))
+        VStack(alignment: .leading, spacing: 12) {
             Text("Turn on Sync and sign in on this Mac, then create a link for this note.")
                 .font(.system(size: 13))
                 .foregroundStyle(Color(Paper.muted))
@@ -313,7 +304,7 @@ struct MarginLinkSheet: View {
             }
             .buttonStyle(MacOutlineButtonStyle())
         }
-        .padding(.top, 18)
+        .padding(.top, 10)
     }
 
     // MARK: Form
