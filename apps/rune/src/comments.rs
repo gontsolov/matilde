@@ -1019,6 +1019,23 @@ impl State {
     }
 }
 
+/// A plain click on commented text opens its card, as in the margin.
+pub fn open_passage_at_caret(s: &mut State, tx: &mut Tx) {
+    let Some(note) = s.notes.get(s.active) else { return };
+    let (caret, end) = note.body.range();
+    if caret != end {
+        return;
+    }
+    let hit = passages(s, s.active)
+        .into_iter()
+        .filter(|(_, range, _)| range.contains(&caret))
+        .min_by_key(|(_, range, _)| range.len())
+        .map(|(key, ..)| key);
+    if let Some(key) = hit {
+        s.open_margin_item(key, tx);
+    }
+}
+
 /// Every visible passage with its range in the body and whether its card is hovered or open.
 fn passages(state: &State, note_index: usize) -> Vec<(MarginKey, Range<usize>, bool)> {
     let Some(note) = state.notes.get(note_index) else {
@@ -1172,7 +1189,8 @@ fn card_shell(state: &State, card: Card, top: f32, width: f32, paper: Paper) -> 
         .instant_entrances()
         .transition(Transition::opacity())
         .transition_motion(
-            Curve::tween(0.08, Easing::EASE_OUT),
+            // Arrives as the page finishes moving aside, not on top of the text.
+            Curve::tween(0.18, Easing::EASE_IN_OUT),
             Curve::tween(0.07, Easing::EASE_OUT),
         )
         .on_hover_change(move |s: &mut State, inside, _tx| {
@@ -1192,6 +1210,7 @@ fn card_shell(state: &State, card: Card, top: f32, width: f32, paper: Paper) -> 
     if archivable && (hovered || open) {
         shell = shell.child(
             el()
+                .key("archive")
                 .size(24.0, 24.0)
                 .center()
                 .radius(ui::RADIUS_SM)
@@ -1206,6 +1225,7 @@ fn card_shell(state: &State, card: Card, top: f32, width: f32, paper: Paper) -> 
     } else if unread && !open {
         shell = shell.child(
             el()
+                .key("unread")
                 .size(7.0, 7.0)
                 .radius(ui::RADIUS_PILL)
                 .fill(paper.accent)

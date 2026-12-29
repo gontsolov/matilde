@@ -410,6 +410,8 @@ pub fn floating_menu(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
     };
     let card = ui::popover_card(SLASH_WIDTH, p)
         .key("slash-menu")
+        // The menu is open only while the writing has focus, so a press must leave it there.
+        .preserve_focus_on_press(true)
         .gap(0.0)
         .child(scroller);
 

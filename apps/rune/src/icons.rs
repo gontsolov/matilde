@@ -100,6 +100,12 @@ tabler!(
     r##"<path d="M5 12l5 5l10 -10" />"##
 );
 
+/// The tick inside a checkbox, drawn heavier so it stays clear at its small size.
+pub static CHECK_BOLD: Icon = Icon::svg(
+    "check-bold",
+    r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5l9.5 -10" /></svg>"##,
+);
+
 tabler!(
     CLOSE,
     "x",

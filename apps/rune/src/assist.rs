@@ -3248,6 +3248,9 @@ pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
     Some(
         ui::floating(row())
             .key("selection-pill")
+            // The pill belongs to the focused selection: a press must not take focus away, or the
+            // pill would be gone before the click lands.
+            .preserve_focus_on_press(true)
             .h(30.0)
             .radius(ui::RADIUS_PILL)
             .fill(p.card)

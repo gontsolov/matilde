@@ -17,7 +17,23 @@ pub struct StyledMarkdown {
     pub spans: Vec<Span>,
     pub conceal: Vec<Range<usize>>,
     pub replacements: Vec<(Range<usize>, String)>,
+    pub checkboxes: Vec<Checkbox>,
 }
+
+/// One checklist marker. `checklist::with_boxes` draws the box over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checkbox {
+    /// Line number, which identifies the box while it is on screen.
+    pub line: usize,
+    /// The whole `- [ ] ` marker.
+    pub marker: Range<usize>,
+    /// The byte between the brackets.
+    pub mark: usize,
+    pub checked: bool,
+}
+
+/// Blank space shown in place of a checklist marker, wide enough for the box and its gap.
+const CHECKBOX_SPACE: &str = "\u{2003}\u{2005}";
 
 /// Analyze `text` into non-mutating visual spans, concealed syntax ranges, and marker
 /// replacements. `caret` is the active selection `(start, end)` in UTF-8 bytes when focused.
@@ -30,7 +46,7 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
     let mut in_fence = false;
     let mut offset = 0usize;
 
-    for raw_line in text.split('\n') {
+    for (line, raw_line) in text.split('\n').enumerate() {
         let line_start = offset;
         let line_end = line_start + raw_line.len();
         let line_has_caret = caret.is_some_and(|(a, b)| a <= line_end && b >= line_start);
@@ -140,16 +156,14 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
         if let Some((indent_len, marker_end, checked)) = parse_checklist(raw_line) {
             let marker_start = line_start + indent_len;
             let content_start = line_start + marker_end;
-            let glyph = if checked { "☑ " } else { "☐ " };
             out.replacements
-                .push((marker_start..content_start, glyph.to_string()));
-            out.spans.push(
-                Span::new(marker_start, content_start).color(if checked {
-                    paper.accent
-                } else {
-                    paper.muted
-                }),
-            );
+                .push((marker_start..content_start, CHECKBOX_SPACE.to_string()));
+            out.checkboxes.push(Checkbox {
+                line,
+                marker: marker_start..content_start,
+                mark: marker_start + 3,
+                checked,
+            });
             if content_start < line_end {
                 if checked {
                     out.spans

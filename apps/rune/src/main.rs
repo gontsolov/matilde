@@ -6,6 +6,7 @@
 
 mod assist;
 mod branching;
+mod checklist;
 mod comments;
 mod comparison;
 mod editor_rules;
@@ -456,7 +457,7 @@ fn editor_view(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .child(paper_stage(s, cx, active_idx, active_note, p));
 
     if s.comparison.is_some() {
-        screen = screen.child(comparison_pane(s, p));
+        screen = screen.child(comparison_pane(s, cx, p));
     }
     screen
 }
@@ -1133,15 +1134,20 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     let mut styled = style_markdown(&active_note.body.text, body_caret, p);
     comments::apply_highlights(&mut styled, s, active_idx, p);
 
+    let body_key = format!("body-{}", active_note.id);
     let body_input = text_input(&active_note.body, serif(19.0, 400.0, 31.0))
-        .key(format!("body-{}", active_note.id))
+        .key(body_key.clone())
         .label("Note body")
         .placeholder("Start writing…", p.muted.alpha(0.45))
         .return_inserts_newline(true)
         .spans(styled.spans)
         .conceal(styled.conceal)
         .replace_ranges(styled.replacements)
-        .text_highlights(comments::passage_highlights(s, active_idx, p))
+        .text_highlights(
+            comments::passage_highlights(s, active_idx, p)
+                .into_iter()
+                .chain(checklist::marker_highlights(&body_key, &styled.checkboxes)),
+        )
         .w_full()
         .min_h(520.0)
         .color(p.ink)
@@ -1162,25 +1168,39 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 return true;
             }
             handle_editor_key(&mut s.notes[active_idx].body, ev)
+        })
+        .on_pressing_change(|s: &mut State, pressing, tx| {
+            if !pressing {
+                comments::open_passage_at_caret(s, tx);
+            }
         });
+    let body_input = checklist::with_boxes(
+        body_input,
+        &body_key,
+        &styled.checkboxes,
+        cx,
+        p,
+        move |s: &mut State| s.notes.get_mut(active_idx).map(|note| &mut note.body),
+    );
 
     let mut writing_column = col()
         .w_full()
         .max_w(640.0)
-        // Making room for the first comment is immediate, so the text never drifts while you read.
-        .instant_changes()
+        // The page glides aside when the first comment needs the margin, and back when the last
+        // one goes. Only the column moves; everything on it stays put while you type.
+        .frame_motion(rune::Curve::tween(0.24, rune::Easing::EASE_IN_OUT))
         .pt(58.0)
         .pb(120.0)
         .gap(14.0)
-        .child(draft_controls(s, active_idx, active_note, p))
-        .child(title_input)
-        .child(goal_row);
+        .child(draft_controls(s, active_idx, active_note, p).instant_changes())
+        .child(title_input.instant_changes())
+        .child(goal_row.instant_changes());
     if let Some(banner) = assist::error_banner(s, p) {
-        writing_column = writing_column.child(banner);
+        writing_column = writing_column.child(banner.instant_changes());
     }
     writing_column = writing_column
         .child(el().w_full().h(6.0))
-        .child(body_input);
+        .child(body_input.instant_changes());
 
     let split = s.comparison.is_some();
     let mut page_group = row()
@@ -1543,7 +1563,7 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
     top_menu_shell("more-menu-shell", 16.0, card)
 }
 
-fn comparison_pane(s: &State, p: Paper) -> El {
+fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
     let Some(comparison) = s.comparison.as_ref() else {
         return el();
     };
@@ -1602,8 +1622,10 @@ fn comparison_pane(s: &State, p: Paper) -> El {
 
     let body_caret = comparison.body.focused.then(|| comparison.body.range());
     let styled = style_markdown(&comparison.body.text, body_caret, p);
+    let body_key = format!("comparison-body-{}", comparison.draft_id);
     let body_input = text_input(&comparison.body, serif(18.0, 400.0, 29.0))
-        .key(format!("comparison-body-{}", comparison.draft_id))
+        .key(body_key.clone())
+        .text_highlights(checklist::marker_highlights(&body_key, &styled.checkboxes))
         .label("Comparison editor")
         .placeholder("Start writing…", p.muted.alpha(0.45))
         .return_inserts_newline(true)
@@ -1627,6 +1649,14 @@ fn comparison_pane(s: &State, p: Paper) -> El {
                 false
             }
         });
+    let body_input = checklist::with_boxes(
+        body_input,
+        &body_key,
+        &styled.checkboxes,
+        cx,
+        p,
+        |s: &mut State| s.comparison.as_mut().map(|comparison| &mut comparison.body),
+    );
 
     let mut column = col()
         .w_full()
@@ -2698,11 +2728,7 @@ mod surface_tests {
         }
         let (_, opacity) = runtime.presented(&format!("margin-private-{id}")).unwrap();
         assert!(opacity > 0.99, "card is still at {opacity} opacity");
-        let body = format!("body-{}", runtime.state.notes[0].id);
-        let early = runtime.presented(&body).unwrap().0[0];
         settle(&mut runtime);
-        let settled = runtime.presented(&body).unwrap().0[0];
-        assert!((early - settled).abs() < 1.0, "the page is still sliding: {early} to {settled}");
         let offset = level(&runtime, &format!("margin-private-{id}"), range);
         assert!((-24.0..=8.0).contains(&offset), "card is {offset} points from its passage");
     }
@@ -2740,5 +2766,146 @@ mod surface_tests {
         let (rect, opacity) = runtime.presented("sidebar-context-menu").unwrap();
         assert_eq!(opacity, 1.0);
         assert!(rect[3] < 420.0);
+    }
+
+    /// A real click: the button goes down, a few frames pass, and it comes up again.
+    fn click_at(runtime: &mut Runtime<State>, x: f32, y: f32) {
+        runtime.pointer_move(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_down(x, y);
+        for _ in 0..8 {
+            runtime.frame(1.0 / 60.0);
+        }
+        runtime.pointer_up(x, y);
+        settle(runtime);
+    }
+
+    fn click_button(runtime: &mut Runtime<State>, within: &str, name: &str) {
+        let rect = runtime.find_by_role_in(within, "button", name).expect(name).rect;
+        click_at(runtime, rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    }
+
+    fn select(runtime: &mut Runtime<State>, start: usize, end: usize) {
+        runtime.update(|s, tx| {
+            tx.focus(format!("body-{}", s.notes[0].id), false);
+        });
+        runtime.frame(1.0 / 60.0);
+        runtime.update(|s, _tx| s.notes[0].body.set_selection(start, end));
+        settle(runtime);
+    }
+
+    #[test]
+    fn the_selection_pill_starts_a_comment_or_a_thread() {
+        let mut runtime = editor();
+        select(&mut runtime, 20, 48);
+        click_button(&mut runtime, "selection-pill", "Comment");
+        let note = &runtime.state.notes[0];
+        assert_eq!(note.private_comments.len(), 1);
+        let id = note.private_comments[0].id;
+        assert!(runtime.presented(&format!("comment-text-{id}")).is_some());
+        assert!(runtime.state.notes[0].private_comments[0].editor.focused);
+
+        let mut runtime = editor();
+        select(&mut runtime, 20, 48);
+        click_button(&mut runtime, "selection-pill", "Ask Matilde");
+        assert_eq!(runtime.state.notes[0].reviews.len(), 1);
+        let id = runtime.state.notes[0].reviews[0].comments[0].id;
+        assert!(runtime.presented(&format!("ask-composer-{id}")).is_some());
+        assert!(runtime.state.assist.composer_text(id).focused);
+    }
+
+    #[test]
+    fn clicking_a_slash_command_inserts_it() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new("/todo").with_return_inserts_newline(true);
+        });
+        select(&mut runtime, 5, 5);
+        let (row, _) = runtime.presented("slash-row-0").expect("the menu is open");
+        click_at(&mut runtime, row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+        assert!(runtime.state.notes[0].body.text.contains("- [ ] "));
+    }
+
+    #[test]
+    fn the_page_glides_aside_for_the_first_comment_and_back() {
+        let mut runtime = editor();
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let x = |runtime: &Runtime<State>| runtime.presented(&body).unwrap().0[0];
+        let glide = |runtime: &mut Runtime<State>| {
+            let mut path = vec![x(runtime)];
+            for _ in 0..24 {
+                runtime.frame(1.0 / 60.0);
+                path.push(x(runtime));
+            }
+            path
+        };
+        let start = x(&runtime);
+        runtime.update(|s, tx| {
+            tx.animated();
+            s.add_private_comment_range(20..40);
+        });
+        let path = glide(&mut runtime);
+        let end = x(&runtime);
+        assert!(start - end > 100.0);
+        assert!(path.windows(2).all(|step| step[1] <= step[0] + 0.01), "{path:?}");
+        assert!(path.windows(2).all(|step| step[0] - step[1] < 30.0), "it jumped: {path:?}");
+        runtime.update(|s, tx| {
+            tx.animated();
+            s.close_margin();
+        });
+        let path = glide(&mut runtime);
+        assert!((x(&runtime) - start).abs() < 1.0);
+        assert!(path.windows(2).all(|step| step[1] - step[0] < 30.0), "it jumped: {path:?}");
+    }
+
+    #[test]
+    fn clicking_commented_text_or_its_card_opens_it() {
+        let mut runtime = editor();
+        let id = runtime.state.add_private_comment_range(20..60).unwrap();
+        *runtime.state.private_comment_editor_mut(id).unwrap() = TextEdit::new("Nice line");
+        runtime.update(|s, _tx| s.close_margin());
+        settle(&mut runtime);
+        assert!(runtime.state.assist.open_margin.is_none());
+
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let rect = runtime.text_range_rects(&body, 20..60)[0];
+        click_at(&mut runtime, rect[0] + 60.0, rect[1] + rect[3] / 2.0);
+        assert!(runtime.state.assist.open_margin.is_some());
+        assert!(runtime.state.private_comment_by_id(id).unwrap().editor.focused);
+
+        // Elsewhere in the text it closes again.
+        let rect = runtime.text_range_rects(&body, 700..720)[0];
+        click_at(&mut runtime, rect[0] + 20.0, rect[1] + rect[3] / 2.0);
+        assert!(runtime.state.assist.open_margin.is_none());
+
+        let (card, _) = runtime.presented(&format!("margin-private-{id}")).unwrap();
+        click_at(&mut runtime, card[0] + 60.0, card[1] + card[3] / 2.0);
+        assert!(runtime.state.assist.open_margin.is_some());
+        assert!(runtime.state.private_comment_by_id(id).unwrap().editor.focused);
+    }
+
+    #[test]
+    fn checkboxes_line_up_with_their_text_and_tick_on_click() {
+        let mut runtime = editor();
+        let text = "Plan\n\n- [ ] Cool\n  - [x] Nested one";
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+        });
+        settle(&mut runtime);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        for (line, word) in [(2, "Cool"), (3, "Nested")] {
+            let (hit, _) = runtime.presented(&format!("task-{body}-{line}")).unwrap();
+            let at = text.find(word).unwrap();
+            let word = runtime.text_range_rects(&body, at..at + word.len())[0];
+            let gap = word[0] - (hit[0] + 21.0);
+            assert!((4.0..=11.0).contains(&gap), "gap to the text is {gap}");
+            let middle = hit[1] + hit[3] / 2.0 - (word[1] + word[3] / 2.0);
+            assert!(middle.abs() <= 2.0, "off centre by {middle}");
+        }
+        let (hit, _) = runtime.presented(&format!("task-{body}-2")).unwrap();
+        click_at(&mut runtime, hit[0] + 13.0, hit[1] + 13.0);
+        assert!(runtime.state.notes[0].body.text.contains("- [x] Cool"));
+        click_at(&mut runtime, hit[0] + 13.0, hit[1] + 13.0);
+        assert_eq!(runtime.state.notes[0].body.text, text);
     }
 }
