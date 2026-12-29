@@ -1,0 +1,4410 @@
+//! Matilde — Rune desktop app.
+//! Paper-first writing experience with fanned Home cards, smooth zero-bounce transitions,
+//! live concealed-syntax Markdown editing, margin comments, and ⌘K command palette.
+
+#![deny(unsafe_code)]
+
+mod assist;
+mod branching;
+mod checklist;
+mod comments;
+mod comparison;
+mod editor_rules;
+mod exchange;
+mod feedback;
+mod find;
+mod folders;
+mod greeting;
+mod icons;
+mod images;
+mod library;
+mod links;
+mod margin_links;
+mod markdown;
+mod menubar;
+mod pane;
+mod sessions;
+mod keychain;
+mod model;
+mod prefs;
+mod settings;
+mod shaders;
+mod slash;
+mod spellcheck;
+mod stash;
+mod sync;
+mod theme;
+mod trash;
+mod ui;
+mod updates;
+mod welcome;
+mod whats_new;
+mod windows;
+mod workspace;
+
+use rune::text::FontFace;
+use rune::{
+    Align, App, AppSpec, Color, Curve, Cursor, Cx, Easing, El, FileDialogOptions, Icon, Key,
+    KeyEvent, PointerPress, ScrollFade, ScrollSpec, Side, TextEdit, Titlebar, Transition, Tx, col,
+    el, icon, row, text, text_input,
+};
+
+use crate::comments::MarginKey;
+use crate::exchange::ExportFormat;
+use crate::sessions::{session_chip, session_overlay, SessionModal};
+use crate::sync::ui::{sync_overlay, SyncStage};
+use crate::comparison::Comparison;
+use crate::editor_rules::handle_editor_key;
+use crate::markdown::style_markdown_with;
+use crate::pane::Pane;
+use crate::model::{Note, Notice, Screen, SidebarContextMenu, State, note_title_label, poll_state, sidebar_goal_label};
+use crate::theme::{
+    BUTTON_MOTION, CARD_MOTION, NEWSREADER_ITALIC, NEWSREADER_ROMAN, Paper, SIDEBAR_MOTION, serif,
+    ui_font,
+};
+use crate::trash::should_trash_on_shortcut;
+
+pub(crate) fn open_palette(s: &mut State) {
+    s.palette_open = true;
+    s.palette_query = TextEdit::new("");
+    s.palette_selection = 0;
+    s.sidebar_focused = false;
+    s.sidebar_context_menu = None;
+}
+
+/// Whether a dialog, the palette or a context menu covers the page.
+fn modal_open(s: &State) -> bool {
+    s.palette_open
+        || s.links.editor.is_some()
+        || s.sidebar_context_menu.is_some()
+        || s.library.dialog.is_some()
+        || s.library.folder_menu.is_some()
+        || s.feedback.open
+        || s.share.open
+        || s.assist.settings.open
+        || s.assist.history_open
+        || s.sync.stage != SyncStage::Closed
+        || s.session.modal != SessionModal::None
+        || s.whats_new.open
+}
+
+fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if should_trash_on_shortcut(ev, s.sidebar_focused && !modal_open(s)) {
+        if s.screen == Screen::Editor {
+            s.trash_active();
+        }
+        return true;
+    }
+    // The link dialog is modal: Escape cancels it and other keys go to its field.
+    if s.links.editor.is_some() {
+        if ev.key == Key::Escape {
+            links::cancel(s, tx);
+            return true;
+        }
+        return false;
+    }
+    // Before a notes folder is chosen there is nothing to write into yet.
+    if s.screen == Screen::Welcome {
+        return false;
+    }
+    if s.screen == Screen::Editor && !s.palette_open {
+        if ev.is_command('j') && ev.mods.shift {
+            s.stash_toggle(tx);
+            return true;
+        }
+        if ev.is_command('f')
+            && !ev.mods.shift
+            && !ev.mods.alt
+            && !s.notes.is_empty()
+            && !modal_open(s)
+        {
+            find::open(s, tx);
+            return true;
+        }
+        if ev.is_command('g') && !ev.mods.alt && find::handle_key(s, ev, tx) {
+            return true;
+        }
+        if ev.is_command('k') && ev.mods.shift {
+            s.add_comment_shortcut(tx);
+            return true;
+        }
+        if ev.is_command('a') && ev.mods.shift {
+            s.ask_matilde_shortcut(tx);
+            return true;
+        }
+        if ev.is_command('b') && ev.mods.shift {
+            s.branch_active();
+            return true;
+        }
+    }
+    if ev.is_command('k') && !ev.mods.shift {
+        // As on the Mac: ⌘K opens the palette everywhere except over selected writing, where it
+        // adds or edits a link.
+        if s.screen == Screen::Editor
+            && !s.palette_open
+            && !modal_open(s)
+            && links::shortcut_targets_link(s)
+            && links::begin_from_shortcut(s, tx)
+        {
+            return true;
+        }
+        if s.palette_open {
+            s.palette_open = false;
+        } else {
+            open_palette(s);
+        }
+        return true;
+    }
+    if s.palette_open {
+        let plain = !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift;
+        match ev.key {
+            Key::Escape => {
+                s.palette_open = false;
+                return true;
+            }
+            Key::Up if plain => {
+                palette_move(s, tx, -1);
+                return true;
+            }
+            Key::Down if plain => {
+                palette_move(s, tx, 1);
+                return true;
+            }
+            Key::Enter if plain => {
+                palette_run_selected(s, tx);
+                return true;
+            }
+            _ => {}
+        }
+    }
+    if ev.is_command(',') && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
+        s.open_settings();
+        return true;
+    }
+    if ev.is_command('\\') {
+        s.sidebar_open = !s.sidebar_open;
+        return true;
+    }
+    if ev.is_command('n') && ev.mods.shift {
+        open_window(s, None);
+        return true;
+    }
+    if ev.is_command('n') {
+        s.create_note(tx);
+        return true;
+    }
+    if ev.is_command('s') {
+        s.flush_active();
+        return true;
+    }
+    if ev.key == Key::Escape {
+        if s.library.dialog.is_some() {
+            s.close_library_dialog();
+            return true;
+        }
+        if s.library.folder_menu.is_some() {
+            s.library.folder_menu = None;
+            return true;
+        }
+        if s.sidebar_context_menu.is_some() {
+            s.sidebar_context_menu = None;
+            return true;
+        }
+        if s.feedback.open {
+            s.feedback.dismiss();
+            return true;
+        }
+        if s.share.open {
+            s.share.dismiss();
+            return true;
+        }
+        if s.find.open {
+            find::close(s, tx);
+            return true;
+        }
+        if s.assist_menu_open || s.more_menu_open {
+            s.assist_menu_open = false;
+            s.more_menu_open = false;
+            return true;
+        }
+        if s.stash.is_open {
+            s.stash_close(tx);
+            return true;
+        }
+        if s.assist.open_margin.is_some() {
+            s.close_margin();
+            tx.focus(format!("body-{}", s.notes[s.active].id), false);
+            return true;
+        }
+        if s.switcher_open {
+            s.switcher_open = false;
+            return true;
+        }
+        if s.screen == Screen::Editor {
+            s.go_home();
+            return true;
+        }
+    }
+    false
+}
+
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let dark = s.theme_override.unwrap_or_else(|| cx.system_dark());
+    let p = Paper::of(dark);
+    let content = match s.screen {
+        Screen::Welcome => welcome::welcome_view(s, p),
+        Screen::Home => home_view(s, p),
+        Screen::Editor if !s.notes.is_empty() => editor_view(s, cx, p),
+        Screen::Editor => home_view(s, p),
+    };
+
+    let mut root = el()
+        .key("root")
+        .w_full()
+        .h_full()
+        .fill(p.bg)
+        .on_key_preview(handle_global_key)
+        .on_spellcheck(s.spellcheck, |s: &mut State, on, _tx| {
+            let mut prefs = s.prefs.clone();
+            prefs.spellcheck = on;
+            s.set_prefs(prefs);
+            s.save_prefs();
+            s.post_change(windows::Change::Preferences(s.prefs.clone()));
+        })
+        .child(content);
+
+    // Floating editor chrome: the selection pill and slash menu are overlay layers anchored to
+    // the live caret/selection rectangles in window points, so they never shift the writing.
+    let modal_open = modal_open(s);
+    if !modal_open && s.screen == Screen::Editor && !s.notes.is_empty() {
+        if let Some(pill) = assist::selection_pill(s, cx, p) {
+            root = root.child(pill);
+        }
+        if let Some(menu) = slash::floating_menu(s, cx, p) {
+            root = root.child(menu);
+        }
+    }
+
+    if let Some(menu) = s.sidebar_context_menu {
+        if menu.note_index < s.notes.len() {
+            root = root.child(sidebar_context_menu_overlay(s, menu, p));
+        }
+    }
+    if let Some(menu) = &s.library.folder_menu {
+        root = root.child(library::folder_menu_overlay(s, menu, p));
+    }
+    if let Some(dialog) = library::dialog_overlay(s, p, dark) {
+        root = root.child(dialog);
+    }
+    if s.palette_open {
+        root = root.child(palette_overlay(s, p, dark));
+    }
+    if s.assist.settings.open {
+        root = root.child(settings::settings_modal(s, p, dark));
+    }
+    if s.assist.history_open {
+        root = root.child(assist::history_modal(s, p, dark));
+    }
+    if s.sync.stage != SyncStage::Closed {
+        root = root.child(sync_overlay(&s.sync, p, dark));
+    }
+    if s.session.modal != SessionModal::None {
+        root = root.child(session_overlay(&s.session, p, dark));
+    }
+    if s.feedback.open {
+        root = root.child(feedback::feedback_modal(s, p, dark));
+    }
+    if s.share.open {
+        root = root.child(margin_links::modal(s, p, dark));
+    }
+    if s.whats_new.open {
+        root = root.child(whats_new::modal(s, p, dark));
+    }
+    if s.links.editor.is_some() {
+        root = root.child(links::dialog(s, p, dark));
+    }
+    if let Some(notice) = &s.notice {
+        root = root.child(notice_toast(notice, s.sidebar_open, p));
+    }
+
+    root
+}
+
+/// A small paper card at the bottom of the page, centred on the writing rather than the window.
+fn notice_toast(notice: &Notice, sidebar_open: bool, p: Paper) -> El {
+    let (glyph, tint): (&'static Icon, Color) = if notice.error {
+        (&icons::ALERT_CIRCLE, p.accent)
+    } else {
+        (&icons::CHECK, p.muted)
+    };
+    row()
+        .key("notice-toast")
+        .w_full()
+        .h_full()
+        .pl(if sidebar_open { SIDEBAR_WIDTH + 24.0 } else { 24.0 })
+        .pr(24.0)
+        .pb(24.0)
+        .items_end()
+        .justify_center()
+        .absolute(0.0, 0.0)
+        .instant_entrances()
+        .instant_changes()
+        .transition(Transition::opacity().combined(Transition::offset(0.0, 6.0)))
+        .transition_motion(
+            Curve::tween(0.16, Easing::EASE_OUT),
+            Curve::tween(0.14, Easing::EASE_IN),
+        )
+        .child(
+            row()
+                .key("notice-card")
+                .max_w(440.0)
+                .min_w(0.0)
+                .pl(12.0)
+                .pr(16.0)
+                .py(9.0)
+                .gap(8.0)
+                .center_y()
+                .radius(ui::RADIUS_LG)
+                .fill(p.card)
+                .border(1.0, p.ink.alpha(0.10))
+                .shadow(3.0, 12.0, p.shadow.alpha(0.10))
+                .child(icon(glyph, 15.0).color(tint))
+                .child(
+                    text(notice.message.clone())
+                        .font(ui_font(12.5, 500.0))
+                        .color(p.ink)
+                        .min_w(0.0)
+                        .wrap()
+                        .max_lines(2),
+                ),
+        )
+}
+
+fn home_view(s: &State, p: Paper) -> El {
+    let drag_bar = el().key("home-drag").w_full().h(42.0).window_drag();
+    let collapsed_controls = if s.sidebar_open {
+        row()
+    } else {
+        row()
+            .key("home-collapsed-controls")
+            .gap(2.0)
+            .child(icon_button(
+                &icons::SEARCH,
+                "Search · ⌘K",
+                30.0,
+                18.0,
+                p,
+                |s, _tx| open_palette(s),
+            ))
+            .child(icon_button(
+                &icons::SIDEBAR,
+                "Show sidebar · ⌘\\",
+                30.0,
+                18.0,
+                p,
+                |s, _tx| s.sidebar_open = true,
+            ))
+    };
+    let top_controls = if s.sidebar_open {
+        el()
+    } else {
+        el()
+            .key("home-top-controls")
+            .w_full()
+            .h(42.0)
+            .pl(78.0)
+            .pr(16.0)
+            .center_y()
+            .absolute(0.0, 0.0)
+            .child(collapsed_controls)
+    };
+
+    let date = text(greeting::today())
+        .font(ui_font(12.5, 500.0).tracking(0.4))
+        .color(p.muted);
+
+    let greeting = text(greeting::line())
+        .font(serif(38.0, 500.0, 46.0))
+        .color(p.ink);
+
+    let new_btn = el()
+        .key("home-new-note")
+        .px(18.0)
+        .py(9.0)
+        .radius(999.0)
+        .fill(p.button_bg)
+        .hover(p.button_bg.alpha(0.88))
+        .press_scale(0.97)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .on_press(|s: &mut State, tx: &mut Tx| s.create_note(tx))
+        .child(
+            text("New Note")
+                .font(ui_font(13.5, 500.0))
+                .color(p.button_ink),
+        );
+
+    let hero = col()
+        .w_full()
+        .grow(1.0)
+        .center()
+        .gap(18.0)
+        .pb(20.0)
+        .child(col().center().gap(14.0).child(date).child(greeting))
+        .child(new_btn);
+
+    // Three fanned cards rising up from the bottom edge
+    let angles: [f32; 3] = [-0.055, 0.0, 0.055];
+    let lift_y: [f32; 3] = [28.0, 6.0, 28.0];
+
+    let mut fan = row()
+        .key("home-fan")
+        .justify_center()
+        .items_end()
+        .gap(-18.0);
+    for (slot, note) in s.notes.iter().take(3).enumerate() {
+        let idx = slot;
+        let title_str = note.title.text.to_string();
+        let preview = plain_preview(&note.body.text, 150);
+
+        let card_content = col()
+            .w_full()
+            .h_full()
+            .padding(24.0)
+            .gap(10.0)
+            .child(
+                text(if title_str.is_empty() {
+                    "Untitled".into()
+                } else {
+                    title_str
+                })
+                .font(serif(20.0, 600.0, 25.0))
+                .color(p.ink)
+                .w_full()
+                .wrap()
+                .max_lines(2),
+            )
+            .child(
+                text(preview)
+                    .font(serif(14.0, 400.0, 21.0))
+                    .color(p.muted)
+                    .w_full()
+                    .wrap()
+                    .max_lines(4)
+                    .grow(1.0),
+            )
+            .child(
+                text(note.edited.clone())
+                    .font(ui_font(11.5, 400.0))
+                    .color(p.muted.alpha(0.75)),
+            );
+
+        let card = col()
+            .key(format!("card-{}", note.id))
+            .matched(format!("note-surface-{}", note.id))
+            .w(290.0)
+            .h(255.0)
+            .radius(14.0)
+            .fill(p.card)
+            .border(1.0, p.hairline)
+            .shadow(14.0, 32.0, p.shadow)
+            .rotate(angles[slot])
+            .offset(0.0, lift_y[slot])
+            .hover_scale(1.02)
+            .press_scale(0.99)
+            .motion(CARD_MOTION)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut State| s.open_note(idx))
+            .clip_rounded(14.0)
+            .child(shaders::paper_surface(
+                format!("card-paper-{}", note.id),
+                p.card,
+                p.preset,
+                true,
+            ))
+            .child(card_content);
+
+        fan = fan.child(card);
+    }
+
+    // Headroom above the tallest, rotated and hover-lifted card, while the bottom edge stays
+    // flush with the window so the cards rise cleanly out of it.
+    let fan_wrap = el().w_full().h(300.0).clip_y().child(fan.w_full());
+
+    let stage = col()
+        .key("home-stage")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(shaders::paper_surface(
+            "home-paper",
+            p.bg,
+            p.preset,
+            false,
+        ))
+        .child(drag_bar)
+        .child(hero)
+        .child(fan_wrap)
+        .child(top_controls);
+
+    // The same outer shell and sidebar key as the editor so switching between Home and a note
+    // leaves the sidebar steady in place.
+    row()
+        .key("workspace-shell")
+        .w_full()
+        .h_full()
+        .child(sidebar_view(s, p))
+        .child(stage)
+}
+
+/// Leave images out and keep only the words of links: `[words](address)` becomes `words`.
+fn without_link_syntax(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(middle) = rest.find("](") {
+        // The nearest bracket opens the link, so a checkbox before it stays apart.
+        let Some(open) = rest[..middle].rfind('[') else { break };
+        let Some(close) = rest[middle..].find(')').map(|end| middle + end) else { break };
+        let image = rest[..open].ends_with('!');
+        out.push_str(&rest[..open - usize::from(image)]);
+        if !image {
+            out.push_str(&rest[open + 1..middle]);
+        }
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Strip Markdown syntax symbols for a clean card preview excerpt.
+fn plain_preview(md: &str, max_chars: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in md.lines() {
+        let words = without_link_syntax(line);
+        // An image on its own line leaves nothing behind, and blank lines never pile up.
+        let blank = words.trim().is_empty();
+        if blank && lines.last().is_none_or(|last| last.trim().is_empty()) {
+            continue;
+        }
+        lines.push(words);
+    }
+    let cleaned = lines
+        .join("\n")
+        .replace("**", "")
+        .replace('*', "")
+        .replace('`', "")
+        .replace("## ", "")
+        .replace("# ", "")
+        .replace("> ", "")
+        .replace("- [x] ", "")
+        .replace("- [ ] ", "");
+    cleaned.chars().take(max_chars).collect()
+}
+
+fn editor_view(s: &State, cx: &Cx<State>, p: Paper) -> El {
+    let active_idx = s.active.min(s.notes.len().saturating_sub(1));
+    let active_note = &s.notes[active_idx];
+
+    let sidebar = sidebar_view(s, p);
+
+    let mut screen = row()
+        .key("workspace-shell")
+        .w_full()
+        .h_full()
+        .child(sidebar)
+        .child(paper_stage(s, cx, active_idx, active_note, p));
+
+    if s.comparison.is_some() {
+        screen = screen.child(comparison_pane(s, cx, p));
+    }
+    screen
+}
+
+const SIDEBAR_WIDTH: f32 = 252.0;
+
+fn sidebar_view(s: &State, p: Paper) -> El {
+    let active_family = s
+        .notes
+        .get(s.active)
+        .map(|note| note.family_key())
+        .unwrap_or_default();
+    let sidebar_w = if s.sidebar_open { SIDEBAR_WIDTH } else { 0.0 };
+    let mut sidebar_list = col().w_full().gap(2.0).px(8.0).pt(4.0).pb(16.0);
+    sidebar_list = sidebar_list
+        .child(sidebar_nav_row(
+            "sb-home",
+            &icons::HOME,
+            "Home",
+            "",
+            s.screen == Screen::Home,
+            p,
+            |s, _tx| s.go_home(),
+        ))
+        .child(sidebar_nav_row(
+            "sb-new-note",
+            &icons::EDIT,
+            "New note",
+            "⌘N",
+            false,
+            p,
+            |s, tx| {
+                s.sidebar_focused = true;
+                s.create_note(tx);
+                tx.instant();
+            },
+        ));
+    let root_drop = s.library.drop_target.as_deref() == Some("");
+    let mut documents_header = row()
+        .key("folder-row-top")
+        .w_full()
+        .h(30.0)
+        .mt(6.0)
+        .px(8.0)
+        .gap(2.0)
+        .center_y()
+        .radius(6.0)
+        .fill(if root_drop { p.accent.alpha(0.10) } else { Color::TRANSPARENT })
+        .on_secondary_press(|s: &mut State, pt: PointerPress, _tx: &mut Tx| {
+            s.sidebar_context_menu = None;
+            s.sidebar_focused = true;
+            s.library.folder_menu = Some(library::FolderMenu {
+                folder: String::new(),
+                x: pt.x,
+                y: pt.y,
+            });
+        })
+        .child(
+            text("Documents")
+                .font(ui_font(11.0, 600.0))
+                .color(p.muted)
+                .grow(1.0),
+        );
+    documents_header = library::accept_note_drop(documents_header, "");
+    sidebar_list = sidebar_list.child(documents_header);
+    for folder in &s.folders {
+        let is_root = folder.is_empty();
+        let collapsed = !is_root && s.is_folder_collapsed(folder);
+        if !is_root {
+            sidebar_list = sidebar_list.child(folder_header(s, folder, collapsed, p));
+        }
+        if collapsed {
+            continue;
+        }
+        for (main_index, count) in s.families_in_folder(folder) {
+            let note = &s.notes[main_index];
+            sidebar_list = sidebar_list.child(sidebar_family_row(
+                main_index,
+                note,
+                count,
+                s.screen == Screen::Editor && note.family_key() == active_family,
+                p,
+            ));
+        }
+    }
+
+    let sidebar_top = row()
+        .w_full()
+        .h(42.0)
+        .pl(86.0)
+        .pr(10.0)
+        .center_y()
+        .justify_between()
+        .window_drag()
+        .child(icon_button(
+            &icons::SEARCH,
+            "Search · ⌘K",
+            30.0,
+            18.0,
+            p,
+            |s, _tx| open_palette(s),
+        ))
+        .child(icon_button(
+            &icons::SIDEBAR,
+            "Hide sidebar · ⌘\\",
+            30.0,
+            18.0,
+            p,
+            |s, _tx| s.sidebar_open = !s.sidebar_open,
+        ));
+
+    let dark = p.preset == shaders::PaperPreset::Sumi;
+    let settings_button = row()
+        .key("sidebar-settings")
+        .h(28.0)
+        .px(7.0)
+        .gap(6.0)
+        .center_y()
+        .radius(7.0)
+        .hover(p.ink.alpha(0.06))
+        .press_scale(0.97)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .label("Settings")
+        .help("Settings")
+        .on_press(|s: &mut State, _tx: &mut Tx| s.open_settings())
+        .child(icon(&icons::SETTINGS, 15.0).color(p.muted.alpha(0.85)))
+        .child(
+            text("Settings")
+                .font(ui_font(12.0, 500.0))
+                .color(p.muted),
+        );
+    let sidebar_footer = row()
+        .key("sidebar-footer")
+        .w_full()
+        .h(40.0)
+        .px(10.0)
+        .center_y()
+        .justify_between()
+        .child(settings_button)
+        .child(
+            row()
+                .center_y()
+                .gap(2.0)
+                .child(icon_button(
+                    &icons::MESSAGE_2,
+                    "Send Feedback…",
+                    28.0,
+                    15.5,
+                    p,
+                    |s, _tx| s.open_feedback(),
+                ))
+                .child(icon_button(
+                    &icons::CLOUD_LOCK,
+                    "Cloud Sync",
+                    28.0,
+                    15.5,
+                    p,
+                    |s, _tx| s.sync.open(),
+                ))
+                .child(icon_button(
+                    if dark { &icons::SUN } else { &icons::MOON },
+                    if dark {
+                        "Switch to light paper"
+                    } else {
+                        "Switch to dark paper"
+                    },
+                    28.0,
+                    15.5,
+                    p,
+                    move |s, _tx| {
+                        s.toggle_appearance(dark);
+                    },
+                )),
+        );
+
+    let mut sidebar = col()
+        .key("sidebar")
+        .w(sidebar_w)
+        .h_full()
+        .clip_x()
+        .fill(if s.library.drop_files_over {
+            p.accent.alpha(0.05)
+        } else {
+            p.sidebar
+        })
+        .border_sides(
+            [0.0, if s.sidebar_open { 1.0 } else { 0.0 }, 0.0, 0.0],
+            p.hairline,
+        )
+        .motion(SIDEBAR_MOTION)
+        .child(sidebar_top)
+        .child(
+            sidebar_list
+                .scroll(ScrollSpec::default())
+                .grow(1.0)
+                .min_h(0.0),
+        )
+        .child(el().w_full().h(1.0).fill(p.hairline))
+        .child(sidebar_footer);
+    sidebar = library::accept_file_import(sidebar);
+
+    sidebar
+}
+
+fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
+    let is_root = folder.is_empty();
+    let label = if is_root {
+        "NOTES".to_string()
+    } else {
+        folder.to_uppercase()
+    };
+    let chevron = if collapsed { "▸" } else { "▾" };
+    let toggle_folder = folder.to_string();
+    let hover_folder = folder.to_string();
+
+    let toggle = row()
+        .key(format!("folder-toggle-{folder}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .center_y()
+        .gap(5.0)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State| {
+            s.sidebar_focused = true;
+            s.toggle_folder(&toggle_folder);
+        })
+        .child(
+            text(chevron)
+                .font(ui_font(9.5, 500.0))
+                .color(p.muted.alpha(0.65)),
+        )
+        .child(
+            text(label)
+                .font(
+                    ui_font(10.5, if is_root { 600.0 } else { 500.0 }).tracking(if is_root {
+                        0.8
+                    } else {
+                        0.2
+                    }),
+                )
+                .color(p.muted.alpha(0.85))
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        );
+
+    let drop_highlight = s.library.drop_target.as_deref() == Some(folder);
+    let folder_for_menu = folder.to_string();
+    let mut header = row()
+        .key(format!("folder-row-{folder}"))
+        .w_full()
+        .center_y()
+        .gap(4.0)
+        .px(8.0)
+        .pt(if is_root { 8.0 } else { 10.0 })
+        .pb(4.0)
+        .radius(6.0)
+        .fill(if drop_highlight {
+            p.accent.alpha(0.10)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.ink.alpha(0.04))
+        .on_hover_change(move |s: &mut State, inside, _tx| {
+            if inside {
+                s.hover_folder = Some(hover_folder.clone());
+            } else if s.hover_folder.as_deref() == Some(hover_folder.as_str()) {
+                s.hover_folder = None;
+            }
+        })
+        .on_secondary_press(move |s: &mut State, pt: PointerPress, _tx: &mut Tx| {
+            s.sidebar_context_menu = None;
+            s.sidebar_focused = true;
+            s.library.folder_menu = Some(library::FolderMenu {
+                folder: folder_for_menu.clone(),
+                x: pt.x,
+                y: pt.y,
+            });
+        })
+        .child(toggle);
+
+    if s.hover_folder.as_deref() == Some(folder) {
+        let folder_for_add = folder.to_string();
+        header = header.child(
+            el().key(format!("folder-add-{folder}"))
+                .px(5.0)
+                .py(1.0)
+                .radius(5.0)
+                .hover(p.ink.alpha(0.09))
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.sidebar_focused = true;
+                    let folder = folder_for_add.clone();
+                    s.create_note_in_folder(&folder, tx);
+                })
+                .child(
+                    text("+")
+                        .font(ui_font(12.0, 500.0))
+                        .color(p.muted.alpha(0.85)),
+                ),
+        );
+    }
+    library::accept_note_drop(header, folder)
+}
+
+fn sidebar_family_row(
+    index: usize,
+    note: &Note,
+    branch_count: usize,
+    selected: bool,
+    p: Paper,
+) -> El {
+    let title = note_title_label(&note.title.text);
+    let subtitle = sidebar_goal_label(&note.goal.text);
+    let mut title_row = row().w_full().center_y().gap(6.0).child(
+        text(title)
+            .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
+            .color(p.ink)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+    );
+    if branch_count > 1 {
+        title_row = title_row.child(
+            text(branch_count.to_string())
+                .font(ui_font(10.5, 500.0))
+                .color(p.muted)
+                .px(5.5)
+                .py(1.0)
+                .radius(999.0)
+                .fill(p.ink.alpha(0.06)),
+        );
+    }
+    let row = col()
+        .key(format!("sb-note-{}", note.id))
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(3.0)
+        .radius(8.0)
+        .fill(if selected {
+            p.ink.alpha(0.07)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.ink.alpha(0.045))
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.sidebar_context_menu = None;
+            if tx.mods().cmd {
+                open_window(s, Some(index));
+                return;
+            }
+            s.sidebar_focused = true;
+            s.open_note(index);
+            // Release any focused editor field so ⌘⌫ targets the sidebar selection.
+            tx.blur();
+            // Note switches snap immediately, like the Mac app: no crossfade or layout glide.
+            tx.instant();
+        })
+        .on_secondary_press(move |s: &mut State, pt: PointerPress, tx: &mut Tx| {
+            s.sidebar_focused = true;
+            s.assist_menu_open = false;
+            s.more_menu_open = false;
+            s.switcher_open = false;
+            s.library.folder_menu = None;
+            s.sidebar_context_menu = Some(SidebarContextMenu {
+                note_index: index,
+                x: pt.x,
+                y: pt.y,
+            });
+            tx.blur();
+        })
+        .child(title_row)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(subtitle)
+                        .font(ui_font(12.0, 400.0))
+                        .color(p.muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(note.edited.clone())
+                        .font(ui_font(11.5, 400.0))
+                        .color(p.muted),
+                ),
+        );
+    library::note_drag_source(row, index)
+}
+
+fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -> El {
+    let target = menu.note_index;
+    let note = &s.notes[target];
+    let selected = s.screen == Screen::Editor && target == s.active;
+    let current_folder = note.folder.clone();
+    let full_path = s.note_full_path(target);
+
+    let mut card = ui::popover_card(224.0, p)
+        .key("sidebar-context-menu")
+        .on_press(|_s: &mut State, _tx: &mut Tx| {})
+        .child(ui::menu_row(
+            "Open in New Window",
+            "",
+            false,
+            p,
+            move |s, _tx| {
+                s.sidebar_context_menu = None;
+                open_window(s, Some(target));
+            },
+        ))
+        .child(ui::menu_row(
+            "Branch Draft",
+            if selected { "⇧⌘B" } else { "" },
+            false,
+            p,
+            move |s, _tx| {
+                s.sidebar_context_menu = None;
+                s.branch_note(target);
+            },
+        ))
+        .child(ui::menu_row("Rename\u{2026}", "", false, p, move |s, _tx| {
+            s.sidebar_context_menu = None;
+            s.open_rename_note_dialog(target);
+        }))
+        .child(ui::menu_row("Duplicate", "", false, p, move |s, _tx| {
+            s.sidebar_context_menu = None;
+            s.duplicate_note(target);
+        }));
+
+    if s.screen == Screen::Editor && target != s.active {
+        card = card.child(ui::menu_row(
+            "Compare Side by Side",
+            "",
+            false,
+            p,
+            move |s, _tx| {
+                s.sidebar_context_menu = None;
+                s.open_comparison_for(target);
+            },
+        ));
+    }
+
+    let move_targets: Vec<String> = s
+        .folders
+        .iter()
+        .filter(|folder| folder.as_str() != current_folder.as_str())
+        .cloned()
+        .collect();
+    if !move_targets.is_empty() {
+        card = card
+            .child(ui::menu_divider(p))
+            .child(ui::menu_section_header("MOVE TO", p));
+        for dest in move_targets {
+            let label = if dest.is_empty() {
+                "Documents".to_string()
+            } else {
+                dest.clone()
+            };
+            card = card.child(ui::menu_row(
+                &label,
+                "",
+                false,
+                p,
+                move |s, _tx| {
+                    s.sidebar_context_menu = None;
+                    s.move_note_to_folder(target, &dest);
+                },
+            ));
+        }
+    }
+
+    card = card.child(ui::menu_divider(p));
+    #[cfg(target_os = "macos")]
+    if full_path.is_some() {
+        card = card.child(ui::menu_row(
+            "Show in Finder",
+            "",
+            false,
+            p,
+            move |s, _tx| {
+                s.sidebar_context_menu = None;
+                s.reveal_note_in_finder(target);
+            },
+        ));
+    }
+    card = card.child(ui::menu_row(
+        "Copy Markdown",
+        "",
+        false,
+        p,
+        move |s, tx| {
+            s.sidebar_context_menu = None;
+            if let Some(note) = s.notes.get(target) {
+                tx.copy(note.body.text.clone());
+                s.set_notice("Copied Markdown");
+            }
+        },
+    ));
+    if let Some(path) = full_path {
+        card = card.child(ui::menu_row(
+            "Copy Path",
+            "",
+            false,
+            p,
+            move |s, tx| {
+                s.sidebar_context_menu = None;
+                tx.copy(path.clone());
+                s.set_notice("Copied path");
+            },
+        ));
+    }
+
+    card = card.child(ui::menu_divider(p)).child(ui::menu_row(
+        "Move to Trash",
+        if selected { "⌘⌫" } else { "" },
+        true,
+        p,
+        move |s, _tx| {
+            s.sidebar_context_menu = None;
+            s.trash_note(target);
+        },
+    ));
+
+    let positioned = card
+        .anchored_rect([menu.x, menu.y, 1.0, 1.0], Side::Bottom, Align::Start, 0.0)
+        .anchored_in("root")
+        .anchored_margin(8.0);
+
+    ui::floating(el())
+        .key("sidebar-context-backdrop")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|s: &mut State, _tx: &mut Tx| {
+            s.sidebar_context_menu = None;
+        })
+        .on_secondary_press(|s: &mut State, _pt: PointerPress, _tx: &mut Tx| {
+            s.sidebar_context_menu = None;
+        })
+        .child(positioned)
+}
+
+/// The draft switcher above the title; nothing when the note has a single draft.
+fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> Option<El> {
+    let family_key = active_note.family_key();
+    let members = s.family_indices(&family_key);
+    let count = members.len();
+    if count < 2 {
+        return None;
+    }
+    let position = members
+        .iter()
+        .position(|member| *member == active_idx)
+        .unwrap_or(0)
+        + 1;
+    let label = format!("Draft {position} of {count}");
+    let open = s.switcher_open;
+
+    let switcher = el()
+        .key("draft-switcher")
+        // No side padding, so the label starts on the same edge as the title.
+        .py(4.0)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut State| {
+            if s.notes.len() > 1 {
+                let current = s.active.min(s.notes.len().saturating_sub(1));
+                let key = s.notes[current].family_key();
+                if s.family_indices(&key).len() > 1 {
+                    s.switcher_open = !s.switcher_open;
+                }
+            }
+        })
+        .child(
+            row()
+                .center_y()
+                .gap(4.0)
+                .child(text(label).font(ui_font(12.0, 500.0)).color(p.muted))
+                .child(
+                    text(if open { "▴" } else { "▾" })
+                        .font(ui_font(9.0, 500.0))
+                        .color(p.muted.alpha(0.75)),
+                ),
+        );
+
+    let mut controls = col()
+        .key("draft-controls")
+        .w_full()
+        .gap(8.0)
+        .pb(4.0)
+        .child(row().w_full().child(switcher));
+
+    if open {
+        let mut list = ui::menu_shadow(ui::floating(col()), p)
+            .key("draft-switcher-list")
+            .w_full()
+            .padding(6.0)
+            .gap(2.0)
+            .radius(10.0)
+            .fill(p.card)
+            .border(1.0, p.ink.alpha(0.11));
+        for member in members {
+            let note = &s.notes[member];
+            let is_current = member == active_idx;
+            let title = note_title_label(&note.title.text);
+            list = list.child(
+                row()
+                    .key(format!("switcher-row-{member}"))
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(6.0)
+                    .fill(if is_current {
+                        p.ink.alpha(0.06)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(p.ink.alpha(0.05))
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut State| {
+                        s.sidebar_focused = false;
+                        s.open_note(member);
+                    })
+                    .child(
+                        text(title)
+                            .font(ui_font(12.5, if is_current { 600.0 } else { 400.0 }))
+                            .color(p.ink)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(
+                        text(if is_current { "Current" } else { "" })
+                            .font(ui_font(10.5, 500.0))
+                            .color(p.muted),
+                    ),
+            );
+        }
+        controls = controls.child(list);
+    }
+    Some(controls)
+}
+
+fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note, p: Paper) -> El {
+    let title_input = text_input(
+        &active_note.title,
+        serif(s.prefs.title_size(), 600.0, s.prefs.title_leading()),
+    )
+        .key(format!("title-{}", active_note.id))
+        .label("Title")
+        .placeholder("Untitled", p.muted.alpha(0.5))
+        .w_full()
+        .color(p.ink)
+        .caret(p.accent, p.accent.alpha(0.20))
+        .spellcheck(s.spellcheck)
+        .on_focus_change(|s: &mut State, focused, _tx| {
+            if focused {
+                s.sidebar_focused = false;
+            }
+        })
+        .on_edit(move |s: &mut State| &mut s.notes[active_idx].title);
+
+    let goal_row = row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(
+            text("⚑")
+                .font(ui_font(12.5, 500.0))
+                .color(p.muted.alpha(0.7)),
+        )
+        .child(
+            text_input(
+                &active_note.goal,
+                serif(s.prefs.goal_size(), 400.0, s.prefs.goal_leading()).italic(),
+            )
+                .key(format!("goal-{}", active_note.id))
+                .label("Goal")
+                .placeholder("Add a writing goal…", p.muted.alpha(0.55))
+                .single_line()
+                .grow(1.0)
+                .color(p.muted)
+                .caret(p.accent, p.accent.alpha(0.20))
+                .spellcheck(s.spellcheck)
+                .on_focus_change(|s: &mut State, focused, _tx| {
+                    if focused {
+                        s.sidebar_focused = false;
+                    }
+                })
+                .on_edit(move |s: &mut State| &mut s.notes[active_idx].goal),
+        );
+
+    let body_caret = active_note.body.focused.then(|| active_note.body.range());
+    let mut styled = style_markdown_with(&active_note.body.text, body_caret, p, s.prefs.scale());
+    comments::apply_highlights(&mut styled, s, active_idx, p);
+    styled
+        .conceal
+        .extend(images::conceal_ranges(s, Pane::Main));
+
+    let body_key = format!("body-{}", active_note.id);
+    let body_avail = cx
+        .layout(&body_key)
+        .map(|rect| rect[2] - 10.0)
+        .filter(|width| width.is_finite() && *width > 80.0)
+        .unwrap_or(630.0);
+    let pill_images = images::inline_images(s, Pane::Main, body_avail);
+    let pill_copy = images::copy_texts(s, Pane::Main);
+    let body_input = text_input(
+        &active_note.body,
+        serif(s.prefs.body_size(), 400.0, s.prefs.body_leading()),
+    )
+        .key(body_key.clone())
+        .label("Note body")
+        .placeholder("Start writing…", p.muted.alpha(0.45))
+        .return_inserts_newline(true)
+        .spans(styled.spans)
+        .conceal(styled.conceal)
+        .replace_ranges(styled.replacements)
+        .spellcheck(s.spellcheck)
+        .spellcheck_skip(spellcheck::skipped(&active_note.body))
+        .pill_inline_image(move |id| pill_images.get(id).cloned())
+        .pill_style(images::pill_style(p))
+        .pill_copy_text(move |id| pill_copy.get(id).cloned())
+        .text_highlights(
+            comments::passage_highlights(s, active_idx, p)
+                .into_iter()
+                .chain(checklist::marker_highlights(&body_key, &styled.checkboxes))
+                .chain(find::highlights(s, Pane::Main, p)),
+        )
+        .w_full()
+        .min_h(520.0)
+        .color(p.ink)
+        .caret(p.accent, p.accent.alpha(0.20))
+        .on_focus_change(|s: &mut State, focused, _tx| {
+            if focused {
+                s.close_margin();
+                s.sidebar_focused = false;
+            }
+        })
+        .on_edit(move |s: &mut State| &mut s.notes[active_idx].body)
+        .on_input_change(|s: &mut State, tx: &mut Tx| {
+            find::refresh(s, tx);
+            images::refresh(s);
+        })
+        .on_input_selection(|s: &mut State, _tx: &mut Tx| images::apply_marks(s))
+        .on_input_press(|s: &mut State, press, tx: &mut Tx| {
+            links::press_open_link(s, Pane::Main, press, tx)
+        })
+        .on_input_paste(|s: &mut State, content, tx: &mut Tx| {
+            images::on_paste(s, Pane::Main, content, tx)
+        })
+        .accepts_drag(|_s: &State, paths: &[std::path::PathBuf]| images::accepts_drop(paths))
+        .on_drop_files(|s: &mut State, paths, _tx: &mut Tx| {
+            images::on_drop_files(s, Pane::Main, paths);
+        })
+        .on_input_key(move |s: &mut State, ev, tx| {
+            // The slash menu owns Up/Down/Return/Escape while it is open.
+            if slash::handle_key(&mut s.slash, &mut s.notes[active_idx].body, ev) {
+                if matches!(ev.key, Key::Up | Key::Down) {
+                    tx.scroll_into_view(format!("slash-row-{}", s.slash.selection));
+                }
+                return true;
+            }
+            handle_editor_key(&mut s.notes[active_idx].body, ev)
+        })
+        .on_pressing_change(|s: &mut State, pressing, tx| {
+            if !pressing {
+                comments::open_passage_at_caret(s, tx);
+            }
+        });
+    let body_input = checklist::with_boxes(
+        body_input,
+        &body_key,
+        &styled.checkboxes,
+        cx,
+        p,
+        s.prefs.scale(),
+        move |s: &mut State| s.notes.get_mut(active_idx).map(|note| &mut note.body),
+    );
+
+    let mut writing_column = col()
+        .w_full()
+        .max_w(640.0)
+        // Gives way to the cards instead of pushing the page past its own edges.
+        .shrink()
+        // The page glides aside when the first comment needs the margin, and back when the last
+        // one goes. Only the column moves; everything on it stays put while you type.
+        .frame_motion(rune::Curve::tween(0.24, rune::Easing::EASE_IN_OUT))
+        // Just clear of the floating top bar.
+        .pt(54.0)
+        .pb(120.0)
+        .gap(14.0);
+    if let Some(controls) = draft_controls(s, active_idx, active_note, p) {
+        writing_column = writing_column.child(controls.instant_changes());
+    }
+    writing_column = writing_column
+        .child(title_input.instant_changes())
+        .child(goal_row.instant_changes());
+    if let Some(banner) = assist::error_banner(s, p) {
+        writing_column = writing_column.child(banner.instant_changes());
+    }
+    writing_column = writing_column
+        .child(el().w_full().h(6.0))
+        .child(body_input.instant_changes());
+
+    let split = s.comparison.is_some();
+    let has_margin = !split && comments::has_margin_items(s, active_idx);
+    let mut page_group = row()
+        .key("page-group")
+        .w_full()
+        .justify_center()
+        .items_start()
+        .pl(if split { 32.0 } else { 56.0 })
+        .pr(if split || has_margin { 32.0 } else { 56.0 })
+        .gap(36.0)
+        .child(writing_column);
+
+    if has_margin {
+        page_group = page_group.child(comments::margin_column(s, cx, active_idx, p));
+    }
+
+    let scroll_canvas = col()
+        .key(format!("canvas-scroll-{}", active_note.id))
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .scroll_fade(ScrollFade::strength(30.0).blur(14.0))
+        .child(page_group);
+
+    let compare_label = if s.comparison.is_some() {
+        "Compare ✓"
+    } else {
+        "Compare"
+    };
+
+    // When collapsed, search and the sidebar toggle float beside the traffic lights so both
+    // stay one click away; while open they live in the sidebar's own top bar.
+    let collapsed_controls = if s.sidebar_open {
+        row()
+    } else {
+        row()
+            .gap(2.0)
+            .child(icon_button(
+                &icons::SEARCH,
+                "Search · ⌘K",
+                30.0,
+                18.0,
+                p,
+                |s, _tx| open_palette(s),
+            ))
+            .child(icon_button(
+                &icons::SIDEBAR,
+                "Show sidebar · ⌘\\",
+                30.0,
+                18.0,
+                p,
+                |s, _tx| s.sidebar_open = true,
+            ))
+    };
+
+    let dimmed = s.toolbar_dimmed && !s.assist_menu_open && !s.more_menu_open;
+    let base_tint = if dimmed { p.muted.alpha(0.30) } else { p.muted };
+    let assist_tint = if s.assist_menu_open || s.assist.is_running() {
+        p.accent
+    } else {
+        base_tint
+    };
+    let stash_tint = if s.stash.is_open { p.accent } else { base_tint };
+    let more_tint = if s.more_menu_open { p.accent } else { base_tint };
+
+    let top_actions = row()
+        .key("editor-top-actions")
+        .gap(4.0)
+        .center_y()
+        .on_hover_change(|s: &mut State, inside, _tx| {
+            if inside {
+                s.toolbar_dimmed = false;
+            }
+        })
+        .child(quiet_icon_button(
+            if s.assist.is_running() {
+                &icons::PLAYER_STOP
+            } else if s.assist.quiet_error.is_some() {
+                &icons::MESSAGE_EXCLAMATION
+            } else {
+                &icons::SPARKLES
+            },
+            if let Some(error) = &s.assist.quiet_error {
+                error.as_str()
+            } else if s.assist.is_running() {
+                "Ask Matilde · Reviewing"
+            } else {
+                "Ask Matilde"
+            },
+            assist_tint,
+            s.assist_menu_open,
+            p,
+            |s, _tx| {
+                s.toolbar_dimmed = false;
+                s.more_menu_open = false;
+                s.switcher_open = false;
+                s.assist_menu_open = !s.assist_menu_open;
+            },
+        ))
+        .child(quiet_icon_button(
+            &icons::INBOX,
+            "Stash · ⇧⌘J",
+            stash_tint,
+            s.stash.is_open,
+            p,
+            |s, tx| {
+                s.toolbar_dimmed = false;
+                s.assist_menu_open = false;
+                s.more_menu_open = false;
+                s.stash_toggle(tx);
+            },
+        ))
+        .child(quiet_icon_button(
+            &icons::DOTS,
+            "More actions",
+            more_tint,
+            s.more_menu_open,
+            p,
+            |s, _tx| {
+                s.toolbar_dimmed = false;
+                s.assist_menu_open = false;
+                s.switcher_open = false;
+                s.more_menu_open = !s.more_menu_open;
+            },
+        ));
+
+    let top_bar = el()
+        .key("editor-top-bar")
+        .w_full()
+        .h(48.0)
+        .window_drag()
+        .child(
+            row()
+                .w_full()
+                .h(48.0)
+                .pl(if s.sidebar_open { 16.0 } else { 78.0 })
+                .pr(16.0)
+                .center_y()
+                .justify_between()
+                .window_drag()
+                .child(
+                    row()
+                        .center_y()
+                        .gap(6.0)
+                        .child(collapsed_controls)
+                        .child(if s.session.is_active() {
+                            session_chip(&s.session, p, crate::workspace::now_seconds())
+                        } else {
+                            el()
+                        }),
+                )
+                .child(top_actions)
+                .absolute(0.0, 0.0),
+        )
+        .absolute(0.0, 0.0);
+
+    let mut stage = el().key(format!("paper-stage-{}", active_note.id))
+        .matched(format!("note-surface-{}", active_note.id))
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .fill(p.bg)
+        .motion(CARD_MOTION)
+        .child(shaders::paper_surface(
+            format!("editor-paper-{}", active_note.id),
+            p.bg,
+            p.preset,
+            false,
+        ))
+        .child(scroll_canvas)
+        .child(top_bar);
+    if s.assist_menu_open {
+        stage = stage.child(assist_menu_popover(s, p));
+    }
+    if s.more_menu_open {
+        stage = stage.child(more_menu_popover(s, compare_label, p));
+    }
+    if s.find.open && s.find.pane == Pane::Main {
+        stage = stage.child(find::bar(s, p));
+    }
+    if s.stash.is_open {
+        stage = stage.child(stash::stash_panel(s, p));
+    }
+    stage
+}
+
+fn sidebar_nav_row(
+    key: &'static str,
+    glyph: &'static Icon,
+    label: &'static str,
+    shortcut: &'static str,
+    selected: bool,
+    p: Paper,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let color = if selected { p.ink } else { p.muted };
+    let mut nav = row()
+        .key(key)
+        .w_full()
+        .h(30.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .fill(if selected {
+            p.ink.alpha(0.09)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.ink.alpha(0.045))
+        .cursor(Cursor::Pointer)
+        .label(label)
+        .on_press(on_press)
+        .child(icon(glyph, 18.0).color(color))
+        .child(
+            text(label)
+                .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
+                .color(color)
+                .grow(1.0),
+        );
+    if !shortcut.is_empty() {
+        nav = nav.child(
+            text(shortcut)
+                .font(ui_font(11.0, 400.0))
+                .color(p.muted.alpha(0.6)),
+        );
+    }
+    nav
+}
+
+fn icon_button(
+    glyph: &'static Icon,
+    label: &str,
+    box_size: f32,
+    glyph_size: f32,
+    p: Paper,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    el()
+        .size(box_size, box_size)
+        .center()
+        .radius(7.0)
+        .hover(p.ink.alpha(0.07))
+        .press_scale(0.94)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .label(label)
+        .help(label)
+        .on_press(on_press)
+        .child(icon(glyph, glyph_size).color(p.muted))
+}
+
+fn quiet_icon_button(
+    glyph: &'static Icon,
+    label: &str,
+    tint: Color,
+    active: bool,
+    p: Paper,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    el()
+        .size(30.0, 30.0)
+        .center()
+        .radius(7.0)
+        .fill(if active {
+            p.ink.alpha(0.07)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.ink.alpha(0.06))
+        .press_scale(0.94)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .label(label)
+        .help(label)
+        .on_press(on_press)
+        .child(icon(glyph, 17.0).color(tint))
+}
+
+fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
+    ui::floating(el())
+        .key(key)
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|s: &mut State, _tx: &mut Tx| {
+            s.assist_menu_open = false;
+            s.more_menu_open = false;
+        })
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .items_start()
+                .pt(44.0)
+                .pr(right_inset)
+                .child(menu),
+        )
+}
+
+fn assist_menu_popover(s: &State, p: Paper) -> El {
+    let review_label = if s.assist.is_running() {
+        "Cancel Review"
+    } else {
+        "Review Draft"
+    };
+    let auto_hint = if s.assist.automatic_paused {
+        "Paused"
+    } else {
+        "On"
+    };
+    let card = ui::popover_card(216.0, p)
+        .key("assist-menu-card")
+        .child(ui::menu_row(review_label, "", false, p, |s, _tx| {
+            s.toggle_review();
+        }))
+        .child(ui::menu_row("Auto-review", auto_hint, false, p, |s, _tx| {
+            s.toggle_automatic_pause();
+        }))
+        .child(ui::menu_row("Review History", "", false, p, |s, _tx| {
+            s.assist.history_open = true;
+        }))
+        .child(ui::menu_divider(p))
+        .child(ui::menu_row("Ask Matilde Settings", "", false, p, |s, _tx| {
+            s.open_ask_matilde_settings();
+        }));
+    top_menu_shell("assist-menu-shell", 84.0, card)
+}
+
+fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
+    let session_active = s.session.is_active();
+    let session_label = if session_active {
+        "End Writing Session"
+    } else {
+        "Start Writing Session"
+    };
+    let compare_title = if compare_label == "Compare" {
+        "Compare Drafts"
+    } else {
+        "Close Comparison"
+    };
+    let card = ui::popover_card(224.0, p)
+        .key("more-menu-card")
+        .child(ui::menu_row("Add Comment", "⇧⌘K", false, p, |s, tx| {
+            s.add_comment_shortcut(tx);
+        }))
+        .child(ui::menu_row("Branch Draft", "⇧⌘B", false, p, |s, _tx| {
+            s.more_menu_open = false;
+            s.sidebar_focused = false;
+            s.branch_active();
+        }))
+        .child(ui::menu_row(session_label, "", false, p, move |s, tx| {
+            if session_active {
+                s.end_writing_session(tx);
+            } else {
+                s.session.open_setup();
+            }
+        }))
+        .child(ui::menu_row("Your Week", "", false, p, |s, _tx| {
+            s.open_writing_week();
+        }))
+        .child(ui::menu_row(compare_title, "", false, p, |s, _tx| {
+            s.toggle_comparison();
+        }))
+        .child(ui::menu_divider(p))
+        .child(ui::menu_row(margin_links::MENU_TITLE, "", false, p, |s, _tx| {
+            s.open_share();
+        }))
+        .child(ui::menu_row("Export as PDF", "", false, p, |s, tx| {
+            start_export(s, ExportFormat::Pdf, tx);
+        }))
+        .child(ui::menu_row("Export as Word (.docx)", "", false, p, |s, tx| {
+            start_export(s, ExportFormat::Word, tx);
+        }))
+        .child(ui::menu_row("Export as Markdown", "", false, p, |s, tx| {
+            start_export(s, ExportFormat::Markdown, tx);
+        }))
+        .child(ui::menu_row("Import Files…", "", false, p, |_s, tx| {
+            start_import_files(tx);
+        }))
+        .child(ui::menu_row("Import Folder…", "", false, p, |_s, tx| {
+            start_import_folder(tx);
+        }))
+        .child(ui::menu_divider(p))
+        .child(ui::menu_row("Move to Trash", "", true, p, |s, _tx| {
+            s.trash_active();
+        }));
+    top_menu_shell("more-menu-shell", 16.0, card)
+}
+
+fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
+    let Some(comparison) = s.comparison.as_ref() else {
+        return el();
+    };
+    let header = row()
+        .key("comparison-header")
+        .w_full()
+        .h(48.0)
+        .px(18.0)
+        .center_y()
+        .justify_between()
+        .window_drag()
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("COMPARING")
+                        .font(ui_font(10.0, 600.0).tracking(0.8))
+                        .color(p.muted.alpha(0.7)),
+                )
+                .child(
+                    text(comparison.title.clone())
+                        .font(serif(14.0, 500.0, 18.0))
+                        .color(p.muted)
+                        .max_w(240.0)
+                        .truncate(),
+                ),
+        )
+        .child(
+            row()
+                .gap(6.0)
+                .child(icon_pill("Switch", p, |s, _tx| {
+                    s.cycle_comparison();
+                }))
+                .child(icon_pill("Close", p, |s, _tx| {
+                    s.close_comparison();
+                })),
+        );
+
+    let title = text(comparison.title.clone())
+        .font(serif(
+            s.prefs.comparison_title_size(),
+            600.0,
+            s.prefs.comparison_title_leading(),
+        ))
+        .color(p.ink)
+        .w_full()
+        .wrap();
+    let goal = if comparison.goal.trim().is_empty() {
+        None
+    } else {
+        Some(
+            text(comparison.goal.clone())
+                .font(
+                    serif(
+                        s.prefs.comparison_goal_size(),
+                        400.0,
+                        s.prefs.comparison_goal_leading(),
+                    )
+                    .italic(),
+                )
+                .color(p.muted)
+                .w_full()
+                .wrap(),
+        )
+    };
+
+    let body_caret = comparison.body.focused.then(|| comparison.body.range());
+    let mut styled = style_markdown_with(&comparison.body.text, body_caret, p, s.prefs.scale());
+    styled
+        .conceal
+        .extend(images::conceal_ranges(s, Pane::Comparison));
+    let body_key = format!("comparison-body-{}", comparison.draft_id);
+    let body_avail = cx
+        .layout(&body_key)
+        .map(|rect| rect[2] - 10.0)
+        .filter(|width| width.is_finite() && *width > 80.0)
+        .unwrap_or(630.0);
+    let pill_images = images::inline_images(s, Pane::Comparison, body_avail);
+    let pill_copy = images::copy_texts(s, Pane::Comparison);
+    let body_input = text_input(
+        &comparison.body,
+        serif(
+            s.prefs.comparison_body_size(),
+            400.0,
+            s.prefs.comparison_body_leading(),
+        ),
+    )
+        .key(body_key.clone())
+        .text_highlights(
+            checklist::marker_highlights(&body_key, &styled.checkboxes)
+                .chain(find::highlights(s, Pane::Comparison, p)),
+        )
+        .label("Comparison editor")
+        .placeholder("Start writing…", p.muted.alpha(0.45))
+        .return_inserts_newline(true)
+        .spans(styled.spans)
+        .conceal(styled.conceal)
+        .replace_ranges(styled.replacements)
+        .spellcheck(s.spellcheck)
+        .spellcheck_skip(spellcheck::skipped(&comparison.body))
+        .pill_inline_image(move |id| pill_images.get(id).cloned())
+        .pill_style(images::pill_style(p))
+        .pill_copy_text(move |id| pill_copy.get(id).cloned())
+        .w_full()
+        .min_h(480.0)
+        .color(p.ink)
+        .caret(p.accent, p.accent.alpha(0.20))
+        .on_focus_change(|s: &mut State, focused, _tx| {
+            if focused {
+                s.sidebar_focused = false;
+            }
+        })
+        .on_edit(|s: &mut State| &mut s.comparison.as_mut().unwrap().body)
+        .on_input_change(|s: &mut State, tx: &mut Tx| {
+            find::refresh(s, tx);
+            images::refresh(s);
+        })
+        .on_input_selection(|s: &mut State, _tx: &mut Tx| images::apply_marks(s))
+        .on_input_press(|s: &mut State, press, tx: &mut Tx| {
+            links::press_open_link(s, Pane::Comparison, press, tx)
+        })
+        .on_input_paste(|s: &mut State, content, tx: &mut Tx| {
+            images::on_paste(s, Pane::Comparison, content, tx)
+        })
+        .accepts_drag(|_s: &State, paths: &[std::path::PathBuf]| images::accepts_drop(paths))
+        .on_drop_files(|s: &mut State, paths, _tx: &mut Tx| {
+            images::on_drop_files(s, Pane::Comparison, paths);
+        })
+        .on_input_key(|s: &mut State, ev, _tx| {
+            if let Some(comparison) = s.comparison.as_mut() {
+                handle_editor_key(&mut comparison.body, ev)
+            } else {
+                false
+            }
+        });
+    let body_input = checklist::with_boxes(
+        body_input,
+        &body_key,
+        &styled.checkboxes,
+        cx,
+        p,
+        s.prefs.scale(),
+        |s: &mut State| s.comparison.as_mut().map(|comparison| &mut comparison.body),
+    );
+
+    let mut column = col()
+        .w_full()
+        .max_w(640.0)
+        .pt(54.0)
+        .pb(120.0)
+        .gap(12.0)
+        .child(title);
+    if let Some(goal) = goal {
+        column = column.child(goal);
+    }
+    column = column.child(el().w_full().h(4.0)).child(body_input);
+
+    let scroll = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(
+            row()
+                .key("comparison-page")
+                .w_full()
+                .justify_center()
+                .items_start()
+                .px(28.0)
+                .child(column),
+        );
+
+    let mut pane = col()
+        .key("comparison-pane")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .fill(p.bg)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline)
+        .motion(CARD_MOTION)
+        .child(header);
+
+    if let Some(error) = &comparison.error {
+        pane = pane.child(
+            el().px(22.0).py(8.0).child(
+                text(error.clone())
+                    .font(ui_font(11.5, 400.0))
+                    .color(p.accent)
+                    .wrap(),
+            ),
+        );
+    }
+    if s.find.open && s.find.pane == Pane::Comparison {
+        pane = pane.child(find::bar(s, p));
+    }
+    pane.child(scroll)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum PaletteTarget {
+    Note(usize),
+    NewNote,
+    NewWindow,
+    OpenInNewWindow,
+    BranchDraft,
+    MoveToFolder(String),
+    MoveToTrash,
+    ToggleComparison,
+    CompareWith(usize),
+    ToggleTheme,
+    OpenSync,
+    StartWritingSession,
+    ShareNote,
+    ExportNote(ExportFormat),
+    ImportFiles,
+    ImportFolder,
+    Feedback,
+    CheckForUpdates,
+    WhatsNew,
+    Settings,
+    NewFolder,
+    RenameNote,
+    DuplicateNote,
+    Find,
+}
+
+struct PaletteItem {
+    target: PaletteTarget,
+    title: String,
+    subtitle: Option<String>,
+    trailing: Option<String>,
+    icon: &'static Icon,
+}
+
+struct PaletteGroups {
+    notes: Vec<PaletteItem>,
+    actions: Vec<PaletteItem>,
+}
+
+impl PaletteGroups {
+    fn len(&self) -> usize {
+        self.notes.len() + self.actions.len()
+    }
+
+    fn target(&self, index: usize) -> Option<PaletteTarget> {
+        if index < self.notes.len() {
+            Some(self.notes[index].target.clone())
+        } else {
+            self.actions
+                .get(index - self.notes.len())
+                .map(|item| item.target.clone())
+        }
+    }
+}
+
+/// Notes then actions, filtered by the query. The order doubles as the keyboard navigation
+/// order, mirroring PaletteSearch in the Mac app.
+fn palette_groups(s: &State) -> PaletteGroups {
+    let query = s.palette_query.text.trim().to_lowercase();
+    let mut notes = Vec::new();
+    for (index, note) in s.notes.iter().enumerate() {
+        let title = note_title_label(&note.title.text);
+        if !query.is_empty() {
+            let haystack =
+                format!("{} {} {}", title, note.goal.text, note.body.text).to_lowercase();
+            if !haystack.contains(&query) {
+                continue;
+            }
+        }
+        notes.push(PaletteItem {
+            target: PaletteTarget::Note(index),
+            title,
+            subtitle: (!note.folder.is_empty()).then(|| note.folder.clone()),
+            trailing: (!note.edited.is_empty()).then(|| note.edited.clone()),
+            icon: &icons::FILE_TEXT,
+        });
+    }
+
+    let mut actions = Vec::new();
+    let mut push_action =
+        |target: PaletteTarget, title: String, trailing: Option<&str>, icon: &'static Icon| {
+            if query.is_empty() || title.to_lowercase().contains(&query) {
+                actions.push(PaletteItem {
+                    target,
+                    title,
+                    subtitle: None,
+                    trailing: trailing.map(str::to_string),
+                    icon,
+                });
+            }
+        };
+    push_action(
+        PaletteTarget::NewNote,
+        "New Note".to_string(),
+        Some("⌘N"),
+        &icons::EDIT,
+    );
+    push_action(
+        PaletteTarget::NewWindow,
+        "New Window".to_string(),
+        Some("⇧⌘N"),
+        &icons::FILE_TEXT,
+    );
+    if s.screen == Screen::Editor && !s.notes.is_empty() {
+        push_action(
+            PaletteTarget::OpenInNewWindow,
+            "Open in New Window".to_string(),
+            None,
+            &icons::FILE_TEXT,
+        );
+    }
+    push_action(
+        PaletteTarget::NewFolder,
+        "New Folder…".to_string(),
+        None,
+        &icons::ARCHIVE,
+    );
+    if s.screen == Screen::Editor && !s.notes.is_empty() {
+        push_action(
+            PaletteTarget::Find,
+            "Find in Note".to_string(),
+            Some("⌘F"),
+            &icons::SEARCH,
+        );
+        push_action(
+            PaletteTarget::RenameNote,
+            "Rename Note…".to_string(),
+            None,
+            &icons::EDIT,
+        );
+        push_action(
+            PaletteTarget::DuplicateNote,
+            "Duplicate Note".to_string(),
+            None,
+            &icons::FILE_TEXT,
+        );
+    }
+    push_action(
+        PaletteTarget::BranchDraft,
+        "Branch Draft".to_string(),
+        Some("⇧⌘B"),
+        &icons::FILE_TEXT,
+    );
+    let active_folder = s
+        .notes
+        .get(s.active)
+        .map(|note| note.folder.clone())
+        .unwrap_or_default();
+    for folder in &s.folders {
+        if *folder == active_folder {
+            continue;
+        }
+        let label = if folder.is_empty() {
+            "Move to Top Level".to_string()
+        } else {
+            format!("Move to {folder}")
+        };
+        push_action(
+            PaletteTarget::MoveToFolder(folder.clone()),
+            label,
+            None,
+            &icons::FILE_TEXT,
+        );
+    }
+    push_action(
+        PaletteTarget::MoveToTrash,
+        "Move to Trash".to_string(),
+        Some("⌘⌫ in sidebar"),
+        &icons::FILE_TEXT,
+    );
+    let compare_label = if s.comparison.is_some() {
+        "Close Comparison"
+    } else {
+        "Compare Draft"
+    };
+    push_action(
+        PaletteTarget::ToggleComparison,
+        compare_label.to_string(),
+        None,
+        &icons::SIDEBAR,
+    );
+    for (index, note) in s.notes.iter().enumerate() {
+        if index == s.active {
+            continue;
+        }
+        let label = format!("Compare with {}", note_title_label(&note.title.text));
+        push_action(
+            PaletteTarget::CompareWith(index),
+            label,
+            None,
+            &icons::SIDEBAR,
+        );
+    }
+    push_action(
+        PaletteTarget::ToggleTheme,
+        "Toggle Light / Dark Paper".to_string(),
+        None,
+        &icons::SUN_MOON,
+    );
+    push_action(
+        PaletteTarget::StartWritingSession,
+        crate::sessions::copy::START_TITLE.to_string(),
+        None,
+        &icons::HOURGLASS,
+    );
+    if s.can_share() {
+        push_action(
+            PaletteTarget::ShareNote,
+            margin_links::MENU_TITLE.to_string(),
+            None,
+            &icons::MESSAGE_2,
+        );
+    }
+    push_action(
+        PaletteTarget::ExportNote(ExportFormat::Pdf),
+        "Export as PDF".to_string(),
+        None,
+        &icons::FILE_EXPORT,
+    );
+    push_action(
+        PaletteTarget::ExportNote(ExportFormat::Word),
+        "Export as Word (.docx)".to_string(),
+        None,
+        &icons::FILE_EXPORT,
+    );
+    push_action(
+        PaletteTarget::ExportNote(ExportFormat::Markdown),
+        "Export as Markdown".to_string(),
+        None,
+        &icons::FILE_EXPORT,
+    );
+    push_action(
+        PaletteTarget::ImportFiles,
+        "Import Files…".to_string(),
+        None,
+        &icons::FILE_IMPORT,
+    );
+    push_action(
+        PaletteTarget::ImportFolder,
+        "Import Folder…".to_string(),
+        None,
+        &icons::FILE_IMPORT,
+    );
+    push_action(
+        PaletteTarget::Settings,
+        "Settings…".to_string(),
+        Some("⌘,"),
+        &icons::SETTINGS,
+    );
+    push_action(
+        PaletteTarget::OpenSync,
+        "Sync…".to_string(),
+        None,
+        &icons::CLOUD_LOCK,
+    );
+    push_action(
+        PaletteTarget::Feedback,
+        "Send Feedback…".to_string(),
+        None,
+        &icons::MESSAGE_2,
+    );
+    if updates::available() {
+        push_action(
+            PaletteTarget::CheckForUpdates,
+            "Check for Updates…".to_string(),
+            None,
+            &icons::REFRESH,
+        );
+    }
+    push_action(
+        PaletteTarget::WhatsNew,
+        "What's New in Matilde".to_string(),
+        None,
+        &icons::SPARKLES,
+    );
+
+    PaletteGroups { notes, actions }
+}
+
+/// Keys while the palette modal owns focus. The modal isolates input from the root's global
+/// preview handler, so arrow navigation, Return and Escape live on this subtree too.
+fn handle_palette_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.is_command('k') {
+        s.palette_open = false;
+        return true;
+    }
+    let plain = !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.shift;
+    match ev.key {
+        Key::Escape => {
+            s.palette_open = false;
+            true
+        }
+        Key::Up if plain => {
+            palette_move(s, tx, -1);
+            true
+        }
+        Key::Down if plain => {
+            palette_move(s, tx, 1);
+            true
+        }
+        Key::Enter if plain => {
+            palette_run_selected(s, tx);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn palette_move(s: &mut State, tx: &mut Tx, delta: isize) {
+    let groups = palette_groups(s);
+    let total = groups.len();
+    if total == 0 {
+        return;
+    }
+    let current = s.palette_selection.min(total - 1) as isize;
+    let next = (current + delta).rem_euclid(total as isize) as usize;
+    s.palette_selection = next;
+    tx.scroll_into_view(format!("pal-row-{next}"));
+}
+
+fn palette_run_selected(s: &mut State, tx: &mut Tx) {
+    let groups = palette_groups(s);
+    let total = groups.len();
+    if total == 0 {
+        return;
+    }
+    let index = s.palette_selection.min(total - 1);
+    if let Some(target) = groups.target(index) {
+        run_palette_target(s, tx, target);
+    }
+}
+
+fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
+    match target {
+        PaletteTarget::Note(index) => {
+            s.open_note(index);
+            tx.instant();
+        }
+        PaletteTarget::NewNote => {
+            s.create_note(tx);
+            tx.instant();
+        }
+        PaletteTarget::NewWindow => {
+            s.palette_open = false;
+            open_window(s, None);
+        }
+        PaletteTarget::OpenInNewWindow => {
+            s.palette_open = false;
+            open_window(s, Some(s.active));
+        }
+        PaletteTarget::BranchDraft => {
+            s.branch_active();
+            s.palette_open = false;
+        }
+        PaletteTarget::MoveToFolder(folder) => {
+            s.move_active_to_folder(&folder);
+            s.palette_open = false;
+        }
+        PaletteTarget::MoveToTrash => {
+            s.trash_active();
+            s.palette_open = false;
+        }
+        PaletteTarget::ToggleComparison => {
+            s.toggle_comparison();
+            s.palette_open = false;
+        }
+        PaletteTarget::CompareWith(index) => {
+            s.open_comparison_for(index);
+            s.palette_open = false;
+        }
+        PaletteTarget::ToggleTheme => {
+            s.toggle_appearance(s.theme_override.unwrap_or(false));
+            s.palette_open = false;
+        }
+        PaletteTarget::OpenSync => {
+            s.palette_open = false;
+            s.sync.open();
+        }
+        PaletteTarget::StartWritingSession => {
+            s.palette_open = false;
+            if !s.session.is_active() {
+                s.session.open_setup();
+            }
+        }
+        PaletteTarget::ShareNote => s.open_share(),
+        PaletteTarget::ExportNote(format) => {
+            s.palette_open = false;
+            start_export(s, format, tx);
+        }
+        PaletteTarget::ImportFiles => {
+            s.palette_open = false;
+            start_import_files(tx);
+        }
+        PaletteTarget::ImportFolder => {
+            s.palette_open = false;
+            start_import_folder(tx);
+        }
+        PaletteTarget::Feedback => {
+            s.open_feedback();
+        }
+        PaletteTarget::CheckForUpdates => {
+            s.palette_open = false;
+            updates::check_now();
+        }
+        PaletteTarget::WhatsNew => {
+            s.palette_open = false;
+            s.whats_new.open();
+        }
+        PaletteTarget::Settings => {
+            s.palette_open = false;
+            s.open_settings();
+        }
+        PaletteTarget::NewFolder => {
+            s.palette_open = false;
+            s.open_new_folder_dialog("");
+        }
+        PaletteTarget::RenameNote => {
+            s.palette_open = false;
+            s.open_rename_note_dialog(s.active);
+        }
+        PaletteTarget::DuplicateNote => {
+            s.palette_open = false;
+            s.duplicate_note(s.active);
+        }
+        PaletteTarget::Find => {
+            s.palette_open = false;
+            find::open(s, tx);
+        }
+    }
+}
+
+/// Save dialog + writer for the active note. Never logs note content.
+pub(crate) fn start_export(s: &mut State, format: ExportFormat, tx: &mut Tx) {
+    let Some(note) = s.notes.get(s.active) else {
+        s.set_notice("Open a note to export.");
+        return;
+    };
+    let title = crate::model::note_title_label(&note.title.text);
+    let file_name = crate::exchange::NoteExport::file_name(&title, format);
+    let options = FileDialogOptions {
+        title: format!("Export as {}", format.title()),
+        file_name: Some(file_name),
+        confirm_label: Some("Export".into()),
+        ..FileDialogOptions::default()
+    }
+    .filter(format.title(), &[format.file_extension()]);
+    tx.save_file(options, move |s: &mut State, result, tx| {
+        match result {
+            Ok(Some(path)) => match s.export_active(format) {
+                Some((bytes, _)) => match std::fs::write(&path, bytes) {
+                    Ok(()) => {
+                        let name = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("the note")
+                            .to_string();
+                        s.set_notice(format!("Exported {name}"));
+                    }
+                    Err(error) => s.set_error_notice(format!("Could not export: {error}")),
+                },
+                None => s.set_error_notice("There is no active note to export."),
+            },
+            Ok(None) => {}
+            Err(error) => s.set_error_notice(format!("Export is unavailable: {error}")),
+        }
+        tx.instant();
+    });
+}
+
+pub(crate) fn start_import_files(tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Import notes".into(),
+        confirm_label: Some("Import".into()),
+        ..FileDialogOptions::default()
+    }
+    .filter("Markdown & Text", &["md", "markdown", "mdown", "txt", "text"]);
+    tx.open_files(options, |s: &mut State, result, tx| {
+        match result {
+            Ok(Some(paths)) => {
+                s.import_paths(&paths);
+            }
+            Ok(None) => {}
+            Err(error) => s.set_error_notice(format!("Import is unavailable: {error}")),
+        }
+        tx.instant();
+    });
+}
+
+pub(crate) fn start_import_folder(tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Import a folder".into(),
+        confirm_label: Some("Import".into()),
+        ..FileDialogOptions::default()
+    };
+    tx.open_folder(options, |s: &mut State, result, tx| {
+        match result {
+            Ok(Some(path)) => {
+                s.import_paths(&[path]);
+            }
+            Ok(None) => {}
+            Err(error) => s.set_error_notice(format!("Import is unavailable: {error}")),
+        }
+        tx.instant();
+    });
+}
+
+fn palette_overlay(s: &State, p: Paper, dark: bool) -> El {
+    let groups = palette_groups(s);
+    let total = groups.len();
+    let selected = if total == 0 {
+        usize::MAX
+    } else {
+        s.palette_selection.min(total - 1)
+    };
+
+    let mut list = col().w_full().gap(0.0).px(6.0).py(6.0);
+    let mut index = 0usize;
+    if !groups.notes.is_empty() {
+        list = list.child(palette_header("Notes", p));
+        for item in &groups.notes {
+            list = list.child(palette_row(item, index, index == selected, p));
+            index += 1;
+        }
+    }
+    if !groups.actions.is_empty() {
+        list = list.child(palette_header("Actions", p));
+        for item in &groups.actions {
+            list = list.child(palette_row(item, index, index == selected, p));
+            index += 1;
+        }
+    }
+
+    let section_count =
+        usize::from(!groups.notes.is_empty()) + usize::from(!groups.actions.is_empty());
+    let list_height = if total == 0 {
+        76.0
+    } else {
+        ((section_count as f32 * 26.0) + (total as f32 * 36.0) + 12.0).min(384.0)
+    };
+
+    let results = if total == 0 {
+        el().w_full()
+            .h(list_height)
+            .center()
+            .child(text("No results").font(ui_font(13.0, 400.0)).color(p.muted))
+    } else {
+        col()
+            .w_full()
+            .h(list_height)
+            .key("palette-list")
+            .scroll(ScrollSpec::default())
+            .scroll_margin(36.0)
+            .child(list)
+    };
+
+    let search = row()
+        .w_full()
+        .h(52.0)
+        .px(18.0)
+        .gap(10.0)
+        .center_y()
+        .child(icon(&icons::SEARCH, 18.0).color(p.palette_glyph))
+        .child(
+            text_input(&s.palette_query, ui_font(17.0, 400.0))
+                .key("palette-input")
+                .label("Search notes, actions and settings")
+                .placeholder("Search notes, actions and settings", p.muted.alpha(0.75))
+                .single_line()
+                .autofocus()
+                .grow(1.0)
+                .min_w(0.0)
+                .color(p.ink)
+                .caret(p.accent, p.accent.alpha(0.2))
+                .on_focus_change(|s: &mut State, focused, _tx| {
+                    if focused {
+                        s.sidebar_focused = false;
+                    }
+                })
+                .on_edit(|s: &mut State| &mut s.palette_query)
+                .on_input_key(|s: &mut State, _ev, _tx| {
+                    // Typing or deleting returns the highlight to the first result.
+                    s.palette_selection = 0;
+                    false
+                }),
+        );
+
+    let footer = row()
+        .w_full()
+        .h(32.0)
+        .px(18.0)
+        .gap(16.0)
+        .center_y()
+        .child(palette_hint("↑↓", "Navigate", p))
+        .child(palette_hint("↵", "Open", p))
+        .child(palette_hint("esc", "Close", p))
+        .child(el().grow(1.0));
+
+    let contact_shadow = p.shadow.alpha(if dark { 0.25 } else { 0.08 });
+    let diffuse_shadow = p.shadow.alpha(if dark { 0.35 } else { 0.16 });
+    let panel = col()
+        .key("palette-panel")
+        .w(600.0)
+        .radius(12.0)
+        .fill(p.card)
+        .border(1.0, p.ink.alpha(0.11))
+        .shadow(1.0, 3.0, contact_shadow)
+        .shadow(11.0, 44.0, diffuse_shadow)
+        .instant_entrances()
+        .child(search)
+        .child(palette_rule(p))
+        .child(results)
+        .child(palette_rule(p))
+        .child(footer);
+
+    ui::backdrop(
+        "palette",
+        Some(88.0),
+        dark,
+        panel.on_key_preview(handle_palette_key),
+        |s: &mut State| s.palette_open = false,
+    )
+}
+
+fn palette_header(title: &str, p: Paper) -> El {
+    row()
+        .w_full()
+        .h(26.0)
+        .pl(12.0)
+        .pb(6.0)
+        .items_end()
+        .child(text(title).font(ui_font(10.5, 600.0)).color(p.muted))
+}
+
+fn palette_rule(p: Paper) -> El {
+    el().w_full().h(1.0).fill(p.palette_rule)
+}
+
+fn palette_hint(key: &str, label: &str, p: Paper) -> El {
+    row()
+        .gap(5.0)
+        .center_y()
+        .child(text(key).font(ui_font(11.0, 500.0)).color(p.ink.alpha(0.7)))
+        .child(text(label).font(ui_font(11.0, 400.0)).color(p.muted))
+}
+
+fn palette_row(item: &PaletteItem, index: usize, selected: bool, p: Paper) -> El {
+    let target = item.target.clone();
+    let mut labels = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(item.title.clone())
+                .font(ui_font(13.5, 400.0))
+                .color(p.ink)
+                .truncate(),
+        );
+    if let Some(subtitle) = item.subtitle.clone() {
+        labels = labels.child(
+            text(subtitle)
+                .font(ui_font(12.0, 400.0))
+                .color(p.muted)
+                .truncate(),
+        );
+    }
+
+    let mut row = row()
+        .key(format!("pal-row-{index}"))
+        .w_full()
+        .h(36.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(7.0)
+        .fill(if selected {
+            p.palette_selection
+        } else {
+            Color::TRANSPARENT
+        })
+        .cursor(Cursor::Pointer)
+        // Only a moving pointer selects; rows scrolled under a resting one leave the arrow keys
+        // in charge.
+        .on_pointer_move_local(move |s: &mut State, _at, tx| {
+            if s.palette_selection == index {
+                tx.live_only();
+            }
+            s.palette_selection = index;
+        })
+        .on_press(move |s: &mut State, tx: &mut Tx| run_palette_target(s, tx, target.clone()))
+        .child(icon(item.icon, 16.0).color(p.palette_glyph))
+        .child(labels);
+
+    if let Some(trailing) = item.trailing.clone() {
+        row = row.child(
+            text(trailing)
+                .font(ui_font(12.0, 400.0))
+                .color(p.muted),
+        );
+    }
+    row
+}
+
+fn icon_pill(label: &str, p: Paper, on_press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    el().px(10.0)
+        .py(5.0)
+        .radius(8.0)
+        .fill(p.frost_fill)
+        .border_gradient(1.0, p.frost_border_top, p.frost_border_bottom)
+        .box_shadow(shaders::inner_highlight(p.frost_highlight))
+        .box_shadow(shaders::inner_depth(p.frost_depth))
+        .hover(p.frost_fill.alpha((p.frost_fill.a + 0.10).min(1.0)))
+        .press_scale(0.96)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .label(label)
+        .help(label)
+        .on_press(on_press)
+        .child(text(label).font(ui_font(12.0, 500.0)).color(p.muted))
+}
+
+fn tooling_flag(argument: &str) -> bool {
+    let flag = argument.split('=').next().unwrap_or(argument);
+    matches!(
+        flag,
+        "--snap"
+            | "--scene"
+            | "--list-scenes"
+            | "--tree"
+            | "--html"
+            | "--plan"
+            | "--playground"
+            | "--list-stories"
+            | "--inspect-socket"
+            | "--record"
+            | "--replay"
+            | "--capture"
+            | "--video"
+            | "--gif"
+            | "--keys"
+            | "--stage-only"
+            | "--snap-on-patch"
+    )
+}
+
+/// Headless snapshot/tooling runs always start from deterministic sample data and never
+/// open the user's real workspace.
+fn is_tooling_run() -> bool {
+    if std::env::var_os("RUNE_HEADLESS").is_some() {
+        return true;
+    }
+    std::env::args_os()
+        .skip(1)
+        .any(|argument| tooling_flag(&argument.to_string_lossy()))
+}
+
+fn init_state() -> State {
+    if is_tooling_run() {
+        State::default()
+    } else {
+        updates::init();
+        let mut state = State::launch();
+        state.window = windows::MAIN.into();
+        state
+    }
+}
+
+/// Close this window: save it, then let the other windows carry on without it.
+fn window_closed(s: &mut State, tx: &mut Tx) {
+    flush_on_exit(s, tx);
+    // Its notes are free again for the other windows.
+    s.screen = Screen::Home;
+    s.publish_window();
+    windows::unregister(&s.window);
+}
+
+/// Everything a Matilde window needs, whichever one it is.
+fn window_app(key: &str, spec: AppSpec<State>) -> App<State> {
+    let created = key.to_string();
+    let app = App::new(spec)
+        .titlebar(Titlebar::new(42.0).traffic_lights(16.0, 14.0))
+        .on_window(move |native| windows::attach(&created, native))
+        .on_close(window_closed)
+        .on_quit(flush_on_exit)
+        .add_static_font_with(NEWSREADER_ROMAN, FontFace::new())
+        .add_static_font_with(NEWSREADER_ITALIC, FontFace::new());
+    let app = menubar::install(app);
+    windows::register(key, Some(app.handle()));
+    app
+}
+
+/// Open another window, on Home or on a note. A note is only ever open in one window: one that
+/// is open elsewhere comes to the front, and one that is open here moves to the new window.
+pub(crate) fn open_window(s: &mut State, index: Option<usize>) {
+    let draft_id = index.and_then(|index| s.notes.get(index)).map(|note| note.draft_id.clone());
+    if let Some(id) = &draft_id {
+        if id.is_empty() || s.focus_note_elsewhere(id) {
+            return;
+        }
+        if s.comparison.as_ref().is_some_and(|comparison| comparison.draft_id == *id) {
+            s.close_comparison();
+        }
+        if s.screen == Screen::Editor && s.notes.get(s.active).is_some_and(|note| note.draft_id == *id) {
+            s.go_home();
+        }
+        s.publish_window();
+    }
+    let key = format!("window-{}", uuid::Uuid::new_v4());
+    let place = windows::cascade(&s.window);
+    let spec = AppSpec {
+        poll: Some(poll_state),
+        on_key: Some(handle_global_key),
+        ..AppSpec::new("Matilde", (1240.0, 820.0), State::empty, view)
+    };
+    let mut app = window_app(&key, spec);
+    let opened = if s.workspace.is_none() {
+        Some(welcome::copy_welcome_state(s, &key))
+    } else {
+        s.for_new_window(&key, draft_id.as_deref())
+    };
+    let Some(state) = opened else {
+        windows::unregister(&key);
+        s.set_error_notice("Could not open a new window.");
+        return;
+    };
+    if let Some(place) = place {
+        app = app.window_placement(place);
+    }
+    rune::open_window(rune::WindowSpec::from_app(key, app).state(state));
+}
+
+fn flush_on_exit(s: &mut State, _tx: &mut Tx) {
+    s.close_margin();
+    s.flush_active();
+    if s.stash.error.is_some() {
+        s.stash_preserve_recovery();
+    }
+    s.assist_cancel_job(false);
+    s.close_comparison();
+}
+
+fn folders_scene() -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.folders = vec![String::new(), "Essays".into(), "Journal".into()];
+    state.notes[0].folder = "Essays".into();
+    state.notes[1].folder = "Journal".into();
+    state.notes[2].folder = "Essays".into();
+    state.active = 0;
+    state.hover_folder = Some("Journal".into());
+    state.theme_override = Some(false);
+    state
+}
+
+fn switcher_scene() -> State {
+    let mut state = folders_scene();
+    state.notes[0].family = "berlin".into();
+    state.notes[1].family = "berlin".into();
+    state.notes[1].parent = Some("sample-berlin".into());
+    state.notes[1].title = TextEdit::new("Why I Love Berlin in November — Alternative 2");
+    state.notes[1].goal = TextEdit::new("Try a colder, quieter opening");
+    state.active = 1;
+    state.switcher_open = true;
+    state.hover_folder = None;
+    state
+}
+
+fn comments_scene(dark: bool) -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.active = 0;
+    state.theme_override = Some(dark);
+    if let Some(comment) = state.notes[0].private_comments.first() {
+        state.assist.open_margin = Some(MarginKey::Private(comment.id));
+        state.assist.hovered_margin = Some(MarginKey::Private(comment.id));
+    }
+    state
+}
+
+fn stash_scene() -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.active = 0;
+    state.theme_override = Some(false);
+    state.stash.is_open = true;
+    state.stash.family = Some("sample".into());
+    state.stash.text = rune::TextEdit::new(stash::STASH_WELCOME_SAMPLE)
+        .with_return_inserts_newline(true);
+    state.stash.saved = stash::STASH_WELCOME_SAMPLE.to_string();
+    state
+}
+
+fn settings_scene() -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.active = 0;
+    state.theme_override = Some(false);
+    state.open_settings();
+    state
+}
+
+fn comparison_scene(dark: bool) -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.active = 0;
+    state.folders = vec![String::new(), "Essays".into()];
+    state.notes[0].folder = "Essays".into();
+    state.notes[1].folder = "Essays".into();
+    state.comparison = Some(Comparison::from_note(&state.notes[1]));
+    state.theme_override = Some(dark);
+    state
+}
+
+fn main() {
+    updates::packaging_self_test();
+    rune::gpu::register_wgsl_compiler();
+    let spec = AppSpec::<State> {
+        init: init_state,
+        scenes: &[
+            ("home", |s| {
+                *s = State::default();
+                s.screen = Screen::Home;
+                s.theme_override = Some(false);
+            }),
+            ("editor", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(false);
+            }),
+            ("editor-dark", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(true);
+            }),
+            ("editor-collapsed", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.sidebar_open = false;
+                s.theme_override = Some(false);
+            }),
+            ("palette", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.palette_open = true;
+                s.theme_override = Some(false);
+            }),
+            ("folders", |s| {
+                *s = folders_scene();
+            }),
+            ("switcher", |s| {
+                *s = switcher_scene();
+            }),
+            ("comparison", |s| {
+                *s = comparison_scene(false);
+            }),
+            ("comparison-dark", |s| {
+                *s = comparison_scene(true);
+            }),
+            ("comments", |s| {
+                *s = comments_scene(false);
+            }),
+            ("comments-dark", |s| {
+                *s = comments_scene(true);
+            }),
+            ("stash", |s| {
+                *s = stash_scene();
+            }),
+            ("settings", |s| {
+                *s = settings_scene();
+            }),
+            ("settings-writing", |s| {
+                *s = settings_scene();
+                s.settings.tab = settings::SettingsTab::Writing;
+            }),
+            ("settings-ask", |s| {
+                *s = settings_scene();
+                s.settings.tab = settings::SettingsTab::AskMatilde;
+                s.theme_override = Some(true);
+            }),
+            ("more-menu", |s| {
+                *s = settings_scene();
+                s.assist.settings.open = false;
+                s.more_menu_open = true;
+            }),
+            ("more-menu-dark", |s| {
+                *s = settings_scene();
+                s.assist.settings.open = false;
+                s.more_menu_open = true;
+                s.theme_override = Some(true);
+            }),
+            ("sidebar-menu", |s| {
+                *s = settings_scene();
+                s.assist.settings.open = false;
+                s.sidebar_context_menu = Some(SidebarContextMenu { note_index: 0, x: 80.0, y: 200.0 });
+            }),
+            ("sync-email", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.stage = SyncStage::Email;
+                s.sync.email = TextEdit::new("anna@example.com");
+            }),
+            ("sync-code", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.stage = SyncStage::Code;
+                s.sync.email = TextEdit::new("anna@example.com");
+                s.sync.code = "12345".into();
+            }),
+            ("sync-key", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.stage = SyncStage::KeyShow;
+                s.sync.key_words = "hawk jelly alone omit illness fee theme recall trouble govern aisle enhance"
+                    .split(' ')
+                    .map(str::to_string)
+                    .collect();
+                s.sync.saved_confirmed = true;
+            }),
+            ("sync-key-enter", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.stage = SyncStage::KeyEnter;
+                s.sync.phrase = TextEdit::new("hawk jelly alone omit ill");
+                s.sync.update_phrase_suggestions();
+            }),
+            ("sync-status", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.stage = SyncStage::Status;
+                s.sync.signed_in = true;
+                s.sync.last_report = Some(crate::sync::engine::SyncReport {
+                    pushed: 3,
+                    applied: 5,
+                    conflicts: 1,
+                    ..Default::default()
+                });
+            }),
+            ("sync-status-dark", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(true);
+                s.sync.stage = SyncStage::Status;
+                s.sync.signed_in = true;
+                s.sync.last_report = Some(crate::sync::engine::SyncReport {
+                    pushed: 0,
+                    applied: 0,
+                    ..Default::default()
+                });
+            }),
+            ("session-setup", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.session.open_setup();
+                s.session.goal = crate::sessions::SessionGoal::Minutes(25);
+            }),
+            ("session-summary", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                let now = crate::workspace::now_seconds();
+                s.session.last_record = Some(crate::sessions::WritingSessionRecord {
+                    id: "s1".into(),
+                    draft_id: "d1".into(),
+                    note_title: "Why I Love Berlin in November".into(),
+                    started_at: now - 1500.0,
+                    ended_at: now,
+                    seconds: 1500,
+                    words_added: 412,
+                    goal: crate::sessions::SessionGoal::Minutes(25),
+                    goal_reached: true,
+                });
+                s.session.modal = SessionModal::Summary;
+            }),
+            ("session-week", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                let now = crate::workspace::now_seconds();
+                let monday = crate::sessions::WritingWeek::interval_containing(now, chrono::Weekday::Mon).0;
+                let sessions = vec![
+                    crate::sessions::WritingSessionRecord {
+                        id: "a".into(), draft_id: "d".into(), note_title: "Letter".into(),
+                        started_at: monday + 9.0 * 3600.0, ended_at: monday + 9.0 * 3600.0 + 1500.0,
+                        seconds: 1500, words_added: 412, goal: crate::sessions::SessionGoal::Minutes(25),
+                        goal_reached: true,
+                    },
+                    crate::sessions::WritingSessionRecord {
+                        id: "b".into(), draft_id: "d".into(), note_title: "Letter".into(),
+                        started_at: monday + 2.0 * 86_400.0 + 10.0 * 3600.0, ended_at: monday + 2.0 * 86_400.0 + 10.0 * 3600.0 + 900.0,
+                        seconds: 900, words_added: 210, goal: crate::sessions::SessionGoal::None,
+                        goal_reached: false,
+                    },
+                ];
+                s.session.week = Some(crate::sessions::WritingWeek::containing(now, &sessions, chrono::Weekday::Mon));
+                s.session.modal = SessionModal::Week;
+            }),
+            ("feedback", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(false);
+                s.feedback.present();
+                s.feedback.message = rune::TextEdit::new("The slash menu closed when I pressed Escape.")
+                    .with_return_inserts_newline(true);
+            }),
+            ("feedback-dark", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(true);
+                s.feedback.present();
+            }),
+            ("slash", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(false);
+                let mut body = TextEdit::new("Most people tell you to visit Berlin in June.
+
+/");
+                body.focused = true;
+                body.set_caret(body.text.len());
+                s.notes[0].body = body;
+                s.sync_slash();
+            }),
+            ("slash-dark", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(true);
+                let mut body = TextEdit::new("Most people tell you to visit Berlin in June.
+
+/he");
+                body.focused = true;
+                body.set_caret(body.text.len());
+                s.notes[0].body = body;
+                s.sync_slash();
+            }),
+            ("selection", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(false);
+                let mut body = TextEdit::new("Most people tell you to visit Berlin in June, when the canals smell like sunscreen.").with_return_inserts_newline(true);
+                body.focused = true;
+                body.set_selection(36, 50);
+                s.notes[0].body = body;
+            }),
+            ("session-active", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                let now = crate::workspace::now_seconds();
+                s.session.goal = crate::sessions::SessionGoal::Minutes(25);
+                s.session.start(now - 300.0, "draft", "Why I Love Berlin in November", 520);
+                s.session.tick(now, "draft", "Why I Love Berlin in November", 590);
+            }),
+        ],
+        poll: Some(poll_state),
+        on_key: Some(handle_global_key),
+        ..AppSpec::new("Matilde (Rune)", (1240.0, 820.0), init_state, view)
+    };
+
+    window_app(windows::MAIN, spec).run();
+}
+
+/// Drives the real view headlessly: where cards and menus land, and that menus open in full.
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    use rune::{Env, Runtime};
+    use std::fs;
+
+    fn editor() -> Runtime<State> {
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.active = 0;
+        state.theme_override = Some(false);
+        state.notes[0].private_comments.clear();
+        state.notes[0].reviews.clear();
+        let paragraph = "A quiet paragraph about canals, trains and the first cold morning. ";
+        let body = (0..14).map(|_| paragraph.repeat(3)).collect::<Vec<_>>().join("\n\n");
+        state.notes[0].body = TextEdit::new(body).with_return_inserts_newline(true);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime
+    }
+
+    fn settle(runtime: &mut Runtime<State>) {
+        for _ in 0..90 {
+            runtime.frame(1.0 / 60.0);
+        }
+    }
+
+    fn level(runtime: &Runtime<State>, card: &str, range: std::ops::Range<usize>) -> f32 {
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let passage = runtime.text_range_rects(&body, range)[0];
+        let (card, _) = runtime.presented(card).expect("the card is shown");
+        card[1] - passage[1]
+    }
+
+    #[test]
+    fn a_new_comment_sits_level_with_its_passage() {
+        let mut runtime = editor();
+        let range = 1250..1290;
+        let mut added = None;
+        runtime.update(|s, tx| {
+            tx.animated();
+            added = s.add_private_comment_range(1250..1290);
+        });
+        let id = added.unwrap();
+        for _ in 0..12 {
+            runtime.frame(1.0 / 60.0);
+        }
+        let (_, opacity) = runtime.presented(&format!("margin-private-{id}")).unwrap();
+        assert!(opacity > 0.99, "card is still at {opacity} opacity");
+        settle(&mut runtime);
+        let offset = level(&runtime, &format!("margin-private-{id}"), range);
+        assert!((-24.0..=8.0).contains(&offset), "card is {offset} points from its passage");
+    }
+
+    #[test]
+    fn an_empty_thread_leaves_when_it_is_closed() {
+        let mut runtime = editor();
+        let id = runtime.state.begin_selection_thread(20..40).unwrap();
+        assert!(runtime.state.comment_by_id(id).is_some());
+        runtime.state.close_margin();
+        assert!(runtime.state.comment_by_id(id).is_none());
+        let id = runtime.state.add_private_comment_range(20..40).unwrap();
+        runtime.state.close_margin();
+        assert!(runtime.state.private_comment_by_id(id).is_none());
+    }
+
+    #[test]
+    fn menus_open_in_full_at_their_own_height() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            tx.animated();
+            s.more_menu_open = true;
+        });
+        runtime.frame(1.0 / 60.0);
+        let (rect, opacity) = runtime.presented("more-menu-card").unwrap();
+        assert_eq!(opacity, 1.0);
+        assert!(rect[3] < 420.0, "menu is {} points tall", rect[3]);
+
+        runtime.update(|s, tx| {
+            tx.animated();
+            s.more_menu_open = false;
+            s.sidebar_context_menu = Some(SidebarContextMenu { note_index: 0, x: 80.0, y: 200.0 });
+        });
+        runtime.frame(1.0 / 60.0);
+        let (rect, opacity) = runtime.presented("sidebar-context-menu").unwrap();
+        assert_eq!(opacity, 1.0);
+        assert!(rect[3] < 420.0);
+    }
+
+    /// A real click: the button goes down, a few frames pass, and it comes up again.
+    fn click_at(runtime: &mut Runtime<State>, x: f32, y: f32) {
+        runtime.pointer_move(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_down(x, y);
+        for _ in 0..8 {
+            runtime.frame(1.0 / 60.0);
+        }
+        runtime.pointer_up(x, y);
+        settle(runtime);
+    }
+
+    fn click_button(runtime: &mut Runtime<State>, within: &str, name: &str) {
+        let rect = runtime.find_by_role_in(within, "button", name).expect(name).rect;
+        click_at(runtime, rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    }
+
+    fn select(runtime: &mut Runtime<State>, start: usize, end: usize) {
+        runtime.update(|s, tx| {
+            tx.focus(format!("body-{}", s.notes[0].id), false);
+        });
+        runtime.frame(1.0 / 60.0);
+        runtime.update(|s, _tx| s.notes[0].body.set_selection(start, end));
+        settle(runtime);
+    }
+
+    #[test]
+    fn the_selection_pill_starts_a_comment_or_a_thread() {
+        let mut runtime = editor();
+        select(&mut runtime, 20, 48);
+        click_button(&mut runtime, "selection-pill", "Comment");
+        let note = &runtime.state.notes[0];
+        assert_eq!(note.private_comments.len(), 1);
+        let id = note.private_comments[0].id;
+        assert!(runtime.presented(&format!("comment-text-{id}")).is_some());
+        assert!(runtime.state.notes[0].private_comments[0].editor.focused);
+
+        let mut runtime = editor();
+        select(&mut runtime, 20, 48);
+        click_button(&mut runtime, "selection-pill", "Ask Matilde");
+        assert_eq!(runtime.state.notes[0].reviews.len(), 1);
+        let id = runtime.state.notes[0].reviews[0].comments[0].id;
+        assert!(runtime.presented(&format!("ask-composer-{id}")).is_some());
+        assert!(runtime.state.assist.composer_text(id).focused);
+    }
+
+    #[test]
+    fn clicking_a_slash_command_inserts_it() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new("/todo").with_return_inserts_newline(true);
+        });
+        select(&mut runtime, 5, 5);
+        let (row, _) = runtime.presented("slash-row-0").expect("the menu is open");
+        click_at(&mut runtime, row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+        assert!(runtime.state.notes[0].body.text.contains("- [ ] "));
+    }
+
+    fn press(runtime: &mut Runtime<State>, key: Key) {
+        runtime.key(KeyEvent { key, mods: rune::Mods::NONE });
+        settle(runtime);
+    }
+
+    fn assert_inside(runtime: &Runtime<State>, row: &str, list: &str) {
+        let (row_rect, _) = runtime.presented(row).unwrap_or_else(|| panic!("no {row}"));
+        let (list, _) = runtime.presented(list).expect("the list is open");
+        assert!(
+            row_rect[1] >= list[1] - 0.5
+                && row_rect[1] + row_rect[3] <= list[1] + list[3] + 0.5,
+            "{row} at {row_rect:?} is outside {list:?}"
+        );
+    }
+
+    fn slash_menu() -> Runtime<State> {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new("/").with_return_inserts_newline(true);
+        });
+        select(&mut runtime, 1, 1);
+        runtime
+    }
+
+    #[test]
+    fn arrow_keys_keep_the_selected_slash_command_in_view() {
+        let mut runtime = slash_menu();
+        // The pointer rests on the menu, where rows scroll past beneath it.
+        let (list, _) = runtime.presented("slash-list").unwrap();
+        runtime.pointer_move(list[0] + 60.0, list[1] + 40.0);
+        settle(&mut runtime);
+        let start = runtime.state.slash.selection;
+        let last = slash::COMMANDS.len() - 1;
+        for index in start + 1..=last {
+            press(&mut runtime, Key::Down);
+            assert_eq!(runtime.state.slash.selection, index);
+            assert_inside(&runtime, &format!("slash-row-{index}"), "slash-list");
+        }
+        press(&mut runtime, Key::Down);
+        assert_eq!(runtime.state.slash.selection, 0);
+        assert_inside(&runtime, "slash-row-0", "slash-list");
+        press(&mut runtime, Key::Up);
+        assert_eq!(runtime.state.slash.selection, last);
+        assert_inside(&runtime, &format!("slash-row-{last}"), "slash-list");
+    }
+
+    #[test]
+    fn the_slash_menu_scrolls_under_the_pointer() {
+        let mut runtime = slash_menu();
+        let (list, _) = runtime.presented("slash-list").unwrap();
+        let (x, y) = (list[0] + 60.0, list[1] + 100.0);
+        runtime.pointer_move(x, y);
+        runtime.frame(1.0 / 60.0);
+        for dy in [-400.0, 400.0] {
+            runtime.wheel(x, y, dy);
+            settle(&mut runtime);
+        }
+        let first = runtime.presented("slash-row-0").unwrap().0[1];
+        for dy in [-400.0, 400.0] {
+            runtime.wheel(x, y, dy);
+            settle(&mut runtime);
+            let now = runtime.presented("slash-row-0").unwrap().0[1];
+            if (now - first).abs() > 100.0 {
+                return;
+            }
+        }
+        panic!("the menu did not scroll");
+    }
+
+    #[test]
+    fn palette_actions_only_show_shortcuts_on_the_right() {
+        let runtime = editor();
+        for item in palette_groups(&runtime.state).actions {
+            if let Some(trailing) = item.trailing {
+                assert!(trailing.contains('⌘'), "{} shows {trailing}", item.title);
+            }
+        }
+    }
+
+    #[test]
+    fn arrow_keys_keep_the_selected_palette_row_in_view() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| open_palette(s));
+        settle(&mut runtime);
+        let (list, _) = runtime.presented("palette-list").unwrap();
+        runtime.pointer_move(list[0] + 60.0, list[1] + 50.0);
+        settle(&mut runtime);
+        let start = runtime.state.palette_selection;
+        let total = palette_groups(&runtime.state).len();
+        for index in start + 1..total {
+            press(&mut runtime, Key::Down);
+            assert_eq!(runtime.state.palette_selection, index);
+            assert_inside(&runtime, &format!("pal-row-{index}"), "palette-list");
+        }
+    }
+
+    #[test]
+    fn long_text_scrolls_in_the_stash_and_the_comparison() {
+        let long = "A line worth keeping.\n".repeat(120);
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.stash.is_open = true;
+            s.stash.text = TextEdit::new(long.clone()).with_return_inserts_newline(true);
+        });
+        assert_scrolls(&mut runtime, "stash-panel", "stash-editor");
+
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[1].body = TextEdit::new(long.clone()).with_return_inserts_newline(true);
+            assert!(s.open_comparison_for(1));
+        });
+        settle(&mut runtime);
+        let scroll = runtime.presented("comparison-page").unwrap().0;
+        assert!(scroll[3] > 1000.0, "the page is only {scroll:?}");
+        assert_scrolls(&mut runtime, "comparison-pane", "comparison-page");
+    }
+
+    fn assert_scrolls(runtime: &mut Runtime<State>, area: &str, content: &str) {
+        settle(runtime);
+        let (area, _) = runtime.presented(area).unwrap();
+        let (x, y) = (area[0] + area[2] / 2.0, area[1] + area[3] / 2.0);
+        runtime.pointer_move(x, y);
+        let start = runtime.presented(content).unwrap().0[1];
+        for dy in [-300.0, 300.0] {
+            runtime.wheel(x, y, dy);
+            settle(runtime);
+            if (runtime.presented(content).unwrap().0[1] - start).abs() > 100.0 {
+                return;
+            }
+        }
+        panic!("{content} did not scroll");
+    }
+
+    #[test]
+    fn the_page_glides_aside_for_the_first_comment_and_back() {
+        let mut runtime = editor();
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let x = |runtime: &Runtime<State>| runtime.presented(&body).unwrap().0[0];
+        let glide = |runtime: &mut Runtime<State>| {
+            let mut path = vec![x(runtime)];
+            for _ in 0..24 {
+                runtime.frame(1.0 / 60.0);
+                path.push(x(runtime));
+            }
+            path
+        };
+        let start = x(&runtime);
+        runtime.update(|s, tx| {
+            tx.animated();
+            s.add_private_comment_range(20..40);
+        });
+        let path = glide(&mut runtime);
+        let end = x(&runtime);
+        assert!(start - end > 100.0);
+        assert!(path.windows(2).all(|step| step[1] <= step[0] + 0.01), "{path:?}");
+        assert!(path.windows(2).all(|step| step[0] - step[1] < 30.0), "it jumped: {path:?}");
+        runtime.update(|s, tx| {
+            tx.animated();
+            s.close_margin();
+        });
+        let path = glide(&mut runtime);
+        assert!((x(&runtime) - start).abs() < 1.0);
+        assert!(path.windows(2).all(|step| step[1] - step[0] < 30.0), "it jumped: {path:?}");
+    }
+
+    #[test]
+    fn clicking_commented_text_or_its_card_opens_it() {
+        let mut runtime = editor();
+        let id = runtime.state.add_private_comment_range(20..60).unwrap();
+        *runtime.state.private_comment_editor_mut(id).unwrap() = TextEdit::new("Nice line");
+        runtime.update(|s, _tx| s.close_margin());
+        settle(&mut runtime);
+        assert!(runtime.state.assist.open_margin.is_none());
+
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let rect = runtime.text_range_rects(&body, 20..60)[0];
+        click_at(&mut runtime, rect[0] + 60.0, rect[1] + rect[3] / 2.0);
+        assert!(runtime.state.assist.open_margin.is_some());
+        assert!(runtime.state.private_comment_by_id(id).unwrap().editor.focused);
+
+        // Elsewhere in the text it closes again.
+        let rect = runtime.text_range_rects(&body, 700..720)[0];
+        click_at(&mut runtime, rect[0] + 20.0, rect[1] + rect[3] / 2.0);
+        assert!(runtime.state.assist.open_margin.is_none());
+
+        let (card, _) = runtime.presented(&format!("margin-private-{id}")).unwrap();
+        click_at(&mut runtime, card[0] + 60.0, card[1] + card[3] / 2.0);
+        assert!(runtime.state.assist.open_margin.is_some());
+        assert!(runtime.state.private_comment_by_id(id).unwrap().editor.focused);
+    }
+
+    #[test]
+    fn checkboxes_line_up_with_their_text_and_tick_on_click() {
+        let mut runtime = editor();
+        let text = "Plan\n\n- [ ] Cool\n  - [x] Nested one";
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+        });
+        settle(&mut runtime);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        for (line, word) in [(2, "Cool"), (3, "Nested")] {
+            let (hit, _) = runtime.presented(&format!("task-{body}-{line}")).unwrap();
+            let at = text.find(word).unwrap();
+            let word = runtime.text_range_rects(&body, at..at + word.len())[0];
+            let gap = word[0] - (hit[0] + 21.0);
+            assert!((4.0..=11.0).contains(&gap), "gap to the text is {gap}");
+            let middle = hit[1] + hit[3] / 2.0 - (word[1] + word[3] / 2.0);
+            // Newsreader's capitals are centred 1.9 points above the middle of the line.
+            assert!((middle + 1.9).abs() <= 0.6, "off the capitals by {}", middle + 1.9);
+        }
+        let (hit, _) = runtime.presented(&format!("task-{body}-2")).unwrap();
+        click_at(&mut runtime, hit[0] + 13.0, hit[1] + 13.0);
+        assert!(runtime.state.notes[0].body.text.contains("- [x] Cool"));
+        click_at(&mut runtime, hit[0] + 13.0, hit[1] + 13.0);
+        assert_eq!(runtime.state.notes[0].body.text, text);
+    }
+
+    #[test]
+    fn the_text_keeps_its_left_margin_beside_comments_in_any_window() {
+        for width in [940.0, 1100.0, 1240.0, 1300.0, 1700.0] {
+            let mut runtime = editor();
+            runtime.set_viewport((width, 820.0), 1.0);
+            let mut added = None;
+            runtime.update(|s, _tx| added = s.add_private_comment_range(20..40));
+            let id = added.unwrap();
+            settle(&mut runtime);
+            let body = format!("body-{}", runtime.state.notes[0].id);
+            let (body, _) = runtime.presented(&body).unwrap();
+            let (card, _) = runtime.presented(&format!("margin-private-{id}")).unwrap();
+            assert!(body[0] >= 252.0 + 55.0, "text starts at {} in {width}", body[0]);
+            assert!(card[0] + card[2] <= width - 31.0, "card is cut off in {width}");
+            assert!(body[0] + body[2] <= card[0] - 35.0, "text meets the card in {width}");
+        }
+    }
+
+    #[test]
+    fn a_single_draft_starts_with_its_title_near_the_top() {
+        let mut runtime = editor();
+        settle(&mut runtime);
+        let title = format!("title-{}", runtime.state.notes[0].id);
+        let (title, _) = runtime.presented(&title).unwrap();
+        assert!((48.0..=60.0).contains(&title[1]), "title starts at {}", title[1]);
+        assert!(runtime.presented("draft-controls").is_none());
+    }
+
+    #[test]
+    fn notices_leave_by_themselves() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            s.set_notice("Exported Letter.pdf");
+            poll_state(s, 10.0, tx);
+            assert!(s.notice.is_some());
+            poll_state(s, 13.0, tx);
+            assert!(s.notice.is_some());
+            poll_state(s, 13.6, tx);
+            assert!(s.notice.is_none());
+        });
+    }
+
+    #[test]
+    fn the_settings_dialog_fits_and_edits_the_draft_only() {
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.theme_override = Some(false);
+        state.open_settings();
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        let (rect, opacity) = runtime.presented("settings-panel").unwrap();
+        assert_eq!(opacity, 1.0);
+        assert!(rect[3] < 760.0, "settings is {} points tall", rect[3]);
+        let tabs_at = runtime.presented("settings-tabs").unwrap().0;
+        click_button(&mut runtime, "settings-panel", "Ask Matilde");
+        settle(&mut runtime);
+        let (rect, _) = runtime.presented("settings-panel").unwrap();
+        assert!(rect[1] + rect[3] < 700.0, "Ask Matilde ends at {}", rect[1] + rect[3]);
+        assert_eq!(runtime.presented("settings-tabs").unwrap().0, tabs_at, "the tabs stay put");
+        click_button(&mut runtime, "settings-panel", "Writing");
+        settle(&mut runtime);
+        click_button(&mut runtime, "settings-panel", "Increase text size");
+        assert_eq!(runtime.state.settings.text_size, 20.0);
+        assert_eq!(runtime.state.prefs.text_size, 19.0, "the draft waits for Save");
+        let switch = runtime
+            .find_by_role_in("settings-panel", "switch", "Check spelling while typing")
+            .expect("spelling switch")
+            .rect;
+        click_at(&mut runtime, switch[0] + switch[2] / 2.0, switch[1] + switch[3] / 2.0);
+        assert!(!runtime.state.settings.spellcheck);
+        click_button(&mut runtime, "settings-panel", "General");
+        settle(&mut runtime);
+        click_button(&mut runtime, "settings-panel", "Dark");
+        assert_eq!(runtime.state.settings.appearance, crate::prefs::Appearance::Dark);
+        click_button(&mut runtime, "settings-panel", "Cancel");
+        assert!(!runtime.state.assist.settings.open);
+    }
+
+    #[test]
+    fn the_rename_dialog_renames_the_note_file() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("Old name.md"), "words").unwrap();
+        let workspace = crate::workspace::Workspace::open(root.path(), store.path()).unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        state.screen = Screen::Editor;
+        state.open_note(0);
+        state.theme_override = Some(false);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, _tx| s.open_rename_note_dialog(0));
+        runtime.update(|s, _tx| *s.library_dialog_name_mut() = TextEdit::new("New name"));
+        settle(&mut runtime);
+        click_button(&mut runtime, "library-dialog-panel", "Rename");
+        assert!(root.path().join("New name.md").exists());
+        assert!(!root.path().join("Old name.md").exists());
+        assert_eq!(runtime.state.notes[runtime.state.active].title.text, "New name");
+        assert!(runtime.state.library.dialog.is_none());
+    }
+
+    #[test]
+    fn first_launch_shows_a_calm_welcome_and_start_writing_opens_the_welcome_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = crate::welcome::welcome_state();
+        state.prefs_path = Some(temp.path().join("rune-preferences.json"));
+        state.default_root = Some(temp.path().join("Matilde"));
+        state.theme_override = Some(false);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        assert!(runtime.presented("welcome-stage").is_some());
+        runtime
+            .find_by_role_in("welcome-body", "button", "Start writing")
+            .expect("start writing");
+        runtime
+            .find_by_role_in("welcome-body", "button", "Choose a folder…")
+            .expect("choose a folder");
+        click_button(&mut runtime, "welcome-body", "Start writing");
+        assert_eq!(runtime.state.screen, Screen::Editor);
+        assert_eq!(runtime.state.notes[0].title.text, crate::workspace::WELCOME_TITLE);
+        assert!(
+            temp.path()
+                .join("Matilde")
+                .join(format!("{}.md", crate::workspace::WELCOME_TITLE))
+                .exists()
+        );
+    }
+
+    #[test]
+    fn folder_menu_and_rename_dialog_open_quietly() {
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.theme_override = Some(false);
+        state.library.folder_menu = Some(library::FolderMenu {
+            folder: "Essays".into(),
+            x: 120.0,
+            y: 220.0,
+        });
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        let (rect, _) = runtime.presented("folder-context-menu").expect("folder menu");
+        assert!(rect[3] < 240.0, "folder menu is {} points tall", rect[3]);
+
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.theme_override = Some(false);
+        state.sidebar_context_menu = Some(SidebarContextMenu { note_index: 0, x: 80.0, y: 200.0 });
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime
+            .find_by_role_in("sidebar-context-menu", "button", "Rename\u{2026}")
+            .expect("rename row");
+        runtime
+            .find_by_role_in("sidebar-context-menu", "button", "Duplicate")
+            .expect("duplicate row");
+
+        runtime.update(|s, _tx| s.open_rename_note_dialog(0));
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.presented("library-dialog-panel").is_some());
+        click_button(&mut runtime, "library-dialog-panel", "Cancel");
+        assert!(runtime.state.library.dialog.is_none());
+    }
+
+    #[test]
+    fn command_comma_opens_settings() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| tx.focus(format!("body-{}", s.notes[0].id), false));
+        settle(&mut runtime);
+        runtime.key(KeyEvent {
+            key: Key::Command(','),
+            mods: rune::Mods { cmd: true, ..rune::Mods::NONE },
+        });
+        settle(&mut runtime);
+        assert!(runtime.state.assist.settings.open);
+        assert!(runtime.presented("settings-panel").is_some());
+    }
+
+    #[test]
+    fn the_sidebar_starts_a_new_note() {
+        let mut runtime = editor();
+        let before = runtime.state.notes.len();
+        click_button(&mut runtime, "sidebar", "New note");
+        assert_eq!(runtime.state.notes.len(), before + 1);
+    }
+
+    #[test]
+    fn the_palette_offers_whats_new_and_updates_only_in_the_app_bundle() {
+        let runtime = editor();
+        let titles: Vec<String> = palette_groups(&runtime.state)
+            .actions
+            .into_iter()
+            .map(|item| item.title)
+            .collect();
+        assert!(titles.iter().any(|title| title == "What's New in Matilde"));
+        // cargo test never runs from the app bundle, so the updater action stays hidden here.
+        assert!(!titles.iter().any(|title| title == "Check for Updates…"));
+        assert!(!updates::available());
+    }
+
+    #[test]
+    fn whats_new_dialog_lists_the_releases_and_switches_between_them() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            tx.animated();
+            s.whats_new.open();
+        });
+        settle(&mut runtime);
+        let (panel, _) = runtime.presented("whats-new-panel").expect("the dialog is open");
+        assert!(panel[2] >= 700.0, "dialog is {} points wide", panel[2]);
+
+        let entries = whats_new::bundled();
+        assert!(entries.len() > 1);
+        let label = |entry: &whats_new::Entry| {
+            format!(
+                "{}, {}, {}",
+                entry.title,
+                entry.version_title(),
+                whats_new::date_text(entry.date)
+            )
+        };
+        runtime
+            .find_by_role_in("whats-new-list", "button", &label(&entries[0]))
+            .expect("the newest release is listed");
+        let second = runtime
+            .find_by_role_in("whats-new-list", "button", &label(&entries[1]))
+            .expect("the next release is listed")
+            .rect;
+        assert_eq!(runtime.state.whats_new.selected_index(), 0);
+        assert!(
+            !runtime
+                .find_all_by_role_in("whats-new-panel", "text", &entries[1].title)
+                .is_empty(),
+            "the page shows the newest release"
+        );
+
+        // Arrow keys walk the releases, and a click picks one directly.
+        press(&mut runtime, Key::Down);
+        assert_eq!(runtime.state.whats_new.selected_index(), 1);
+        press(&mut runtime, Key::Up);
+        assert_eq!(runtime.state.whats_new.selected_index(), 0);
+        click_at(&mut runtime, second[0] + second[2] / 2.0, second[1] + second[3] / 2.0);
+        assert_eq!(runtime.state.whats_new.selected_index(), 1);
+
+        // Escape closes the dialog again.
+        press(&mut runtime, Key::Escape);
+        assert!(!runtime.state.whats_new.open);
+    }
+
+    #[test]
+    fn card_previews_leave_out_images_and_link_addresses() {
+        assert_eq!(
+            plain_preview("A *walk*.\n\n![Icon](.assets/pic.png)\n\nSee [Matilde](https://matilde.page).", 150),
+            "A walk.\n\nSee Matilde."
+        );
+        assert_eq!(plain_preview("- [x] Über [this", 150), "Über [this");
+        assert_eq!(plain_preview("![a](b.png)\nFirst words", 150), "First words");
+        assert_eq!(plain_preview("- [ ] See [é](u)", 150), "See é");
+    }
+
+    // ---- Find, links, images and spelling ------------------------------------------------
+
+    fn cmd_key(runtime: &mut Runtime<State>, key: Key, mods: rune::Mods) {
+        runtime.key(KeyEvent { key, mods });
+        settle(runtime);
+    }
+
+    #[test]
+    fn find_opens_at_the_top_right_and_steps_through_matches() {
+        let filler = "A quiet paragraph about canals and trains.\n\n".repeat(90);
+        let doc = format!("{filler}one needle here, then needle again\n");
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(doc.clone()).with_return_inserts_newline(true);
+        });
+        select(&mut runtime, 20, 28);
+
+        cmd_key(&mut runtime, Key::Command('f'), rune::Mods::CMD);
+        assert!(runtime.state.find.open, "find bar did not open");
+        assert!(runtime.state.find.query.focused, "find query has focus");
+        let bar = runtime.presented("find-bar").expect("find bar is drawn");
+        assert!(bar.0[0] > 500.0, "bar should sit on the right: {:?}", bar.0);
+        assert!(bar.0[1] < 120.0, "bar should sit at the top: {:?}", bar.0);
+        let bar_right = bar.0[0] + bar.0[2];
+        assert!(bar_right > 1100.0, "bar right edge at {bar_right}");
+        // ⌘F prefilled the query from the selection.
+        assert_eq!(runtime.state.find.query.text, doc[20..28].to_string());
+
+        // Typing replaces the prefilled selection and runs the search.
+        runtime.key(KeyEvent { key: Key::Text("needle".into()), mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.find.query.text, "needle");
+        assert_eq!(runtime.state.find.matches.len(), 2);
+        assert_eq!(runtime.state.find.current, 0);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let first = runtime.state.find.matches[0].clone();
+        let last = runtime.state.find.matches[1].clone();
+        assert!(runtime.find("find-current").is_some(), "current highlight is keyed");
+        let rect = runtime.text_range_rects(&body, first.clone());
+        assert!(!rect.is_empty() && rect[0][1] < 820.0 && rect[0][1] > 0.0, "current match scrolled into view: {rect:?}");
+
+        // Return moves to the next match, wrapping; Shift-Return comes back.
+        cmd_key(&mut runtime, Key::Enter, rune::Mods::NONE);
+        assert_eq!(runtime.state.find.current, 1);
+        let rect = runtime.text_range_rects(&body, last.clone());
+        assert!(!rect.is_empty() && rect[0][1] < 820.0 && rect[0][1] > 0.0, "second match scrolled into view: {rect:?}");
+        cmd_key(&mut runtime, Key::Enter, rune::Mods::SHIFT);
+        assert_eq!(runtime.state.find.current, 0);
+        // ⌘G and ⇧⌘G step too.
+        cmd_key(&mut runtime, Key::Command('g'), rune::Mods::CMD);
+        assert_eq!(runtime.state.find.current, 1);
+        cmd_key(&mut runtime, Key::Command('g'), rune::Mods { cmd: true, shift: true, ..rune::Mods::default() });
+        assert_eq!(runtime.state.find.current, 0);
+
+        // The bar's own buttons step and leave typing focus in the query.
+        click_button(&mut runtime, "find-bar", "Next match");
+        assert_eq!(runtime.state.find.current, 1);
+        assert!(runtime.state.find.query.focused, "the query keeps focus after clicking a button");
+        click_button(&mut runtime, "find-bar", "Previous match");
+        assert_eq!(runtime.state.find.current, 0);
+
+        // Escape closes the bar and leaves the selection on the current match.
+        cmd_key(&mut runtime, Key::Escape, rune::Mods::NONE);
+        assert!(!runtime.state.find.open);
+        assert!(runtime.presented("find-bar").is_none());
+        assert_eq!(runtime.state.notes[0].body.range(), (first.start, first.end));
+        assert!(runtime.state.notes[0].body.focused);
+    }
+
+    #[test]
+    fn find_searches_once_per_query_not_every_frame() {
+        let mut runtime = editor();
+        select(&mut runtime, 20, 28);
+        cmd_key(&mut runtime, Key::Command('f'), rune::Mods::CMD);
+        runtime.update(|s, tx| {
+            s.find.query = TextEdit::new("canals");
+            find::refresh(s, tx);
+        });
+        let searches = runtime.state.find.searches;
+        for _ in 0..30 {
+            runtime.frame(1.0 / 60.0);
+        }
+        assert_eq!(runtime.state.find.searches, searches, "frames must reuse the last search");
+        assert!(runtime.state.find.matches.len() > 1);
+    }
+
+    #[test]
+    fn spellcheck_field_menu_toggles_the_setting() {
+        let mut runtime = editor();
+        let text = "hello helo world";
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].private_comments.clear();
+            s.notes[0].reviews.clear();
+        });
+        select(&mut runtime, 6, 6);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let rect = runtime.text_range_rects(&body, 6..10)[0];
+        let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        runtime.pointer_move(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.secondary_down(x, y);
+        runtime.secondary_up(x, y);
+        runtime.frame(1.0 / 60.0);
+        let menu = runtime.popup_menu().expect("right-clicking the body opens its field menu").clone();
+        let toggle = menu.find("spellcheck").expect("the menu has a Spellcheck toggle");
+        assert!(toggle.is_checked(), "spellcheck starts on");
+        runtime.resolve_popup(Some("spellcheck")).expect("toggle spellcheck");
+        runtime.frame(1.0 / 60.0);
+        assert!(!runtime.state.spellcheck);
+        runtime.pointer_move(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.secondary_down(x, y);
+        runtime.secondary_up(x, y);
+        runtime.frame(1.0 / 60.0);
+        let menu = runtime.popup_menu().expect("menu reopens").clone();
+        assert!(!menu.find("spellcheck").expect("toggle still there").is_checked());
+        runtime.resolve_popup(Some("spellcheck")).expect("toggle back");
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.state.spellcheck);
+    }
+
+    #[test]
+    fn cmd_click_opens_web_and_mail_links_only() {
+        let text = "Visit [Matilde](https://matilde.page) or mailto:hi@example.com and [bad](file:///etc/hosts).";
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].private_comments.clear();
+            s.notes[0].reviews.clear();
+        });
+        select(&mut runtime, 0, 0);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let centre = |runtime: &Runtime<State>, part: &str| {
+            let at = text.find(part).unwrap();
+            let rect = runtime.text_range_rects(&body, at..at + part.len())[0];
+            (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+        };
+        let cmd_click = |runtime: &mut Runtime<State>, x: f32, y: f32| {
+            runtime.pointer_move(x, y);
+            runtime.frame(1.0 / 60.0);
+            runtime.physical_input(rune::PhysicalInput::Modifiers(rune::Mods { cmd: true, ..rune::Mods::default() }));
+            runtime.frame(1.0 / 60.0);
+            runtime.pointer_down(x, y);
+            runtime.pointer_up(x, y);
+            settle(runtime);
+            runtime.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
+            runtime.frame(1.0 / 60.0);
+        };
+
+        // A plain click only moves the caret.
+        let (x, y) = centre(&runtime, "Matilde");
+        click_at(&mut runtime, x, y);
+        assert!(runtime.take_url_requests().is_empty(), "a plain click must not open a link");
+
+        // ⌘-click opens the web link.
+        let (x, y) = centre(&runtime, "Matilde");
+        let before = runtime.state.notes[0].body.range();
+        cmd_click(&mut runtime, x, y);
+        assert_eq!(runtime.take_url_requests(), vec!["https://matilde.page".to_string()]);
+        assert_eq!(runtime.state.notes[0].body.range(), before, "⌘-click leaves the caret where it was");
+
+        // ⌘-click on a bare mailto URL opens the mail app.
+        let (x, y) = centre(&runtime, "mailto:hi@example.com");
+        cmd_click(&mut runtime, x, y);
+        assert_eq!(runtime.take_url_requests(), vec!["mailto:hi@example.com".to_string()]);
+
+        // Other schemes are refused.
+        let (x, y) = centre(&runtime, "bad");
+        cmd_click(&mut runtime, x, y);
+        assert!(runtime.take_url_requests().is_empty(), "file: links must not open");
+    }
+
+    #[test]
+    fn cmd_k_edits_a_link_over_selected_words() {
+        let text = "Make these selected words a link.";
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].private_comments.clear();
+            s.notes[0].reviews.clear();
+        });
+        let start = text.find("selected words").unwrap();
+        select(&mut runtime, start, start + "selected words".len());
+        cmd_key(&mut runtime, Key::Command('k'), rune::Mods::CMD);
+        assert!(runtime.state.links.editor.is_some(), "⌘K over words opens the link dialog");
+        assert!(runtime.presented("link-dialog-panel").is_some());
+        assert!(runtime.state.links.editor.as_ref().unwrap().url.focused);
+
+        // An invalid destination shows the hint and keeps the dialog open.
+        runtime.key(KeyEvent { key: Key::Text("not a url".into()), mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        cmd_key(&mut runtime, Key::Enter, rune::Mods::NONE);
+        let editor = runtime.state.links.editor.as_ref().expect("dialog stays open");
+        assert_eq!(editor.error.as_deref(), Some(crate::links::LINK_ERROR));
+
+        runtime.update(|s, _tx| {
+            let editor = s.links.editor.as_mut().unwrap();
+            editor.url = TextEdit::new("https://example.com").with_return_inserts_newline(false);
+            editor.url.focused = true;
+            editor.error = None;
+        });
+        settle(&mut runtime);
+        cmd_key(&mut runtime, Key::Enter, rune::Mods::NONE);
+        assert!(runtime.state.links.editor.is_none());
+        assert_eq!(
+            runtime.state.notes[0].body.text,
+            "Make these [selected words](https://example.com) a link."
+        );
+        assert!(runtime.state.notes[0].body.focused);
+        runtime.update(|s, _tx| s.notes[0].body.undo());
+        assert_eq!(runtime.state.notes[0].body.text, text, "one undo step removes the link");
+
+        // Escape cancels the dialog without touching the writing.
+        select(&mut runtime, start, start + "selected words".len());
+        cmd_key(&mut runtime, Key::Command('k'), rune::Mods::CMD);
+        assert!(runtime.state.links.editor.is_some());
+        cmd_key(&mut runtime, Key::Escape, rune::Mods::NONE);
+        assert!(runtime.state.links.editor.is_none());
+        assert_eq!(runtime.state.notes[0].body.text, text);
+
+        // With nothing selected, ⌘K still opens the command palette.
+        select(&mut runtime, 0, 0);
+        cmd_key(&mut runtime, Key::Command('k'), rune::Mods::CMD);
+        assert!(runtime.state.palette_open);
+        assert!(runtime.state.links.editor.is_none());
+    }
+
+    #[test]
+    fn cmd_k_edits_the_link_the_selection_sits_in() {
+        let text = "See [Matilde](https://old.test) today.";
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].private_comments.clear();
+            s.notes[0].reviews.clear();
+        });
+        let start = text.find("Matilde").unwrap();
+        select(&mut runtime, start + 1, start + 4);
+        cmd_key(&mut runtime, Key::Command('k'), rune::Mods::CMD);
+        let editor = runtime.state.links.editor.as_ref().expect("editing an existing link");
+        assert_eq!(editor.url.text, "https://old.test");
+        assert_eq!(editor.url.range(), (0, "https://old.test".len()));
+        runtime.update(|s, _tx| {
+            let editor = s.links.editor.as_mut().unwrap();
+            editor.url = TextEdit::new("https://new.test");
+            editor.url.focused = true;
+        });
+        settle(&mut runtime);
+        cmd_key(&mut runtime, Key::Enter, rune::Mods::NONE);
+        assert_eq!(runtime.state.notes[0].body.text, "See [Matilde](https://new.test) today.");
+    }
+
+    #[test]
+    fn pasting_a_url_over_selected_words_makes_a_link() {
+        let text = "hello world";
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(text).with_return_inserts_newline(true);
+            s.notes[0].private_comments.clear();
+            s.notes[0].reviews.clear();
+        });
+        select(&mut runtime, 6, 11);
+        runtime.update(|s, tx| {
+            s.notes[0].body.focused = true;
+            tx.focus(format!("body-{}", s.notes[0].id), false);
+        });
+        settle(&mut runtime);
+        runtime.update(|_s, tx| tx.request_paste());
+        let requests = runtime.take_paste_requests();
+        assert_eq!(requests.len(), 1);
+        runtime.complete_paste(requests[0].id, Some(rune::ClipboardContent::new("https://example.com")));
+        settle(&mut runtime);
+        assert_eq!(runtime.state.notes[0].body.text, "hello [world](https://example.com)");
+    }
+
+    // ---- Images --------------------------------------------------------------------------
+
+    fn wait_images(runtime: &mut Runtime<State>) {
+        let start = std::time::Instant::now();
+        loop {
+            runtime.update(|s, _tx| {
+                images::refresh(s);
+            });
+            runtime.frame(1.0 / 60.0);
+            if !images::busy(&runtime.state) || start.elapsed().as_millis() > 5000 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        settle(runtime);
+    }
+
+    fn demo_png(width: u32, height: u32) -> Vec<u8> {
+        rune::encode_png_rgba8(width, height, &vec![190u8; (width * height * 4) as usize]).unwrap()
+    }
+
+    fn workspace_state(root: &std::path::Path, store: &std::path::Path, note: &str, body: &str) -> State {
+        fs::write(root.join(note), body).unwrap();
+        let workspace = crate::workspace::Workspace::open(root, store).unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        state.screen = Screen::Editor;
+        state.active = 0;
+        state.theme_override = Some(false);
+        state
+    }
+
+    #[test]
+    fn images_render_inline_and_reveal_their_markdown_under_the_caret() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".assets")).unwrap();
+        fs::write(root.path().join(".assets/pic.png"), demo_png(120, 60)).unwrap();
+        let body = "First line\n\n![diagram](.assets/pic.png)\n\nLast line\n";
+        let state = workspace_state(root.path(), store.path(), "Note.md", body);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        wait_images(&mut runtime);
+        assert_eq!(images::loaded_count(&runtime.state), 1);
+
+        let note = &runtime.state.notes[0];
+        let body_key = format!("body-{}", note.id);
+        let start = note.body.text.find("![diagram]").unwrap();
+        let image_range = start..start + "![diagram](.assets/pic.png)".len();
+        let marks = note.body.marks().to_vec();
+        assert_eq!(marks.len(), 1, "{marks:?}");
+        assert!(matches!(marks[0].mark, rune::Mark::Pill(ref id) if id == "image:0"), "{:?}", marks[0].mark);
+        assert_eq!(marks[0].range(), image_range);
+
+        // The image line grew to hold the 60-point-tall picture.
+        let image_line = runtime.text_range_rects(&body_key, image_range.clone());
+        assert!(!image_line.is_empty() && image_line[0][3] >= 55.0, "image line {:?}", image_line);
+        let last = note.body.text.find("Last line").unwrap();
+        let with_image_y = runtime.text_range_rects(&body_key, last..last + 4)[0][1];
+        let plain_root = tempfile::tempdir().unwrap();
+        let plain_store = tempfile::tempdir().unwrap();
+        let plain_state = workspace_state(
+            plain_root.path(),
+            plain_store.path(),
+            "Note.md",
+            "First line\n\nLast line\n",
+        );
+        let mut plain = Runtime::new(plain_state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        plain.frame(0.0);
+        let plain_body = format!("body-{}", plain.state.notes[0].id);
+        let plain_last = plain.state.notes[0].body.text.find("Last line").unwrap();
+        let plain_y = plain.text_range_rects(&plain_body, plain_last..plain_last + 4)[0][1];
+        assert!(with_image_y - plain_y > 40.0, "image adds {} points", with_image_y - plain_y);
+
+        // Clicking the image line puts the caret on it and shows the raw Markdown again.
+        let rect = runtime.text_range_rects(&body_key, image_range.clone())[0];
+        click_at(&mut runtime, rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        let (a, b) = runtime.state.notes[0].body.range();
+        assert!(a <= b.max(a) && runtime.state.notes[0].body.focused, "clicking the picture focuses the writing");
+        assert!(
+            runtime.state.notes[0].body.marks().is_empty(),
+            "raw Markdown shows under the caret (caret {a:?})"
+        );
+        let revealed = runtime.text_range_rects(&body_key, image_range.clone());
+        assert!(!revealed.is_empty() && revealed[0][3] < 45.0, "revealed line {:?}", revealed);
+
+        // Moving the caret away brings the image back.
+        runtime.update(|s, _tx| {
+            s.notes[0].body.set_selection(0, 0);
+            images::apply_marks(s);
+        });
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(runtime.state.notes[0].body.marks().len(), 1);
+    }
+
+    #[test]
+    fn missing_and_outside_images_show_a_quiet_placeholder() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("ws");
+        let store = parent.path().join("store");
+        fs::create_dir_all(root.join(".assets")).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        fs::write(parent.path().join("outside.png"), demo_png(4, 4)).unwrap();
+        let body = "Intro\n\n![Missing diagram](.assets/nope.png)\n\n![Outside](../outside.png)\n\n![Remote](https://example.com/x.png)\n";
+        let state = workspace_state(&root, &store, "Note.md", body);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        wait_images(&mut runtime);
+        assert_eq!(images::loaded_count(&runtime.state), 0, "nothing outside the workspace or remote is loaded");
+        let note = &runtime.state.notes[0];
+        let marks = note.body.marks().to_vec();
+        assert_eq!(marks.len(), 3, "{marks:?}");
+        for (mark, id) in marks.iter().zip(0..) {
+            assert!(matches!(&mark.mark, rune::Mark::Pill(name) if name == &format!("placeholder:{id}")), "{:?}", mark.mark);
+        }
+        let alt_start = note.body.text.find("Missing diagram").unwrap();
+        assert_eq!(marks[0].range(), alt_start..alt_start + "Missing diagram".len());
+        let line_start = note.body.text[..alt_start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let full_end = alt_start + "Missing diagram](.assets/nope.png)".len();
+        let conceal = images::conceal_ranges(&runtime.state, Pane::Main);
+        assert!(conceal.contains(&(line_start..alt_start)), "{conceal:?}");
+        assert!(conceal.contains(&(alt_start + "Missing diagram".len()..full_end)), "{conceal:?}");
+        let body_key = format!("body-{}", note.id);
+        assert!(runtime.presented(&body_key).is_some());
+    }
+
+    #[test]
+    fn pasting_an_image_stores_a_png_in_assets_and_undoes_as_one_step() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let state = workspace_state(root.path(), store.path(), "Note.md", "hello");
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, tx| {
+            let id = s.notes[0].id;
+            s.notes[0].body.focused = true;
+            s.notes[0].body.set_caret(5);
+            tx.focus(format!("body-{id}"), false);
+        });
+        settle(&mut runtime);
+        let image = rune::ClipboardImage::from_rgba(8, 4, &[255u8; 8 * 4 * 4]).unwrap();
+        let content = rune::ClipboardContent::new("").with_image(image);
+        runtime.update(|_s, tx| tx.request_paste());
+        let requests = runtime.take_paste_requests();
+        assert_eq!(requests.len(), 1);
+        runtime.complete_paste(requests[0].id, Some(content));
+        runtime.frame(1.0 / 60.0);
+        for _ in 0..600 {
+            runtime.update(|s, tx| {
+                images::poll(s, 0.0, tx);
+            });
+            runtime.frame(1.0 / 60.0);
+            if !images::busy(&runtime.state) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let text = runtime.state.notes[0].body.text.clone();
+        assert!(text.starts_with("hello\n\n![Image](.assets/"), "{text:?}");
+        assert!(text.ends_with(".png)\n\n"), "{text:?}");
+        let reference = text
+            .trim_start_matches("hello\n\n![Image](")
+            .trim_end_matches(")\n\n")
+            .to_string();
+        let path = root.path().join(&reference);
+        let bytes = fs::read(&path).expect("the PNG is written beside the note");
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let name = reference.trim_start_matches(".assets/").trim_end_matches(".png");
+        assert_eq!(name, uuid::Uuid::parse_str(name).unwrap().to_string().to_uppercase());
+        runtime.update(|s, _tx| s.notes[0].body.undo());
+        assert_eq!(runtime.state.notes[0].body.text, "hello", "one undo step removes the image reference");
+    }
+
+    #[test]
+    fn writing_that_goes_on_during_an_image_import_is_never_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let photo = store.path().join("photo.png");
+        fs::write(&photo, demo_png(6, 4)).unwrap();
+        fs::write(root.path().join("Other.md"), "other").unwrap();
+        let mut state = workspace_state(root.path(), store.path(), "Note.md", "old words");
+        state.active = state.notes.iter().position(|note| note.path == "Note.md").unwrap();
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, _tx| {
+            let active = s.active;
+            s.notes[active].body.focused = true;
+            s.notes[active].body.set_selection(0, 9);
+            images::on_drop_files(s, Pane::Main, std::slice::from_ref(&photo));
+            // Typed over the selection, then another note was opened, before the import ended.
+            s.notes[active].body.insert("new words that stay");
+            let other = s.notes.iter().position(|note| note.path == "Other.md").unwrap();
+            s.open_note(other);
+        });
+        for _ in 0..600 {
+            runtime.update(|s, tx| {
+                images::poll(s, 0.0, tx);
+            });
+            if !images::busy(&runtime.state) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let text = |path: &str| {
+            runtime.state.notes.iter().find(|note| note.path == path).unwrap().body.text.clone()
+        };
+        assert!(text("Note.md").starts_with("new words that stay\n\n![Image](.assets/"), "{}", text("Note.md"));
+        assert_eq!(text("Other.md"), "other");
+    }
+
+    #[test]
+    fn dropping_an_image_file_imports_it_and_oversize_pastes_show_the_hint() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let drop_dir = tempfile::tempdir().unwrap();
+        let drop_path = drop_dir.path().join("photo.png");
+        fs::write(&drop_path, demo_png(6, 4)).unwrap();
+        let state = workspace_state(root.path(), store.path(), "Note.md", "start");
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        assert!(images::accepts_drop(std::slice::from_ref(&drop_path)));
+        let txt = drop_dir.path().join("notes.md");
+        fs::write(&txt, "x").unwrap();
+        assert!(!images::accepts_drop(std::slice::from_ref(&txt)));
+
+        runtime.update(|s, _tx| {
+            images::on_drop_files(s, Pane::Main, std::slice::from_ref(&drop_path));
+        });
+        for _ in 0..600 {
+            runtime.update(|s, tx| {
+                images::poll(s, 0.0, tx);
+            });
+            runtime.frame(1.0 / 60.0);
+            if !images::busy(&runtime.state) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let text = runtime.state.notes[0].body.text.clone();
+        assert!(text.starts_with("start\n\n![Image](.assets/"), "{text:?}");
+        assert!(text.ends_with(".png)\n\n"), "{text:?}");
+        runtime.update(|s, _tx| s.notes[0].body.undo());
+        assert_eq!(runtime.state.notes[0].body.text, "start");
+
+        // A clipboard image over 40 megapixels is refused with the Mac app's hint.
+        let mut header = b"\x89PNG\r\n\x1a\n".to_vec();
+        header.extend_from_slice(&13u32.to_be_bytes());
+        header.extend_from_slice(b"IHDR");
+        header.extend_from_slice(&8000u32.to_be_bytes());
+        header.extend_from_slice(&6000u32.to_be_bytes());
+        let huge = rune::ClipboardImage::from_png(header).expect("64 MP clipboard images exist");
+        let content = rune::ClipboardContent::new("").with_image(huge);
+        runtime.update(|s, tx| {
+            let id = s.notes[0].id;
+            s.notes[0].body.focused = true;
+            tx.focus(format!("body-{id}"), false);
+        });
+        settle(&mut runtime);
+        runtime.update(|_s, tx| tx.request_paste());
+        let requests = runtime.take_paste_requests();
+        assert_eq!(requests.len(), 1);
+        runtime.complete_paste(requests[0].id, Some(content));
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(
+            runtime.state.notice.as_ref().map(|n| n.message.as_str()),
+            Some(images::IMAGE_ERROR)
+        );
+        assert!(!images::busy(&runtime.state));
+        assert_eq!(runtime.state.notes[0].body.text, "start", "the oversize image changes nothing");
+    }
+
+    #[test]
+    fn find_works_in_the_comparison_pane_when_it_is_focused() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            for (index, note) in s.notes.iter_mut().enumerate() {
+                note.draft_id = format!("draft-{index}");
+            }
+            assert!(s.open_comparison_for(1));
+        });
+        settle(&mut runtime);
+        let draft = runtime.state.comparison.as_ref().unwrap().draft_id.clone();
+        let cmp_key = format!("comparison-body-{draft}");
+        runtime.update(|_s, tx| {
+            tx.focus(cmp_key.clone(), false);
+        });
+        settle(&mut runtime);
+        assert!(runtime.state.comparison.as_ref().unwrap().body.focused, "comparison body focused");
+        runtime.update(|s, _tx| {
+            let body = &mut s.comparison.as_mut().unwrap().body;
+            let at = body.text.find("smooth").unwrap();
+            body.set_selection(at, at + 6);
+        });
+        cmd_key(&mut runtime, Key::Command('f'), rune::Mods::CMD);
+        assert_eq!(runtime.state.find.pane, Pane::Comparison);
+        assert_eq!(runtime.state.find.query.text, "smooth");
+        assert!(runtime.state.find.matches.len() >= 1, "matches: {:?}", runtime.state.find.matches);
+        let bar = runtime.presented("find-bar").expect("bar over the comparison");
+        let pane = runtime.presented("comparison-pane").unwrap().0;
+        assert!(
+            bar.0[0] >= pane[0] - 0.5 && bar.0[0] + bar.0[2] <= pane[0] + pane[2] + 0.5,
+            "bar {:?} in pane {:?}",
+            bar.0,
+            pane
+        );
+        let match_range = runtime.state.find.matches[0].clone();
+        let rect = runtime.text_range_rects(&cmp_key, match_range.clone());
+        assert!(!rect.is_empty(), "the comparison match is laid out");
+        cmd_key(&mut runtime, Key::Escape, rune::Mods::NONE);
+        let range = runtime.state.find.matches[runtime.state.find.current].clone();
+        assert_eq!(runtime.state.comparison.as_ref().unwrap().body.range(), (range.start, range.end));
+        assert!(runtime.state.comparison.as_ref().unwrap().body.focused);
+    }
+}
