@@ -49,6 +49,35 @@ final class UserCommentStore: ObservableObject {
         comments = anchored
     }
 
+    /// Adds notes collected from margin links that this draft doesn't have yet, matched by
+    /// note id (including archived and detached ones). Returns how many were new. Each note is
+    /// anchored to the current text; a note whose passage is gone stays detached until it returns.
+    func importComments(_ incoming: [UserComment]) -> Int {
+        guard let workspace, let draftID else { return 0 }
+        var known = Set(comments.map(\.id))
+        if let active = try? workspace.userComments(draftID: draftID) { known.formUnion(active.map(\.id)) }
+        if let archived = try? workspace.archivedUserComments(draftID: draftID) { known.formUnion(archived.map(\.id)) }
+        var fresh: [UserComment] = []
+        for raw in incoming where raw.draftID == draftID && !known.contains(raw.id) {
+            guard !raw.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            known.insert(raw.id)
+            var comment = raw
+            comment.location = 0; comment.length = 0
+            if let range = CommentAnchor.relocate(comment, in: body) {
+                comment = CommentAnchor.refreshed(comment, range: range, in: body)
+            }
+            fresh.append(comment)
+        }
+        guard !fresh.isEmpty else { return 0 }
+        do { try workspace.saveUserComments(fresh) }
+        catch {
+            reportError("Notes from the link could not be saved. Your writing is unaffected.")
+            return 0
+        }
+        comments = (comments + fresh).sorted { ($0.location, $0.created) < ($1.location, $1.created) }
+        return fresh.count
+    }
+
     /// Sync changed the database: re-read this draft's comments unless one is being edited.
     func reload() {
         guard activeID == nil, let workspace, let draftID else { return }

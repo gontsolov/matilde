@@ -35,6 +35,13 @@ export async function handle(request: Request, env: Env): Promise<Response> {
     if (counted) record(env.EVENTS, { event: "appcast", ...parseUpdateCheck(request.headers.get("User-Agent")) });
     return redirect(APPCAST_URL);
   }
+  // Shared notes: /r/<shareId> all serve the static reader page (dist/r.html). The share id and
+  // key stay in the URL and are read in the browser; nothing here sees them.
+  if (url.pathname === "/r" || url.pathname.startsWith("/r/")) {
+    url.pathname = "/r";
+    url.search = "";
+    return env.ASSETS.fetch(new Request(url.toString(), request));
+  }
   return env.ASSETS.fetch(request);
 }
 

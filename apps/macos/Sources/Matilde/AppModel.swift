@@ -9,6 +9,9 @@ final class AppModel: ObservableObject {
     let review = WritingReviewModel()
     let comments = UserCommentStore()
     let session = WritingSessionController()
+    /// Margin Links: sharing the open draft for feedback and bringing reader notes into the margin.
+    let marginLinks = MarginLinkModel()
+    @Published var marginLinkVisible = false
     /// The sidebar as it was before a writing session hid it; restored when the session ends.
     private var sidebarBeforeSession: Bool?
     private var sessionObservations: [AnyCancellable] = []
@@ -606,6 +609,11 @@ final class AppModel: ObservableObject {
         if draft.id != active?.id { select(draft) }
         guard active?.id == draft.id else { return }
         self.sheet = sheet
+    }
+    /// Share for Feedback… (File menu, ⌘K palette, floating document menu).
+    func presentMarginLinks() {
+        guard active != nil else { return }
+        marginLinkVisible = true
     }
     func presentFolderSheet(_ sheet: Sheet, folder: String) {
         sheetFolder = folder

@@ -136,6 +136,14 @@ final class SyncCenter: ObservableObject {
         return try? await session.accessToken()
     }
 
+    /// A Margin Links client while this Mac is signed in to Sync; nil when Sync is off or this
+    /// device isn't signed in yet (the sharing sheet then says so and points to Settings → Sync).
+    func shareClient() async -> MarginLinkClient? {
+        guard enabled, phase == .ready else { return nil }
+        guard await session.current != nil else { return nil }
+        return MarginLinkClient(session: session)
+    }
+
     func setServer(_ server: SyncServer) {
         guard server != self.server else { return }
         stopEngine()

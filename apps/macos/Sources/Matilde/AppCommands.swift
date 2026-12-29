@@ -180,6 +180,9 @@ enum AppCommands {
                    title: "Save", enabled: { $0.hasActive }) { actions in actions.model.attempt { try actions.model.flush() } },
         AppCommand("rename", .file, icon: .activeDraft, keywords: "title name file", title: "Rename Document…",
                    enabled: { $0.hasActive }) { $0.model.sheet = .rename },
+        // Margin Links: E2EE human feedback on the open draft (MarginLinkSheet.swift)
+        AppCommand("share-for-feedback", .file, icon: .link, keywords: "margin link share feedback readers comments public link", title: "Share for Feedback…",
+                   enabled: { $0.hasActive && !$0.busy }) { $0.model.presentMarginLinks() },
         // Export and import (DATA-04)
         AppCommand("export-pdf", .file, icon: .fileExport, keywords: "export save print share pdf", title: "Export as PDF…",
                    enabled: { $0.hasActive }) { $0.model.exportActive(.pdf) }.inMenu("PDF…"),

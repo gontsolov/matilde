@@ -27,6 +27,22 @@ export const LIMITS = {
   orphanBlobGraceMs: 7 * 24 * 3600 * 1000,
   unreferencedBlobGraceMs: 30 * 24 * 3600 * 1000,
   supersededObjectGraceMs: 3600 * 1000,
+  /** Margin links (shares): limits for encrypted snapshots and reader comments. */
+  shareMaxCiphertextBytes: 2 * 1024 * 1024,
+  /** Max request body of POST /v1/shares (JSON with base64url ciphertext). */
+  shareMaxRequestBytes: 3 * 1024 * 1024,
+  /** Max decoded ciphertext of one encrypted reader comment. */
+  shareCommentMaxBytes: 16 * 1024,
+  /** Max request body of POST /v1/public/shares/:id/comments. */
+  shareCommentRequestBytes: 24 * 1024,
+  /** Max reader comments per share. */
+  shareMaxCommentsPerShare: 500,
+  /** Reader comments per network (/24 or /48) per hour. */
+  shareCommentsPerIpHour: 30,
+  /** Max links one account can hold at once. */
+  shareMaxPerUser: 200,
+  /** Longest link lifetime: 366 days. */
+  shareMaxLifetimeMs: 366 * 24 * 3600 * 1000,
 } as const;
 
 /** Record types (cleartext envelope). See PROTOCOL.md. */

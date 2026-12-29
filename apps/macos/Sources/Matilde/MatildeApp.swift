@@ -53,6 +53,8 @@ struct MatildeApp: App {
                     item("export-folder")
                 }
                 item("import")
+                Divider()
+                item("share-for-feedback")
             }
             CommandMenu("Writing") {
                 item("command-palette")
@@ -202,6 +204,9 @@ struct ContentView: View {
         .onChange(of: model.session.setupVisible) { _, _ in chrome.reveal() }
         .background { Color.clear.sheet(isPresented: Binding(get: { model.session.weekVisible }, set: { model.session.weekVisible = $0 })) { YourWeekView(controller: model.session).scrollIndicators(.hidden) } }
         .sheet(item: $model.sheet) { kind in DocumentSheet(model: model, kind: kind).scrollIndicators(.hidden) }
+        .sheet(isPresented: $model.marginLinkVisible, onDismiss: { model.marginLinks.reset() }) {
+            MarginLinkSheet(model: model, links: model.marginLinks).scrollIndicators(.hidden)
+        }
         .alert("Matilde", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
         } message: { Text(model.error ?? "") }
@@ -259,6 +264,7 @@ struct ContentView: View {
                     Button("Branch Draft") { model.branch() }
                     Button("Rename…") { model.sheet = .rename }
                     Button("Writing Goal…") { model.sheet = .goal }
+                    Button("Share for Feedback…") { model.presentMarginLinks() }
                     Divider()
                     Menu("Compare Side by Side") {
                         ForEach(model.drafts.filter { $0.id != model.active?.id }) { draft in

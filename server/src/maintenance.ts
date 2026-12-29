@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { cleanupShares } from "./shares/cleanup";
 import { cleanupGrants } from "./mcp/grants";
 import { purgeExpiredKv } from "./mcp/kv";
 
@@ -11,6 +12,8 @@ export async function cleanupDirectory(env: Env, nowMs = Date.now()): Promise<vo
   ]);
   // MCP connections (docs/mcp.md): old audit rows, ended connections, expired OAuth records.
   await cleanupGrants(env, nowMs);
+  // Margin links: delete snapshot blobs of links that expired or were revoked.
+  await cleanupShares(env, nowMs);
   await purgeExpiredKv(env.DB, nowMs);
 }
 
