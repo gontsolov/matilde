@@ -34,6 +34,15 @@ const STASH_WAKE: WakeKey = WakeKey::new(6);
 const SYNC_WAKE: WakeKey = WakeKey::new(7);
 const SESSION_WAKE: WakeKey = WakeKey::new(8);
 const FEEDBACK_WAKE: WakeKey = WakeKey::new(9);
+const NOTICE_WAKE: WakeKey = WakeKey::new(10);
+
+/// A short message at the bottom of the page that leaves by itself.
+pub struct Notice {
+    pub message: String,
+    pub error: bool,
+    /// When it leaves, on the app's own clock; set once it has been seen.
+    until: Option<f64>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -268,8 +277,7 @@ pub struct State {
     pub session: SessionController,
     pub slash: SlashState,
     pub feedback: FeedbackState,
-    pub notice: Option<String>,
-    pub notice_until: f64,
+    pub notice: Option<Notice>,
 }
 
 pub fn body_edit(text: &str) -> TextEdit {
@@ -462,7 +470,6 @@ impl State {
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
             notice: None,
-            notice_until: 0.0,
         }
     }
 
@@ -500,7 +507,6 @@ impl State {
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
             notice: None,
-            notice_until: 0.0,
         }
     }
 
@@ -1211,16 +1217,14 @@ impl State {
         let summary = match exchange::import_items(workspace, paths, "") {
             Ok(summary) => summary,
             Err(error) => {
-                self.notice = Some(format!("Could not import: {error}"));
-                self.notice_until = now_seconds() + 6.0;
+                self.set_error_notice(format!("Could not import: {error}"));
                 return None;
             }
         };
-        self.notice = Some(match summary.detail() {
+        self.set_notice(match summary.detail() {
             Some(detail) => format!("{} {}", summary.message(), detail),
             None => summary.message(),
         });
-        self.notice_until = now_seconds() + 6.0;
         let first = summary.first_draft_id.clone();
         self.reload_from_workspace();
         if let Some(id) = first {
@@ -1247,8 +1251,24 @@ impl State {
     }
 
     pub fn set_notice(&mut self, message: impl Into<String>) {
-        self.notice = Some(message.into());
-        self.notice_until = now_seconds() + 5.0;
+        self.notice = Some(Notice { message: message.into(), error: false, until: None });
+    }
+
+    pub fn set_error_notice(&mut self, message: impl Into<String>) {
+        self.notice = Some(Notice { message: message.into(), error: true, until: None });
+    }
+
+    /// Start the notice's clock the first time it is seen, and take it away when time is up.
+    fn expire_notice(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let Some(notice) = self.notice.as_mut() else { return false };
+        let stay = if notice.error { 7.0 } else { 3.5 };
+        let until = *notice.until.get_or_insert(now + stay);
+        if now >= until {
+            self.notice = None;
+            return true;
+        }
+        tx.wake_at_key(NOTICE_WAKE, until);
+        false
     }
 
     #[allow(dead_code)]
@@ -1411,6 +1431,9 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(deadline) = state.stash_wake_deadline() {
         tx.wake_at_key(STASH_WAKE, deadline);
     }
+    if state.expire_notice(now, tx) {
+        redraw = true;
+    }
     if state.workspace.is_none() {
         return redraw;
     }
@@ -1457,15 +1480,11 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     // Writing session: tick the clock/word tally and keep a once-a-second wake armed.
     if state.session.is_active() {
         tx.wake_at_key(SESSION_WAKE, now + 1.0);
-        if state.tick_writing_session(now) {
+        if state.tick_writing_session(now_seconds()) {
             redraw = true;
         }
     }
 
-    if state.notice.is_some() && now >= state.notice_until {
-        state.notice = None;
-        redraw = true;
-    }
     redraw
 }
 

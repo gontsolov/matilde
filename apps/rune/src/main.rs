@@ -40,7 +40,7 @@ use crate::sync::ui::{sync_overlay, SyncStage};
 use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
 use crate::markdown::style_markdown;
-use crate::model::{Note, Screen, SidebarContextMenu, State, note_title_label, poll_state, sidebar_goal_label};
+use crate::model::{Note, Notice, Screen, SidebarContextMenu, State, note_title_label, poll_state, sidebar_goal_label};
 use crate::theme::{
     BUTTON_MOTION, CARD_MOTION, NEWSREADER_ITALIC, NEWSREADER_ROMAN, Paper, SIDEBAR_MOTION, serif,
     ui_font,
@@ -221,34 +221,59 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(feedback::feedback_modal(s, p, dark));
     }
     if let Some(notice) = &s.notice {
-        root = root.child(notice_toast(notice, p, dark));
+        root = root.child(notice_toast(notice, s.sidebar_open, p));
     }
 
     root
 }
 
-fn notice_toast(message: &str, p: Paper, dark: bool) -> El {
-    let dim = if dark { Color::srgba_u8(0, 0, 0, 70) } else { Color::srgba_u8(56, 36, 18, 120) };
-    col()
+/// A small paper card at the bottom of the page, centred on the writing rather than the window.
+fn notice_toast(notice: &Notice, sidebar_open: bool, p: Paper) -> El {
+    let (glyph, tint): (&'static Icon, Color) = if notice.error {
+        (&icons::ALERT_CIRCLE, p.accent)
+    } else {
+        (&icons::CHECK, p.muted)
+    };
+    row()
         .key("notice-toast")
         .w_full()
         .h_full()
-        .items_center()
-        .justify_end()
-        .pb(34.0)
+        .pl(if sidebar_open { SIDEBAR_WIDTH + 24.0 } else { 24.0 })
+        .pr(24.0)
+        .pb(24.0)
+        .items_end()
+        .justify_center()
         .absolute(0.0, 0.0)
-        .transition(Transition::opacity())
+        .instant_entrances()
+        .instant_changes()
+        .transition(Transition::opacity().combined(Transition::offset(0.0, 6.0)))
         .transition_motion(
-            Curve::tween(0.18, Easing::EASE_OUT),
+            Curve::tween(0.16, Easing::EASE_OUT),
             Curve::tween(0.14, Easing::EASE_IN),
         )
         .child(
-            el()
-                .px(16.0)
+            row()
+                .key("notice-card")
+                .max_w(440.0)
+                .min_w(0.0)
+                .pl(12.0)
+                .pr(16.0)
                 .py(9.0)
-                .radius(999.0)
-                .fill(dim)
-                .child(text(message.to_string()).font(ui_font(12.5, 500.0)).color(p.button_ink)),
+                .gap(8.0)
+                .center_y()
+                .radius(ui::RADIUS_LG)
+                .fill(p.card)
+                .border(1.0, p.ink.alpha(0.10))
+                .shadow(3.0, 12.0, p.shadow.alpha(0.10))
+                .child(icon(glyph, 15.0).color(tint))
+                .child(
+                    text(notice.message.clone())
+                        .font(ui_font(12.5, 500.0))
+                        .color(p.ink)
+                        .min_w(0.0)
+                        .wrap()
+                        .max_lines(2),
+                ),
         )
 }
 
@@ -462,15 +487,39 @@ fn editor_view(s: &State, cx: &Cx<State>, p: Paper) -> El {
     screen
 }
 
+const SIDEBAR_WIDTH: f32 = 252.0;
+
 fn sidebar_view(s: &State, p: Paper) -> El {
     let active_family = s
         .notes
         .get(s.active)
         .map(|note| note.family_key())
         .unwrap_or_default();
-    let sidebar_w = if s.sidebar_open { 252.0 } else { 0.0 };
+    let sidebar_w = if s.sidebar_open { SIDEBAR_WIDTH } else { 0.0 };
     let mut sidebar_list = col().w_full().gap(2.0).px(8.0).pt(4.0).pb(16.0);
-    sidebar_list = sidebar_list.child(sidebar_home_row(s.screen == Screen::Home, p));
+    sidebar_list = sidebar_list
+        .child(sidebar_nav_row(
+            "sb-home",
+            &icons::HOME,
+            "Home",
+            "",
+            s.screen == Screen::Home,
+            p,
+            |s, _tx| s.go_home(),
+        ))
+        .child(sidebar_nav_row(
+            "sb-new-note",
+            &icons::EDIT,
+            "New note",
+            "⌘N",
+            false,
+            p,
+            |s, tx| {
+                s.sidebar_focused = true;
+                s.create_note(tx);
+                tx.instant();
+            },
+        ));
     sidebar_list = sidebar_list.child(
         row()
             .w_full()
@@ -484,19 +533,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                     .font(ui_font(11.0, 600.0))
                     .color(p.muted)
                     .grow(1.0),
-            )
-            .child(icon_button(
-                &icons::EDIT,
-                "New note · ⌘N",
-                28.0,
-                18.0,
-                p,
-                |s, tx| {
-                    s.sidebar_focused = true;
-                    s.create_note(tx);
-                    tx.instant();
-                },
-            )),
+            ),
     );
     for folder in &s.folders {
         let is_root = folder.is_empty();
@@ -565,24 +602,6 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                 .font(ui_font(12.0, 500.0))
                 .color(p.muted),
         );
-    let feedback_button = el()
-        .key("sidebar-feedback")
-        .h(28.0)
-        .px(7.0)
-        .center_y()
-        .radius(7.0)
-        .hover(p.ink.alpha(0.06))
-        .press_scale(0.97)
-        .motion(BUTTON_MOTION)
-        .cursor(Cursor::Pointer)
-        .label("Send Feedback…")
-        .help("Send Feedback…")
-        .on_press(|s: &mut State, _tx: &mut Tx| s.open_feedback())
-        .child(
-            text("Feedback")
-                .font(ui_font(12.0, 500.0))
-                .color(p.muted),
-        );
     let sidebar_footer = row()
         .key("sidebar-footer")
         .w_full()
@@ -590,18 +609,19 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         .px(10.0)
         .center_y()
         .justify_between()
-        .child(
-            row()
-                .key("sidebar-left-actions")
-                .center_y()
-                .gap(2.0)
-                .child(settings_button)
-                .child(feedback_button),
-        )
+        .child(settings_button)
         .child(
             row()
                 .center_y()
                 .gap(2.0)
+                .child(icon_button(
+                    &icons::MESSAGE_2,
+                    "Send Feedback…",
+                    28.0,
+                    15.5,
+                    p,
+                    |s, _tx| s.open_feedback(),
+                ))
                 .child(icon_button(
                     &icons::CLOUD_LOCK,
                     "Cloud Sync",
@@ -1186,6 +1206,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     let mut writing_column = col()
         .w_full()
         .max_w(640.0)
+        // Gives way to the cards instead of pushing the page past its own edges.
+        .shrink()
         // The page glides aside when the first comment needs the margin, and back when the last
         // one goes. Only the column moves; everything on it stays put while you type.
         .frame_motion(rune::Curve::tween(0.24, rune::Easing::EASE_IN_OUT))
@@ -1203,16 +1225,18 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .child(body_input.instant_changes());
 
     let split = s.comparison.is_some();
+    let has_margin = !split && comments::has_margin_items(s, active_idx);
     let mut page_group = row()
         .key("page-group")
         .w_full()
         .justify_center()
         .items_start()
-        .px(if split { 20.0 } else { 36.0 })
+        .pl(if split { 32.0 } else { 56.0 })
+        .pr(if split || has_margin { 32.0 } else { 56.0 })
         .gap(36.0)
         .child(writing_column);
 
-    if !split && comments::has_margin_items(s, active_idx) {
+    if has_margin {
         page_group = page_group.child(comments::margin_column(s, cx, active_idx, p));
     }
 
@@ -1383,9 +1407,18 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     stage
 }
 
-fn sidebar_home_row(selected: bool, p: Paper) -> El {
-    row()
-        .key("sb-home")
+fn sidebar_nav_row(
+    key: &'static str,
+    glyph: &'static Icon,
+    label: &'static str,
+    shortcut: &'static str,
+    selected: bool,
+    p: Paper,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let color = if selected { p.ink } else { p.muted };
+    let mut nav = row()
+        .key(key)
         .w_full()
         .h(30.0)
         .px(8.0)
@@ -1399,16 +1432,23 @@ fn sidebar_home_row(selected: bool, p: Paper) -> El {
         })
         .hover(p.ink.alpha(0.045))
         .cursor(Cursor::Pointer)
-        .on_press(|s: &mut State, _tx: &mut Tx| s.go_home())
+        .label(label)
+        .on_press(on_press)
+        .child(icon(glyph, 18.0).color(color))
         .child(
-            icon(&icons::HOME, 18.0)
-                .color(if selected { p.ink } else { p.muted }),
-        )
-        .child(
-            text("Home")
+            text(label)
                 .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
-                .color(if selected { p.ink } else { p.muted }),
-        )
+                .color(color)
+                .grow(1.0),
+        );
+    if !shortcut.is_empty() {
+        nav = nav.child(
+            text(shortcut)
+                .font(ui_font(11.0, 400.0))
+                .color(p.muted.alpha(0.6)),
+        );
+    }
+    nav
 }
 
 fn icon_button(
@@ -2052,12 +2092,12 @@ fn start_export(s: &mut State, format: ExportFormat, tx: &mut Tx) {
                             .to_string();
                         s.set_notice(format!("Exported {name}"));
                     }
-                    Err(error) => s.set_notice(format!("Could not export: {error}")),
+                    Err(error) => s.set_error_notice(format!("Could not export: {error}")),
                 },
-                None => s.set_notice("There is no active note to export."),
+                None => s.set_error_notice("There is no active note to export."),
             },
             Ok(None) => {}
-            Err(error) => s.set_notice(format!("Export is unavailable: {error}")),
+            Err(error) => s.set_error_notice(format!("Export is unavailable: {error}")),
         }
         tx.instant();
     });
@@ -2076,7 +2116,7 @@ fn start_import_files(tx: &mut Tx) {
                 s.import_paths(&paths);
             }
             Ok(None) => {}
-            Err(error) => s.set_notice(format!("Import is unavailable: {error}")),
+            Err(error) => s.set_error_notice(format!("Import is unavailable: {error}")),
         }
         tx.instant();
     });
@@ -2094,7 +2134,7 @@ fn start_import_folder(tx: &mut Tx) {
                 s.import_paths(&[path]);
             }
             Ok(None) => {}
-            Err(error) => s.set_notice(format!("Import is unavailable: {error}")),
+            Err(error) => s.set_error_notice(format!("Import is unavailable: {error}")),
         }
         tx.instant();
     });
@@ -2907,5 +2947,45 @@ mod surface_tests {
         assert!(runtime.state.notes[0].body.text.contains("- [x] Cool"));
         click_at(&mut runtime, hit[0] + 13.0, hit[1] + 13.0);
         assert_eq!(runtime.state.notes[0].body.text, text);
+    }
+
+    #[test]
+    fn the_text_keeps_its_left_margin_beside_comments_in_any_window() {
+        for width in [940.0, 1100.0, 1240.0, 1300.0, 1700.0] {
+            let mut runtime = editor();
+            runtime.set_viewport((width, 820.0), 1.0);
+            let mut added = None;
+            runtime.update(|s, _tx| added = s.add_private_comment_range(20..40));
+            let id = added.unwrap();
+            settle(&mut runtime);
+            let body = format!("body-{}", runtime.state.notes[0].id);
+            let (body, _) = runtime.presented(&body).unwrap();
+            let (card, _) = runtime.presented(&format!("margin-private-{id}")).unwrap();
+            assert!(body[0] >= 252.0 + 55.0, "text starts at {} in {width}", body[0]);
+            assert!(card[0] + card[2] <= width - 31.0, "card is cut off in {width}");
+            assert!(body[0] + body[2] <= card[0] - 35.0, "text meets the card in {width}");
+        }
+    }
+
+    #[test]
+    fn notices_leave_by_themselves() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| {
+            s.set_notice("Exported Letter.pdf");
+            poll_state(s, 10.0, tx);
+            assert!(s.notice.is_some());
+            poll_state(s, 13.0, tx);
+            assert!(s.notice.is_some());
+            poll_state(s, 13.6, tx);
+            assert!(s.notice.is_none());
+        });
+    }
+
+    #[test]
+    fn the_sidebar_starts_a_new_note() {
+        let mut runtime = editor();
+        let before = runtime.state.notes.len();
+        click_button(&mut runtime, "sidebar", "New note");
+        assert_eq!(runtime.state.notes.len(), before + 1);
     }
 }
