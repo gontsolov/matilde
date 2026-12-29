@@ -350,7 +350,7 @@ pub fn segmented_control(
         .gap(2.0)
         .radius(RADIUS_LG)
         .fill(p.ink.alpha(0.055))
-        .border(1.0, p.hairline.alpha(0.6));
+        .border(1.0, p.hairline);
     for (index, label) in options.iter().enumerate() {
         let choose = on_select.clone();
         let is_selected = index == selected;

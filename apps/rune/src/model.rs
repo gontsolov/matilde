@@ -225,6 +225,14 @@ impl Note {
     }
 }
 
+/// Window-point anchor for the sidebar note right-click context menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarContextMenu {
+    pub note_index: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
 pub struct State {
     pub screen: Screen,
     pub active: usize,
@@ -233,6 +241,7 @@ pub struct State {
     pub collapsed_folders: HashSet<String>,
     pub hover_folder: Option<String>,
     pub sidebar_focused: bool,
+    pub sidebar_context_menu: Option<SidebarContextMenu>,
     pub switcher_open: bool,
     pub assist_menu_open: bool,
     pub more_menu_open: bool,
@@ -428,6 +437,7 @@ impl State {
             collapsed_folders: HashSet::new(),
             hover_folder: None,
             sidebar_focused: false,
+            sidebar_context_menu: None,
             switcher_open: false,
             assist_menu_open: false,
             more_menu_open: false,
@@ -465,6 +475,7 @@ impl State {
             collapsed_folders: HashSet::new(),
             hover_folder: None,
             sidebar_focused: false,
+            sidebar_context_menu: None,
             switcher_open: false,
             assist_menu_open: false,
             more_menu_open: false,
@@ -567,6 +578,7 @@ impl State {
             self.switcher_open = false;
             self.assist_menu_open = false;
             self.more_menu_open = false;
+            self.sidebar_context_menu = None;
             self.toolbar_dimmed = false;
             self.assist_bind_active();
             self.stash_bind_active();
@@ -587,6 +599,7 @@ impl State {
         self.switcher_open = false;
         self.assist_menu_open = false;
         self.more_menu_open = false;
+        self.sidebar_context_menu = None;
         self.toolbar_dimmed = false;
         if let Some(session) = self.session.active.as_mut() {
             session.pause(now_seconds());
@@ -720,8 +733,13 @@ impl State {
     /// Move the active family's notes in this folder to another folder. Draft IDs,
     /// metadata and snapshots stay intact; existing files are never overwritten.
     pub fn move_active_to_folder(&mut self, folder: &str) -> bool {
+        self.move_note_to_folder(self.active, folder)
+    }
+
+    /// Move the family containing `index` in its current folder to `folder`.
+    pub fn move_note_to_folder(&mut self, index: usize, folder: &str) -> bool {
         self.flush_active();
-        let Some(note) = self.notes.get(self.active) else {
+        let Some(note) = self.notes.get(index) else {
             return false;
         };
         let family = note.family_key();
@@ -756,18 +774,34 @@ impl State {
             }
         }
         self.collapsed_folders.remove(folder);
+        self.sidebar_context_menu = None;
         true
     }
 
     /// Move the active note's Markdown file to native Trash. Children survive and stay
     /// in the workspace; snapshots are untouched.
     pub fn trash_active(&mut self) -> bool {
-        if self.active >= self.notes.len() {
+        self.trash_note(self.active)
+    }
+
+    /// Move the note at `index` to native Trash without requiring it to be active first.
+    /// Children survive and stay in the workspace; snapshots are untouched.
+    pub fn trash_note(&mut self, index: usize) -> bool {
+        if index >= self.notes.len() {
             return false;
         }
-        self.flush_active();
-        self.close_comparison();
-        let draft_id = self.notes[self.active].draft_id.clone();
+        let removing_active = index == self.active;
+        if removing_active {
+            self.flush_active();
+            self.close_comparison();
+        } else if self
+            .comparison
+            .as_ref()
+            .is_some_and(|c| c.draft_id == self.notes[index].draft_id)
+        {
+            self.close_comparison();
+        }
+        let draft_id = self.notes[index].draft_id.clone();
         if draft_id.is_empty() {
             return false;
         }
@@ -786,8 +820,7 @@ impl State {
             eprintln!("Matilde: could not move note to Trash: {error}");
             return false;
         }
-        let removed = self.active;
-        self.notes.remove(removed);
+        self.notes.remove(index);
         for note in &mut self.notes {
             if note.parent.as_deref() == Some(draft_id.as_str()) {
                 note.parent = draft.parent.clone();
@@ -796,28 +829,37 @@ impl State {
         self.switcher_open = false;
         self.assist_menu_open = false;
         self.more_menu_open = false;
+        self.sidebar_context_menu = None;
         self.toolbar_dimmed = false;
         if self.notes.is_empty() {
             self.active = 0;
             self.screen = Screen::Home;
-        } else {
-            self.active = removed.min(self.notes.len() - 1);
-            self.screen = Screen::Editor;
+            self.assist_bind_active();
+            self.stash_bind_active();
+        } else if removing_active {
+            self.active = index.min(self.notes.len() - 1);
+            self.assist_bind_active();
+            self.stash_bind_active();
+        } else if index < self.active {
+            self.active -= 1;
         }
-        self.assist_bind_active();
-        self.stash_bind_active();
         true
     }
 
     /// Snapshot the active draft, create a uniquely named sibling branch, and open it.
     pub fn branch_active(&mut self) -> Option<usize> {
+        self.branch_note(self.active)
+    }
+
+    /// Snapshot the draft at `index`, create a uniquely named sibling branch, and open it.
+    pub fn branch_note(&mut self, index: usize) -> Option<usize> {
         self.flush_active();
         self.close_comparison();
-        let draft_id = self.notes.get(self.active)?.draft_id.clone();
+        let draft_id = self.notes.get(index)?.draft_id.clone();
         if draft_id.is_empty() {
             return None;
         }
-        let body = self.notes[self.active].body.text.clone();
+        let body = self.notes[index].body.text.clone();
         let workspace = self.workspace.as_ref()?;
         let source = workspace.draft(&draft_id).ok().flatten()?;
         let child = match workspace.branch(&source, &body) {
@@ -845,11 +887,38 @@ impl State {
         self.switcher_open = false;
         self.assist_menu_open = false;
         self.more_menu_open = false;
+        self.sidebar_context_menu = None;
         self.toolbar_dimmed = false;
         self.collapsed_folders.remove(&folder);
         self.assist_bind_active();
         self.stash_bind_active();
         Some(id)
+    }
+
+    /// Absolute filesystem path for the note at `index`, when backed by a workspace.
+    pub fn note_full_path(&self, index: usize) -> Option<String> {
+        let note = self.notes.get(index)?;
+        let workspace = self.workspace.as_ref()?;
+        let path = workspace.url(&note.path).ok()?;
+        Some(path.to_string_lossy().into_owned())
+    }
+
+    /// Reveal the note's Markdown file in the native file manager.
+    pub fn reveal_note_in_finder(&self, index: usize) {
+        let Some(path) = self.note_full_path(index) else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open")
+                .arg("-R")
+                .arg(&path)
+                .spawn();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = path;
+        }
     }
 
     /// Synchronously write pending edits for the active note. Returns true when something
@@ -1736,5 +1805,44 @@ mod tests {
             state.notes[original_index].family,
             state.notes[branch_index].family
         );
+    }
+
+    #[test]
+    fn sidebar_context_actions_target_any_note_without_losing_active() {
+        let root = tempdir().unwrap();
+        let store = tempdir().unwrap();
+        std::fs::create_dir(root.path().join("Archive")).unwrap();
+        let workspace = Workspace::open(root.path(), store.path()).unwrap();
+        let first = workspace.create("First", "", "", "hello").unwrap();
+        let _second = workspace.create("Second", "", "", "").unwrap();
+
+        let mut state = State::loaded(workspace).unwrap();
+        // Focus First as active, then act on the empty Second note via index.
+        let first_idx = state
+            .notes
+            .iter()
+            .position(|n| n.draft_id == first.id)
+            .unwrap();
+        state.open_note(first_idx);
+        let second_idx = state
+            .notes
+            .iter()
+            .position(|n| n.draft_id != first.id)
+            .unwrap();
+
+        state.sidebar_context_menu = Some(SidebarContextMenu {
+            note_index: second_idx,
+            x: 120.0,
+            y: 180.0,
+        });
+        assert!(state.move_note_to_folder(second_idx, "Archive"));
+        assert_eq!(state.notes[second_idx].folder, "Archive");
+        assert!(state.sidebar_context_menu.is_none());
+        assert_eq!(state.notes[state.active].draft_id, first.id);
+
+        // Branching an inactive note creates a branch and opens it.
+        let branched_id = state.branch_note(second_idx).unwrap();
+        assert_eq!(state.notes[state.active].id, branched_id);
+        assert_eq!(state.notes[state.active].folder, "Archive");
     }
 }

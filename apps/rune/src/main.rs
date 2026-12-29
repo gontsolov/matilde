@@ -27,9 +27,9 @@ mod workspace;
 
 use rune::text::FontFace;
 use rune::{
-    App, AppSpec, Color, Curve, Cursor, Cx, Easing, El, FileDialogOptions, Icon, Key, KeyEvent,
-    ScrollFade, ScrollSpec, TextEdit, Titlebar, Transition, Tx, col, el, icon, row, text,
-    text_input,
+    Align, App, AppSpec, Color, Curve, Cursor, Cx, Easing, El, FileDialogOptions, Icon, Key,
+    KeyEvent, PointerPress, ScrollFade, ScrollSpec, Side, TextEdit, Titlebar, Transition, Tx, col,
+    el, icon, row, text, text_input,
 };
 
 use crate::comments::MarginKey;
@@ -39,7 +39,7 @@ use crate::sync::ui::{sync_overlay, SyncStage};
 use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
 use crate::markdown::style_markdown;
-use crate::model::{Note, Screen, State, note_title_label, poll_state, sidebar_goal_label};
+use crate::model::{Note, Screen, SidebarContextMenu, State, note_title_label, poll_state, sidebar_goal_label};
 use crate::theme::{
     BUTTON_MOTION, CARD_MOTION, NEWSREADER_ITALIC, NEWSREADER_ROMAN, Paper, SIDEBAR_MOTION, serif,
     ui_font,
@@ -51,6 +51,7 @@ fn open_palette(s: &mut State) {
     s.palette_query = TextEdit::new("");
     s.palette_selection = 0;
     s.sidebar_focused = false;
+    s.sidebar_context_menu = None;
 }
 
 fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -71,6 +72,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if ev.is_command('a') && ev.mods.shift {
             s.ask_matilde_shortcut(tx);
+            return true;
+        }
+        if ev.is_command('b') && ev.mods.shift {
+            s.branch_active();
             return true;
         }
     }
@@ -117,6 +122,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
+        if s.sidebar_context_menu.is_some() {
+            s.sidebar_context_menu = None;
+            return true;
+        }
         if s.feedback.open {
             s.feedback.dismiss();
             return true;
@@ -167,6 +176,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Floating editor chrome: the selection pill and slash menu are overlay layers anchored to
     // the live caret/selection rectangles in window points, so they never shift the writing.
     let modal_open = s.palette_open
+        || s.sidebar_context_menu.is_some()
         || s.feedback.open
         || s.assist.settings.open
         || s.assist.history_open
@@ -181,6 +191,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
 
+    if let Some(menu) = s.sidebar_context_menu {
+        if menu.note_index < s.notes.len() {
+            root = root.child(sidebar_context_menu_overlay(s, menu, p));
+        }
+    }
     if s.palette_open {
         root = root.child(palette_overlay(s, p, dark));
     }
@@ -569,7 +584,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         .px(10.0)
         .center_y()
         .justify_between()
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline.alpha(0.75))
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline)
         .child(
             row()
                 .key("sidebar-left-actions")
@@ -757,10 +772,25 @@ fn sidebar_family_row(
         .hover(p.ink.alpha(0.045))
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.sidebar_context_menu = None;
             s.sidebar_focused = true;
             s.open_note(index);
+            // Release any focused editor field so ⌘⌫ targets the sidebar selection.
+            tx.blur();
             // Note switches snap immediately, like the Mac app: no crossfade or layout glide.
             tx.instant();
+        })
+        .on_secondary_press(move |s: &mut State, pt: PointerPress, tx: &mut Tx| {
+            s.sidebar_focused = true;
+            s.assist_menu_open = false;
+            s.more_menu_open = false;
+            s.switcher_open = false;
+            s.sidebar_context_menu = Some(SidebarContextMenu {
+                note_index: index,
+                x: pt.x,
+                y: pt.y,
+            });
+            tx.blur();
         })
         .child(title_row)
         .child(
@@ -782,6 +812,139 @@ fn sidebar_family_row(
                         .color(p.muted),
                 ),
         )
+}
+
+fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -> El {
+    let target = menu.note_index;
+    let note = &s.notes[target];
+    let selected = s.screen == Screen::Editor && target == s.active;
+    let current_folder = note.folder.clone();
+    let full_path = s.note_full_path(target);
+
+    let mut card = ui::popover_card(224.0, p)
+        .key("sidebar-context-menu")
+        .on_press(|_s: &mut State, _tx: &mut Tx| {})
+        .child(ui::menu_row(
+            "Branch Draft",
+            if selected { "⇧⌘B" } else { "" },
+            false,
+            p,
+            move |s, _tx| {
+                s.sidebar_context_menu = None;
+                s.branch_note(target);
+            },
+        ));
+
+    if s.screen == Screen::Editor && target != s.active {
+        card = card.child(ui::menu_row(
+            "Compare Side by Side",
+            "",
+            false,
+            p,
+            move |s, _tx| {
+                s.sidebar_context_menu = None;
+                s.open_comparison_for(target);
+            },
+        ));
+    }
+
+    let move_targets: Vec<String> = s
+        .folders
+        .iter()
+        .filter(|folder| folder.as_str() != current_folder.as_str())
+        .cloned()
+        .collect();
+    if !move_targets.is_empty() {
+        card = card
+            .child(ui::menu_divider(p))
+            .child(ui::menu_section_header("MOVE TO", p));
+        for dest in move_targets {
+            let label = if dest.is_empty() {
+                "Documents".to_string()
+            } else {
+                dest.clone()
+            };
+            card = card.child(ui::menu_row(
+                &label,
+                "",
+                false,
+                p,
+                move |s, _tx| {
+                    s.sidebar_context_menu = None;
+                    s.move_note_to_folder(target, &dest);
+                },
+            ));
+        }
+    }
+
+    card = card.child(ui::menu_divider(p));
+    #[cfg(target_os = "macos")]
+    if full_path.is_some() {
+        card = card.child(ui::menu_row(
+            "Show in Finder",
+            "",
+            false,
+            p,
+            move |s, _tx| {
+                s.sidebar_context_menu = None;
+                s.reveal_note_in_finder(target);
+            },
+        ));
+    }
+    card = card.child(ui::menu_row(
+        "Copy Markdown",
+        "",
+        false,
+        p,
+        move |s, tx| {
+            s.sidebar_context_menu = None;
+            if let Some(note) = s.notes.get(target) {
+                tx.copy(note.body.text.clone());
+                s.set_notice("Copied Markdown");
+            }
+        },
+    ));
+    if let Some(path) = full_path {
+        card = card.child(ui::menu_row(
+            "Copy Path",
+            "",
+            false,
+            p,
+            move |s, tx| {
+                s.sidebar_context_menu = None;
+                tx.copy(path.clone());
+                s.set_notice("Copied path");
+            },
+        ));
+    }
+
+    card = card.child(ui::menu_divider(p)).child(ui::menu_row(
+        "Move to Trash",
+        if selected { "⌘⌫" } else { "" },
+        true,
+        p,
+        move |s, _tx| {
+            s.sidebar_context_menu = None;
+            s.trash_note(target);
+        },
+    ));
+
+    let positioned = card
+        .anchored_rect([menu.x, menu.y, 1.0, 1.0], Side::Bottom, Align::Start, 0.0)
+        .anchored_in("root")
+        .anchored_margin(8.0);
+
+    el().key("sidebar-context-backdrop")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|s: &mut State, _tx: &mut Tx| {
+            s.sidebar_context_menu = None;
+        })
+        .on_secondary_press(|s: &mut State, _pt: PointerPress, _tx: &mut Tx| {
+            s.sidebar_context_menu = None;
+        })
+        .child(positioned)
 }
 
 fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El {
@@ -2482,6 +2645,7 @@ fn main() {
             }),
         ],
         poll: Some(poll_state),
+        on_key: Some(handle_global_key),
         ..AppSpec::new("Matilde (Rune)", (1240.0, 820.0), init_state, view)
     };
 
