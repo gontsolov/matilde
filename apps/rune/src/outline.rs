@@ -95,6 +95,11 @@ fn current(outline: &OutlineState, note: &str, tops: &[f32]) -> Option<usize> {
     }
 }
 
+/// Offset, furthest offset and height of the page's scroll area, as last reported.
+pub fn page_scroll(s: &State) -> [f32; 3] {
+    s.outline.scroll
+}
+
 /// Follow the page's scroll. True when another heading became the current one.
 pub fn scrolled(s: &mut State, note: &str, tops: &[f32], at: &ScrollPos) -> bool {
     let before = current(&s.outline, note, tops);

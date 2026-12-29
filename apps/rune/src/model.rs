@@ -283,6 +283,7 @@ pub struct State {
     /// How far the top bar's title has come in, 0 to 1; follows the scroll exactly.
     pub title_progress: rune::Live<f32>,
     pub outline: crate::outline::OutlineState,
+    pub proof: crate::proof::ProofState,
     pub comparison: Option<Comparison>,
     pub sidebar_open: bool,
     #[allow(dead_code)]
@@ -497,6 +498,7 @@ impl State {
             title_scrolled: false,
             title_progress: rune::Live::new(0.0),
             outline: Default::default(),
+            proof: crate::proof::ProofState::default(),
             comparison: None,
             sidebar_open: true,
             margin_open: true,
@@ -551,6 +553,7 @@ impl State {
             title_scrolled: false,
             title_progress: rune::Live::new(0.0),
             outline: Default::default(),
+            proof: crate::proof::ProofState::default(),
             comparison: None,
             sidebar_open: true,
             margin_open: true,
@@ -1774,6 +1777,9 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         redraw = true;
     }
     if crate::find::refresh(state, tx) {
+        redraw = true;
+    }
+    if crate::proof::poll(state, now, tx) {
         redraw = true;
     }
     if crate::images::poll(state, now, tx) {
