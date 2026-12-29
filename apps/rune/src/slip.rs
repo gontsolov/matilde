@@ -937,7 +937,7 @@ pub fn home_slips(s: &State, p: Paper) -> Option<El> {
     let dark = p.bg.luminance() < 0.4;
     let tones = slip_paper(dark);
     let rotations = [-0.022, 0.013, -0.008];
-    let mut stack = col().w_full().items_end().gap(-9.0);
+    let mut stack = col().w_full().items_end().gap(10.0);
     for (index, slip) in s.slips.items.iter().take(3).enumerate() {
         let excerpt = slip.excerpt(64);
         let card = el()

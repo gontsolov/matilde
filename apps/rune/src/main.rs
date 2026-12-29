@@ -30,6 +30,7 @@ mod sessions;
 mod keychain;
 mod model;
 mod outline;
+mod proof;
 mod prefs;
 mod ribbon;
 mod settings;
@@ -82,6 +83,7 @@ pub(crate) fn open_palette(s: &mut State) {
 /// Whether a dialog, the palette or a context menu covers the page.
 fn modal_open(s: &State) -> bool {
     s.palette_open
+        || s.proof.open
         || s.links.editor.is_some()
         || s.sidebar_context_menu.is_some()
         || s.library.dialog.is_some()
@@ -96,6 +98,9 @@ fn modal_open(s: &State) -> bool {
 }
 
 fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.proof.open && proof::handle_key(s, ev, tx) {
+        return true;
+    }
     if should_trash_on_shortcut(ev, s.sidebar_focused && !modal_open(s)) {
         if s.screen == Screen::Editor {
             s.trash_active();
@@ -114,7 +119,11 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == Screen::Welcome {
         return false;
     }
-    if s.screen == Screen::Editor && !s.palette_open {
+    if s.screen == Screen::Editor && !s.palette_open && !s.proof.open {
+        if ev.is_command('p') && ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !modal_open(s) {
+            proof::open(s, tx);
+            return true;
+        }
         if ev.is_command('j') && ev.mods.shift {
             s.stash_toggle(tx);
             return true;
@@ -306,6 +315,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(menu) = slash::floating_menu(s, cx, p) {
             root = root.child(menu);
         }
+    }
+
+    if s.proof.open {
+        root = root.child(proof::overlay(s, cx, p, dark));
     }
 
     if let Some(menu) = s.sidebar_context_menu {
@@ -1472,7 +1485,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .chain(outline::marker_highlights(&body_key, &styled.headings))
                 .chain(gaps::highlights(&body_key, &styled.gaps, p))
                 .chain(images::selection_markers(s, Pane::Main))
-                .chain(find::highlights(s, Pane::Main, p)),
+                .chain(find::highlights(s, Pane::Main, p))
+                .chain(proof::reveal_highlights(s, active_note.id)),
         )
         .w_full()
         .min_h(520.0)
@@ -2031,6 +2045,10 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
             s.add_comment_shortcut(tx);
         }))
         .child(ui::menu_row(ribbon::menu_title(s), "⇧⌘R", false, p, ribbon::leave))
+        .child(ui::menu_row("Read it Back", "⇧⌘P", false, p, |s, tx| {
+            s.more_menu_open = false;
+            proof::open(s, tx);
+        }))
         .child(ui::menu_row("Branch Draft", "⇧⌘B", false, p, |s, _tx| {
             s.more_menu_open = false;
             s.session.menu_open = false;
@@ -2319,6 +2337,7 @@ enum PaletteTarget {
     Placeholder,
     NextPlaceholder,
     Ribbon,
+    ReadItBack,
 }
 
 struct PaletteItem {
@@ -2454,6 +2473,12 @@ fn palette_groups(s: &State) -> PaletteGroups {
             "Find in Note".to_string(),
             Some("⌘F"),
             &icons::SEARCH,
+        );
+        push_action(
+            PaletteTarget::ReadItBack,
+            "Read it Back".to_string(),
+            Some("⇧⌘P"),
+            &icons::BOOK_OPEN,
         );
         push_action(
             PaletteTarget::RenameNote,
@@ -2789,6 +2814,10 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
         PaletteTarget::Find => {
             s.palette_open = false;
             find::open(s, tx);
+        }
+        PaletteTarget::ReadItBack => {
+            s.palette_open = false;
+            proof::open(s, tx);
         }
     }
 }
@@ -3216,6 +3245,7 @@ pub(crate) fn open_window(s: &mut State, index: Option<usize>) {
 }
 
 fn flush_on_exit(s: &mut State, _tx: &mut Tx) {
+    proof::shutdown(s);
     s.close_margin();
     s.flush_active();
     if s.stash.error.is_some() {
@@ -3475,6 +3505,8 @@ fn main() {
             }),
             ("outline", |s| *s = outline_scene(false)),
             ("outline-dark", |s| *s = outline_scene(true)),
+            ("proof", |s| *s = proof::scene(false)),
+            ("proof-dark", |s| *s = proof::scene(true)),
             ("editor", |s| {
                 *s = State::default();
                 s.screen = Screen::Editor;
@@ -5610,4 +5642,302 @@ Ask the framer about walnut shelves before Thursday
         assert_eq!(runtime.state.slips.items.len(), 1);
         assert_eq!(runtime.state.slips.items[0].text, "Book the train for the 17th");
     }
+
+    // --- Read it back (proofreading view) ------------------------------------------------
+
+    const PROOF_BODY: &str =
+        "# First heading\n\nSecond sentence here.\n\nThird sentence follows.\n\nFourth one closes.";
+
+    fn proofing(caret: usize) -> (Runtime<State>, &'static str) {
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.active = 0;
+        state.theme_override = Some(false);
+        state.notes[0].private_comments.clear();
+        state.notes[0].reviews.clear();
+        state.notes[0].body =
+            TextEdit::new(PROOF_BODY.to_string()).with_return_inserts_newline(true);
+        state.notes[0].body.set_selection(caret, caret);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, tx| proof::open(s, tx));
+        settle(&mut runtime);
+        (runtime, PROOF_BODY)
+    }
+
+    fn sentence_center(runtime: &Runtime<State>, block: usize) -> (f32, f32) {
+        let (rect, _) = runtime
+            .presented(&format!("proof-block-{block}"))
+            .expect("the block is drawn");
+        (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+    }
+
+    fn double_click_at(runtime: &mut Runtime<State>, x: f32, y: f32) {
+        runtime.pointer_move(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_down(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_up(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_down(x, y);
+        runtime.frame(1.0 / 60.0);
+        runtime.pointer_up(x, y);
+        settle(runtime);
+    }
+
+    #[test]
+    fn read_it_back_opens_steps_and_pressing_a_sentence_speaks_from_there() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new(PROOF_BODY.to_string()).with_return_inserts_newline(true);
+            s.notes[0].body.set_selection(0, 0);
+        });
+        settle(&mut runtime);
+        runtime.update(|s, tx| {
+            let id = s.notes[0].id;
+            tx.focus(format!("body-{id}"), false);
+        });
+        settle(&mut runtime);
+        // The shortcut opens the page over the editor.
+        cmd_key(
+            &mut runtime,
+            Key::Command('p'),
+            rune::Mods { cmd: true, shift: true, ..rune::Mods::NONE },
+        );
+        assert!(runtime.state.proof.open, "Shift-Command-P opens Read it back");
+        assert!(runtime.presented("proof-overlay").is_some());
+        assert!(runtime.presented("proof-controls").is_some());
+        assert!(runtime.presented("proof-close").is_some());
+        assert_eq!(runtime.state.proof.current, 0);
+        // The page is measured narrower than the editor's 640-point column.
+        let column = runtime.presented("proof-column").unwrap().0;
+        assert!(column[2] < 640.0 && column[2] > 300.0, "proof column is {} wide", column[2]);
+
+        // Arrows step by sentence.
+        runtime.key(KeyEvent { key: Key::Right, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 1);
+        runtime.key(KeyEvent { key: Key::Down, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 2);
+        runtime.key(KeyEvent { key: Key::Up, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 1);
+        runtime.key(KeyEvent { key: Key::Left, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 0);
+
+        // Space starts and pauses reading aloud (fake speaker in tests).
+        runtime.update(|s, _tx| proof::use_fake_speaker(s));
+        runtime.key(KeyEvent { key: Key::Text(" ".into()), mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(runtime.state.proof.playing);
+        assert_eq!(proof::fake_spoken(&runtime.state).last().unwrap().0, "First heading");
+        runtime.key(KeyEvent { key: Key::Text(" ".into()), mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(!runtime.state.proof.playing);
+
+        // Pressing a sentence marks it and starts reading from there.
+        let (x, y) = sentence_center(&runtime, 2);
+        click_at(&mut runtime, x, y);
+        assert_eq!(runtime.state.proof.current, 2);
+        assert!(runtime.state.proof.playing);
+        assert_eq!(
+            proof::fake_spoken(&runtime.state).last().unwrap().0,
+            "Third sentence follows."
+        );
+        // The voice advances to the next sentence when the process ends.
+        runtime.update(|s, tx| {
+            proof::fake_finish(s);
+            proof::poll(s, 1.0, tx);
+        });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 3);
+        assert_eq!(
+            proof::fake_spoken(&runtime.state).last().unwrap().0,
+            "Fourth one closes."
+        );
+    }
+
+    #[test]
+    fn return_from_the_proof_page_puts_the_caret_at_the_sentence() {
+        let (mut runtime, body) = proofing(0);
+        runtime.update(|s, _tx| proof::use_fake_speaker(s));
+        let target = runtime.state.proof.doc.sentences[2].source.clone();
+        let (x, y) = sentence_center(&runtime, 2);
+        click_at(&mut runtime, x, y);
+        assert_eq!(runtime.state.proof.current, 2);
+
+        runtime.key(KeyEvent { key: Key::Enter, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(!runtime.state.proof.open);
+        assert!(runtime.presented("proof-overlay").is_none());
+        assert_eq!(runtime.state.notes[0].body.range(), (target.start, target.start));
+        assert!(runtime.state.notes[0].body.focused, "the caret is back in the writing");
+        assert!(body[target.start..].starts_with("Third sentence follows."));
+    }
+
+    #[test]
+    fn double_clicking_a_sentence_and_the_fix_chip_return_to_it() {
+        // Double-click a sentence.
+        let (mut runtime, body) = proofing(0);
+        let target = runtime.state.proof.doc.sentences[2].source.clone();
+        let (x, y) = sentence_center(&runtime, 2);
+        double_click_at(&mut runtime, x, y);
+        assert!(!runtime.state.proof.open, "double-click returns to the editor");
+        assert_eq!(runtime.state.notes[0].body.range(), (target.start, target.start));
+        assert!(body[target.start..].starts_with("Third sentence follows."));
+
+        // Resting the pointer on a sentence offers the quiet Fix hint beside it.
+        let (mut runtime, body) = proofing(0);
+        let target = runtime.state.proof.doc.sentences[1].source.clone();
+        let (x, y) = sentence_center(&runtime, 1);
+        runtime.pointer_move(x, y);
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.hover, Some(1));
+        let (chip, _) = runtime.presented("proof-fix").expect("the Fix hint shows on hover");
+        assert!(chip[0] > x, "the hint sits beside the sentence");
+        click_at(&mut runtime, chip[0] + chip[2] / 2.0, chip[1] + chip[3] / 2.0);
+        assert!(!runtime.state.proof.open);
+        assert_eq!(runtime.state.notes[0].body.range(), (target.start, target.start));
+        assert!(body[target.start..].starts_with("Second sentence here."));
+    }
+
+    #[test]
+    fn escape_and_the_close_button_leave_the_caret_untouched_and_the_look_switches() {
+        let (mut runtime, _) = proofing(0);
+        // Without a system voice the floating control offers stepping only.
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(runtime.presented("proof-play").is_none(), "no play without a voice");
+            assert!(runtime.presented("proof-speed-1").is_none(), "no speed without a voice");
+            assert!(runtime.presented("proof-prev").is_some());
+            assert!(runtime.presented("proof-next").is_some());
+        }
+        runtime.update(|s, _tx| proof::use_fake_speaker(s));
+        let before = runtime.state.notes[0].body.range();
+        runtime.key(KeyEvent { key: Key::Escape, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(!runtime.state.proof.open);
+        assert_eq!(runtime.state.notes[0].body.range(), before);
+        assert!(runtime.state.notes[0].body.focused);
+
+        // The quiet close control at the top right works too.
+        runtime.update(|s, tx| proof::open(s, tx));
+        settle(&mut runtime);
+        assert!(runtime.state.proof.open);
+        let (close, _) = runtime.presented("proof-close").unwrap();
+        assert!(close[0] > 1100.0 && close[1] < 60.0, "close control sits at the top right");
+        click_at(&mut runtime, close[0] + close[2] / 2.0, close[1] + close[3] / 2.0);
+        assert!(!runtime.state.proof.open);
+
+        // Typed and Plain change the measure while keeping the same document.
+        runtime.update(|s, tx| proof::open(s, tx));
+        settle(&mut runtime);
+        let typed = runtime.presented("proof-column").unwrap().0[2];
+        let (plain, _) = runtime.presented("proof-look-plain").unwrap();
+        click_at(&mut runtime, plain[0] + plain[2] / 2.0, plain[1] + plain[3] / 2.0);
+        assert_eq!(runtime.state.proof.look, proof::Look::Plain);
+        let plain_width = runtime.presented("proof-column").unwrap().0[2];
+        assert!(plain_width > typed + 40.0, "plain is wider than typed: {plain_width} vs {typed}");
+        assert_eq!(runtime.state.proof.current, 0);
+    }
+
+    #[test]
+    fn the_proof_page_starts_at_the_caret_paragraph_and_scrolls_to_it() {
+        let mut body = String::new();
+        for index in 0..26 {
+            body.push_str(&format!(
+                "Paragraph number {index} has a sentence. And a second sentence follows it.\n\n"
+            ));
+        }
+        let caret = body.find("Paragraph number 20").unwrap();
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.active = 0;
+        state.theme_override = Some(false);
+        state.notes[0].body = TextEdit::new(body.clone()).with_return_inserts_newline(true);
+        state.notes[0].body.set_selection(caret, caret);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, tx| proof::open(s, tx));
+        runtime.update(|s, tx| {
+            proof::poll(s, 0.0, tx);
+        });
+        settle(&mut runtime);
+        assert_eq!(runtime.state.proof.current, 40);
+        let sentence = runtime.state.proof.doc.sentences[40].range.clone();
+        let block_index = runtime
+            .state
+            .proof
+            .doc
+            .blocks
+            .iter()
+            .position(|block| block.sentences.contains(&40))
+            .unwrap();
+        let (block, _) = runtime
+            .presented(&format!("proof-block-{block_index}"))
+            .unwrap();
+        let viewport = runtime.presented("proof-overlay").unwrap().0;
+        assert!(
+            block[1] > viewport[1] + 60.0 && block[1] < viewport[1] + viewport[3] - 120.0,
+            "the starting sentence is comfortably in view: block {block:?} in {viewport:?} (sentences {sentence:?})"
+        );
+        assert_eq!(runtime.state.proof.doc.sentences[40].source.start, caret);
+    }
+
+
+    #[test]
+    fn the_palette_offers_read_it_back() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            open_palette(s);
+            s.palette_query = TextEdit::new("read it back");
+        });
+        settle(&mut runtime);
+        let groups = palette_groups(&runtime.state);
+        let index = (0..groups.len())
+            .find(|&index| matches!(groups.target(index), Some(PaletteTarget::ReadItBack)))
+            .expect("the palette lists Read it Back");
+        runtime.update(|s, tx| {
+            s.palette_selection = index;
+            palette_run_selected(s, tx);
+        });
+        settle(&mut runtime);
+        assert!(runtime.state.proof.open, "running the palette action opens the page");
+        assert!(!runtime.state.palette_open);
+    }
+
+    #[test]
+    fn fixing_a_sentence_scrolls_the_editor_to_it() {
+        let mut body = String::new();
+        for index in 0..30 {
+            body.push_str(&format!(
+                "Paragraph number {index} has a sentence. And a second sentence follows it.\n\n"
+            ));
+        }
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.active = 0;
+        state.theme_override = Some(false);
+        state.notes[0].private_comments.clear();
+        state.notes[0].reviews.clear();
+        state.notes[0].body = TextEdit::new(body).with_return_inserts_newline(true);
+        state.notes[0].body.set_selection(0, 0);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, tx| proof::open(s, tx));
+        settle(&mut runtime);
+        // Return from a sentence far below the fold: the editor centers it.
+        runtime.update(|s, tx| proof::fix_sentence(s, tx, 20));
+        settle(&mut runtime);
+        assert!(!runtime.state.proof.open);
+        let body_key = format!("body-{}", runtime.state.notes[0].id);
+        let caret = runtime.state.notes[0].body.range().0;
+        let rects = runtime.text_range_rects(&body_key, caret..caret + 1);
+        assert!(!rects.is_empty(), "the caret is laid out in the editor");
+        let y = rects[0][1];
+        assert!(y > 40.0 && y < 820.0, "the editor scrolled to the sentence (y = {y})");
+    }
+
 }

@@ -299,3 +299,39 @@ tabler!(
     "bookmark",
     r##"<path d="M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4" />"##
 );
+
+tabler!(
+    BOOK_OPEN,
+    "book-open",
+    r##"<path d="M3 19a9 9 0 0 1 9 0a9 9 0 0 1 9 0" /><path d="M3 6a9 9 0 0 1 9 0a9 9 0 0 1 9 0" /><path d="M3 6l0 13" /><path d="M12 6l0 13" /><path d="M21 6l0 13" />"##
+);
+
+tabler!(
+    PLAYER_PLAY_FILLED,
+    "player-play-filled",
+    r##"<path fill="currentColor" stroke="none" d="M6 4v16a1 1 0 0 0 1.524 .852l13 -8a1 1 0 0 0 0 -1.704l-13 -8a1 1 0 0 0 -1.524 .852z" />"##
+);
+
+tabler!(
+    PLAYER_PAUSE_FILLED,
+    "player-pause-filled",
+    r##"<path fill="currentColor" stroke="none" d="M6 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1z" /><path fill="currentColor" stroke="none" d="M14 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1z" />"##
+);
+
+tabler!(
+    PLAYER_TRACK_PREV,
+    "player-track-prev",
+    r##"<path d="M21 5v14l-8 -7z" /><path d="M10 5v14l-8 -7z" />"##
+);
+
+tabler!(
+    PLAYER_TRACK_NEXT,
+    "player-track-next",
+    r##"<path d="M3 5v14l8 -7z" /><path d="M14 5v14l8 -7z" />"##
+);
+
+tabler!(
+    CORNER_DOWN_LEFT,
+    "corner-down-left",
+    r##"<path d="M18 6v6a3 3 0 0 1 -3 3h-10l4 -4m0 8l-4 -4" />"##
+);

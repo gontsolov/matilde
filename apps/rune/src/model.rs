@@ -286,6 +286,7 @@ pub struct State {
     pub outline: crate::outline::OutlineState,
     pub gaps: crate::gaps::GapState,
     pub ribbons: crate::ribbon::Ribbons,
+    pub proof: crate::proof::ProofState,
     pub comparison: Option<Comparison>,
     pub sidebar_open: bool,
     #[allow(dead_code)]
@@ -506,6 +507,7 @@ impl State {
             outline: Default::default(),
             gaps: Default::default(),
             ribbons: Default::default(),
+            proof: crate::proof::ProofState::default(),
             comparison: None,
             sidebar_open: true,
             margin_open: true,
@@ -564,6 +566,7 @@ impl State {
             outline: Default::default(),
             gaps: Default::default(),
             ribbons: Default::default(),
+            proof: crate::proof::ProofState::default(),
             comparison: None,
             sidebar_open: true,
             margin_open: true,
@@ -1798,6 +1801,9 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         redraw = true;
     }
     if crate::find::refresh(state, tx) {
+        redraw = true;
+    }
+    if crate::proof::poll(state, now, tx) {
         redraw = true;
     }
     if crate::images::poll(state, now, tx) {

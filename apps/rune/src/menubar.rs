@@ -275,6 +275,13 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
     ));
     items.push(menu_item(
         "View",
+        "Read it Back",
+        "view-read-it-back",
+        Some("shift+cmd+p"),
+        read_it_back_action,
+    ));
+    items.push(menu_item(
+        "View",
         "Focus Session\u{2026}",
         "view-writing-session",
         None,
@@ -432,6 +439,14 @@ fn ask_matilde_action(s: &mut State, tx: &mut Tx) {
 fn add_comment_action(s: &mut State, tx: &mut Tx) {
     if s.screen == Screen::Editor && !s.notes.is_empty() {
         s.add_comment_shortcut(tx);
+    }
+}
+
+fn read_it_back_action(s: &mut State, tx: &mut Tx) {
+    if s.proof.open {
+        crate::proof::close(s, tx);
+    } else if s.screen == Screen::Editor && !s.notes.is_empty() {
+        crate::proof::open(s, tx);
     }
 }
 
