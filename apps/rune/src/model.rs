@@ -278,6 +278,8 @@ pub struct State {
     pub switcher_open: bool,
     pub assist_menu_open: bool,
     pub more_menu_open: bool,
+    /// Export is unfolded in that menu.
+    pub more_export_open: bool,
     pub toolbar_dimmed: bool,
     /// The note's own title has scrolled out of view, so the top bar shows it.
     pub title_scrolled: bool,
@@ -505,6 +507,7 @@ impl State {
             switcher_open: false,
             assist_menu_open: false,
             more_menu_open: false,
+            more_export_open: false,
             toolbar_dimmed: false,
             title_scrolled: false,
             title_progress: rune::Live::new(0.0),
@@ -567,6 +570,7 @@ impl State {
             switcher_open: false,
             assist_menu_open: false,
             more_menu_open: false,
+            more_export_open: false,
             toolbar_dimmed: false,
             title_scrolled: false,
             title_progress: rune::Live::new(0.0),
@@ -792,6 +796,8 @@ impl State {
         let under = self.paper_under();
         if let Some(id) = self.create_note_now() {
             self.play_new_sheet(id, under);
+            // The page or Home it covers lies beneath at once, instead of leaving on top of it.
+            tx.instant();
             tx.focus(format!("title-{id}"), false);
             tx.scroll_to_y("sidebar-list", 0.0);
         }
@@ -802,6 +808,8 @@ impl State {
         let under = self.paper_under();
         if let Some(id) = self.create_note_in(folder) {
             self.play_new_sheet(id, under);
+            // The page or Home it covers lies beneath at once, instead of leaving on top of it.
+            tx.instant();
             tx.focus(format!("title-{id}"), false);
         }
     }

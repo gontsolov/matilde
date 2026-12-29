@@ -17,9 +17,9 @@ use crate::theme::{Paper, serif, ui_font};
 
 const WAKE: WakeKey = WakeKey::new(27);
 
-const NEW_SECONDS: f64 = 0.66;
-const CRUMPLE_SECONDS: f64 = 0.78;
-const BACK_SECONDS: f64 = 0.42;
+const NEW_SECONDS: f64 = 0.57;
+const CRUMPLE_SECONDS: f64 = 0.68;
+const BACK_SECONDS: f64 = 0.37;
 
 /// What lies under a new sheet while it comes in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -668,6 +668,22 @@ mod tests {
         assert!(runtime.presented(&sheet).unwrap().0[1].abs() < 0.5);
         assert!(runtime.presented("paper-under").is_none() && runtime.presented("paper-over").is_none());
         assert_eq!(runtime.state.notes[0].title.text, "Hello");
+    }
+
+    #[test]
+    fn a_new_sheet_covers_the_cards_on_home() {
+        let (root, store) = folders();
+        let mut runtime = opened(root.path(), store.path());
+        runtime.update(|s, _tx| s.screen = Screen::Home);
+        frames(&mut runtime, 60);
+        let card = format!("card-{}", runtime.state.notes[0].id);
+        let lies = runtime.presented(&card).unwrap();
+        runtime.update(|s, tx| s.create_note(tx));
+        frames(&mut runtime, 4);
+        // Home is beneath the sheet, whole and where it was.
+        assert_eq!(runtime.presented(&card).unwrap(), lies);
+        frames(&mut runtime, 70);
+        assert!(runtime.presented(&card).is_none());
     }
 
     #[test]

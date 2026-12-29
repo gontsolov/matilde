@@ -582,8 +582,10 @@ fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> E
             );
 
         let card = col()
-            .key(format!("card-{}", note.id))
-            .matched(format!("note-surface-{}", note.id))
+            .key(format!("card-{}", note.id));
+        // Beneath a new sheet the cards only lie there.
+        let card = if unborn.is_some() { card } else { card.matched(format!("note-surface-{}", note.id)) };
+        let card = card
             .w(290.0)
             .h(255.0)
             .radius(14.0)
@@ -1821,6 +1823,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 s.switcher_open = false;
                 s.session.menu_open = false;
                 s.more_menu_open = !s.more_menu_open;
+                s.more_export_open = false;
             },
         ).key("top-more"));
 
@@ -2133,22 +2136,11 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
     } else {
         "Close Comparison"
     };
-    let card = ui::popover_card(224.0, p)
+    let has_other_drafts =
+        s.notes.get(s.active).is_some_and(|note| s.family_indices(&note.family_key()).len() > 1);
+    // Writing, then drafts, then what leaves the app. Everything else is in the menu bar and ⌘K.
+    let mut card = ui::popover_card(224.0, p)
         .key("more-menu-card")
-        .child(ui::menu_row("Add Comment", "⇧⌘K", false, p, |s, tx| {
-            s.add_comment_shortcut(tx);
-        }))
-        .child(ui::menu_row(ribbon::menu_title(s), "⇧⌘R", false, p, ribbon::leave))
-        .child(ui::menu_row("Read it Back", "⇧⌘P", false, p, |s, tx| {
-            s.more_menu_open = false;
-            proof::open(s, tx);
-        }))
-        .child(ui::menu_row("Branch Draft", "⇧⌘B", false, p, |s, _tx| {
-            s.more_menu_open = false;
-            s.session.menu_open = false;
-            s.sidebar_focused = false;
-            s.branch_active();
-        }))
         .child(ui::menu_row(session_label, "", false, p, move |s, tx| {
             if session_active {
                 s.end_writing_session(tx);
@@ -2156,31 +2148,40 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
                 s.session.open_setup();
             }
         }))
-        .child(ui::menu_row("Your Week", "", false, p, |s, _tx| {
-            s.open_writing_week();
-        }))
-        .child(ui::menu_row(compare_title, "", false, p, |s, _tx| {
-            s.toggle_comparison();
-        }))
+        .child(ui::menu_row("Read it Back", "⇧⌘P", false, p, |s, tx| proof::open(s, tx)))
+        .child(ui::menu_row(ribbon::menu_title(s), "⇧⌘R", false, p, ribbon::leave))
         .child(ui::menu_divider(p))
-        .child(ui::menu_row(margin_links::MENU_TITLE, "", false, p, |s, _tx| {
-            s.open_share();
-        }))
-        .child(ui::menu_row("Export as PDF", "", false, p, |s, tx| {
-            start_export(s, ExportFormat::Pdf, tx);
-        }))
-        .child(ui::menu_row("Export as Word (.docx)", "", false, p, |s, tx| {
-            start_export(s, ExportFormat::Word, tx);
-        }))
-        .child(ui::menu_row("Export as Markdown", "", false, p, |s, tx| {
-            start_export(s, ExportFormat::Markdown, tx);
-        }))
-        .child(ui::menu_row("Import Files…", "", false, p, |_s, tx| {
-            start_import_files(tx);
-        }))
-        .child(ui::menu_row("Import Folder…", "", false, p, |_s, tx| {
-            start_import_folder(tx);
-        }))
+        .child(ui::menu_row("Branch Draft", "⇧⌘B", false, p, |s, _tx| {
+            s.sidebar_focused = false;
+            s.branch_active();
+        }));
+    if s.comparison.is_some() || has_other_drafts {
+        card = card.child(ui::menu_row(compare_title, "", false, p, |s, _tx| {
+            s.toggle_comparison();
+        }));
+    }
+    card = card.child(ui::menu_divider(p)).child(ui::menu_row(margin_links::MENU_TITLE, "", false, p, |s, _tx| {
+        s.open_share();
+    }));
+    let chevron = if s.more_export_open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
+    card = card.child(
+        ui::menu_row_base(None, "Export", "", false, false, p)
+            .key("more-menu-export")
+            .child(icon(chevron, 14.0).color(p.muted.alpha(0.75)))
+            .on_press(|s: &mut State| s.more_export_open = !s.more_export_open),
+    );
+    if s.more_export_open {
+        for (label, format) in [
+            ("PDF", ExportFormat::Pdf),
+            ("Word (.docx)", ExportFormat::Word),
+            ("Markdown", ExportFormat::Markdown),
+        ] {
+            card = card.child(
+                ui::menu_row(label, "", false, p, move |s, tx| start_export(s, format, tx)).pl(24.0),
+            );
+        }
+    }
+    card = card
         .child(ui::menu_divider(p))
         .child(ui::menu_row("Move to Trash", "", true, p, |s, _tx| {
             s.trash_active();
@@ -2435,6 +2436,8 @@ enum PaletteTarget {
     NextPlaceholder,
     Ribbon,
     ReadItBack,
+    AddComment,
+    YourWeek,
 }
 
 struct PaletteItem {
@@ -2579,6 +2582,12 @@ fn palette_groups(s: &State) -> PaletteGroups {
             &icons::BOOK_OPEN,
         );
         push_action(
+            PaletteTarget::AddComment,
+            "Add Comment".to_string(),
+            Some("⇧⌘K"),
+            &icons::MESSAGE_2,
+        );
+        push_action(
             PaletteTarget::RenameNote,
             "Rename Note…".to_string(),
             None,
@@ -2679,6 +2688,12 @@ fn palette_groups(s: &State) -> PaletteGroups {
             &icons::HOURGLASS,
         );
     }
+    push_action(
+        PaletteTarget::YourWeek,
+        sessions::copy::WEEK_TITLE.to_string(),
+        None,
+        &icons::HOURGLASS,
+    );
     if s.screen == Screen::Editor && !s.notes.is_empty() {
         push_action(
             PaletteTarget::AnotherVersion,
@@ -2921,6 +2936,10 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
         PaletteTarget::Placeholder => gaps::insert_at_caret(s, tx),
         PaletteTarget::NextPlaceholder => gaps::next(s, tx),
         PaletteTarget::Ribbon => ribbon::leave(s, tx),
+        PaletteTarget::AddComment => s.add_comment_shortcut(tx),
+        PaletteTarget::YourWeek => {
+            s.open_writing_week();
+        }
         PaletteTarget::Find => {
             s.palette_open = false;
             find::open(s, tx);
@@ -3842,6 +3861,12 @@ fn main() {
                 s.assist.settings.open = false;
                 s.more_menu_open = true;
             }),
+            ("more-menu-export", |s| {
+                *s = settings_scene();
+                s.assist.settings.open = false;
+                s.more_menu_open = true;
+                s.more_export_open = true;
+            }),
             ("more-menu-dark", |s| {
                 *s = settings_scene();
                 s.assist.settings.open = false;
@@ -4159,6 +4184,26 @@ mod surface_tests {
         let (rect, opacity) = runtime.presented("sidebar-context-menu").unwrap();
         assert_eq!(opacity, 1.0);
         assert!(rect[3] < 420.0);
+    }
+
+    #[test]
+    fn the_note_menu_is_short_and_export_unfolds_in_it() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| s.more_menu_open = true);
+        settle(&mut runtime);
+        let short = runtime.presented("more-menu-card").unwrap().0[3];
+        assert!(short < 300.0, "menu is {short} points tall");
+        let export = runtime.presented("more-menu-export").unwrap().0;
+        click_at(&mut runtime, export[0] + 20.0, export[1] + export[3] / 2.0);
+        assert!(runtime.state.more_menu_open && runtime.state.more_export_open);
+        assert!(runtime.presented("more-menu-card").unwrap().0[3] > short + 60.0);
+        // What left the menu is still in the palette.
+        runtime.update(|s, _tx| open_palette(s));
+        for (query, target) in [("add comment", PaletteTarget::AddComment), ("your week", PaletteTarget::YourWeek)] {
+            runtime.update(move |s, _tx| s.palette_query = TextEdit::new(query));
+            let groups = palette_groups(&runtime.state);
+            assert!((0..groups.len()).any(|index| groups.target(index) == Some(target.clone())), "{query}");
+        }
     }
 
     /// A real click: the button goes down, a few frames pass, and it comes up again.
