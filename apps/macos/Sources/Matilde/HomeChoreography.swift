@@ -1,59 +1,119 @@
 import SwiftUI
 import AppKit
 
-/// Lightweight, GPU-only Home ↔ editor transitions and type-on-the-desk input handling.
+/// Tactile, GPU-composited Home ↔ editor choreography and type-on-the-desk input handling.
 enum HomeChoreography {
-    /// Short, crisp transition so switching between Home and a note stays immediate.
-    static let duration: TimeInterval = 0.18
-    static let cardLiftOffset: CGFloat = -18
-    static let cardLiftScale: CGFloat = 1.03
-    static let siblingDropOffset: CGFloat = 14
-    static let headerDropOffset: CGFloat = 10
-    static let arrivalOffset: CGFloat = 10
+    /// Crisp spring for the paper sheet lifting off the desk and unfolding into the editor.
+    static let sheetResponse: Double = 0.32
+    static let sheetDamping: Double = 0.88
+    /// Once the unfolding sheet fills the canvas, it dissolves cleanly onto the live editor.
+    static let dissolveDelay: TimeInterval = 0.16
+    static let dissolveDuration: TimeInterval = 0.14
+    /// Safety ceiling for tearing down the departure overlay if a completion callback is dropped.
+    static let cleanupTimeout: TimeInterval = 0.45
 
-    static func transitionAnimation(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .easeOut(duration: duration)
+    /// Desk arrival when returning Home: cards fan up from the bottom edge with a light stagger.
+    static let arrivalResponse: Double = 0.36
+    static let arrivalDamping: Double = 0.84
+    static let arrivalStagger: TimeInterval = 0.025
+    static let arrivalCardDrop: CGFloat = 46
+    static let arrivalHeaderLift: CGFloat = -10
+
+    /// Retreating desk elements while a chosen card lifts away.
+    static let headerRetreatOffset: CGFloat = -12
+    static let siblingRetreatOffset: CGFloat = 28
+
+    static func sheetAnimation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(response: sheetResponse, dampingFraction: sheetDamping)
     }
 
-    /// Resting: gently tilted in the fan, lifting slightly on hover. Departing: the clicked card
-    /// straightens and lifts slightly with a subtle GPU-only scale. Sibling: drops away softly.
+    static func dissolveAnimation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .easeOut(duration: dissolveDuration).delay(dissolveDelay)
+    }
+
+    static func arrivalAnimation(reduceMotion: Bool, staggerIndex: Int = 0) -> Animation? {
+        guard !reduceMotion else { return nil }
+        return .spring(response: arrivalResponse, dampingFraction: arrivalDamping)
+            .delay(Double(max(0, staggerIndex)) * arrivalStagger)
+    }
+
+    /// Deterministic geometry for a card in the wide fan — avoids GeometryReader/PreferenceKey
+    /// layout feedback loops during animation while matching the rendered card pixel-for-pixel.
+    static func fanCardFrame(index: Int, count: Int, canvas: CGSize, visibleHeight: CGFloat, bleed: CGFloat,
+                             baseOffsetY: CGFloat, hovered: Bool, reduceMotion: Bool) -> CGRect {
+        let overlap: CGFloat = count == 3 ? 26 : (count == 2 ? 16 : 0)
+        let usable = min(canvas.width - 72, 920)
+        let cardWidth = min(336, max(230, (usable + overlap * CGFloat(max(0, count - 1))) / CGFloat(max(1, count))))
+        let totalWidth = cardWidth * CGFloat(count) - overlap * CGFloat(max(0, count - 1))
+        let startX = (canvas.width - totalWidth) / 2
+        let x = startX + CGFloat(index) * (cardWidth - overlap)
+        let hoverLift: CGFloat = (hovered && !reduceMotion) ? 12 : 0
+        let y = canvas.height - visibleHeight + baseOffsetY - hoverLift
+        return CGRect(x: x, y: y, width: cardWidth, height: visibleHeight + bleed)
+    }
+
+    /// Starting sheet frame for a brand-new note (New note button, ⌘N, or type-on-the-desk).
+    static func freshSheetFrame(canvas: CGSize) -> CGRect {
+        let width = max(240, min(canvas.width - 80, 680))
+        let height = max(220, min(canvas.height * 0.62, 460))
+        let x = (canvas.width - width) / 2
+        let y = canvas.height - height * 0.62
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    /// Resting, arriving, or retreating pose for a recent card on the desk.
     static func cardTransform(angle: Double, baseOffsetY: CGFloat, hovered: Bool, reduceMotion: Bool,
-                              phase: HomeCardPhase) -> HomeCardTransform {
+                              settled: Bool, phase: HomeCardPhase) -> HomeCardTransform {
         let hoverLift: CGFloat = hovered && !reduceMotion ? 1 : 0
         let restingRotation = angle * (hoverLift > 0 ? 0.45 : 1)
         let restingOffsetY = baseOffsetY - 12 * hoverLift
+
+        if !settled && !reduceMotion && phase == .resting {
+            return HomeCardTransform(
+                rotation: angle * 1.55,
+                offsetY: baseOffsetY + arrivalCardDrop,
+                opacity: 0
+            )
+        }
+
         switch phase {
         case .resting:
-            return HomeCardTransform(rotation: restingRotation, scale: 1, offsetY: restingOffsetY)
-        case .sibling:
-            return HomeCardTransform(rotation: restingRotation, scale: 1, offsetY: restingOffsetY + siblingDropOffset)
+            return HomeCardTransform(rotation: restingRotation, offsetY: restingOffsetY, opacity: 1)
         case .departing:
-            return HomeCardTransform(rotation: 0, scale: cardLiftScale, offsetY: restingOffsetY + cardLiftOffset)
+            // Replaced seamlessly at t=0 by the unfolding HomeFlyingSheet overlay.
+            return HomeCardTransform(rotation: restingRotation, offsetY: restingOffsetY, opacity: 0)
+        case .sibling:
+            return HomeCardTransform(
+                rotation: angle * 1.35,
+                offsetY: restingOffsetY + siblingRetreatOffset,
+                opacity: 0
+            )
         }
     }
-
-    static func headerOffset(departing: Bool) -> CGFloat { departing ? headerDropOffset : 0 }
-    static func homeArrivalOffset(settled: Bool) -> CGFloat { settled ? 0 : arrivalOffset }
 }
 
-/// Where a recent-note card sits during a Home → editor departure.
+/// Where a recent-note card sits on the desk during a Home → editor departure.
 enum HomeCardPhase: Equatable {
     case resting
     case departing
     case sibling
 }
 
-/// Lightweight GPU-only pose for a Home recent card.
+/// GPU-only pose for a Home recent card.
 struct HomeCardTransform: Equatable {
     var rotation: Double
-    var scale: CGFloat
     var offsetY: CGFloat
+    var opacity: Double
 }
 
-/// Tracks one active Home → editor departure overlay so Home fades out smoothly over the editor.
+/// One active Home → editor sheet departure, carrying the clicked card's deterministic origin.
 struct HomeDeparture: Identifiable, Equatable {
     let id = UUID()
     let cardID: String?
+    let title: String
+    let excerpt: String
+    let originFrame: CGRect?
+    let originAngle: Double
 }
 
 /// Type on the desk: the first printable key press on Home starts a note titled with it.

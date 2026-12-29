@@ -137,6 +137,7 @@ struct ContentView: View {
     @State private var animatingFlightID: UUID?
     @State private var homeDeparture: HomeDeparture?
     @State private var homeDeparting = false
+    @State private var homeDissolving = false
     var body: some View {
         let sidebarOpen = model.workspace != nil && model.sidebar
         HStack(spacing: 0) {
@@ -227,7 +228,10 @@ struct ContentView: View {
                 HomeView(model: model,
                          departure: homeDeparture,
                          departing: homeDeparting,
-                         onOpen: { item in openHomeCard(item) },
+                         dissolving: homeDissolving,
+                         onOpen: { item, excerpt, frame, angle in
+                             openHomeCard(item, excerpt: excerpt, originFrame: frame, originAngle: angle)
+                         },
                          onNew: { seed in newNoteFromHome(seed: seed) })
                     .allowsHitTesting(model.active == nil && homeDeparture == nil)
                     .accessibilityHidden(model.active != nil)
@@ -236,10 +240,20 @@ struct ContentView: View {
         .onChange(of: model.active?.id) { old, new in homeActiveChanged(from: old, to: new) }
     }
 
-    /// Open a recent-note card with a brief, GPU-only lift and dissolve over the editor.
-    private func openHomeCard(_ item: HomeRecentNote) {
+    /// Open a recent-note card: the sheet lifts off the desk, unfolds into the canvas, and dissolves onto the editor.
+    private func openHomeCard(_ item: HomeRecentNote, excerpt: String, originFrame: CGRect?, originAngle: Double) {
         guard model.active == nil, model.workspace != nil else { return }
-        if !reduceMotion { beginHomeDeparture(cardID: item.id) }
+        if !reduceMotion {
+            beginHomeDeparture(
+                HomeDeparture(
+                    cardID: item.id,
+                    title: item.draft.title,
+                    excerpt: excerpt,
+                    originFrame: originFrame,
+                    originAngle: originAngle
+                )
+            )
+        }
         model.select(item.draft)
     }
 
@@ -247,25 +261,30 @@ struct ContentView: View {
     private func newNoteFromHome(seed: String?) {
         guard model.active == nil, model.workspace != nil, model.boardFlight == nil else { return }
         let animated = !reduceMotion
-        if animated { beginHomeDeparture(cardID: nil) }
+        if animated {
+            beginHomeDeparture(HomeDeparture(cardID: nil, title: "", excerpt: "", originFrame: nil, originAngle: 0))
+        }
         model.newDocument(seedingTitle: seed)
         if animated, model.active == nil, let id = homeDeparture?.id { finishHomeDeparture(id) }
     }
 
-    private func beginHomeDeparture(cardID: String?) {
-        let departure = HomeDeparture(cardID: cardID)
+    private func beginHomeDeparture(_ departure: HomeDeparture) {
         homeDeparture = departure
         homeDeparting = false
+        homeDissolving = false
         let id = departure.id
         DispatchQueue.main.async {
             guard homeDeparture?.id == id else { return }
-            withAnimation(HomeChoreography.transitionAnimation(reduceMotion: reduceMotion), completionCriteria: .removed) {
+            withAnimation(HomeChoreography.sheetAnimation(reduceMotion: reduceMotion)) {
                 homeDeparting = true
+            }
+            withAnimation(HomeChoreography.dissolveAnimation(reduceMotion: reduceMotion), completionCriteria: .removed) {
+                homeDissolving = true
             } completion: {
                 finishHomeDeparture(id)
             }
             // Belt and braces if the animation's completion callback is dropped.
-            DispatchQueue.main.asyncAfter(deadline: .now() + HomeChoreography.duration + 0.25) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + HomeChoreography.cleanupTimeout) {
                 finishHomeDeparture(id)
             }
         }
@@ -277,6 +296,7 @@ struct ContentView: View {
         withTransaction(transaction) {
             homeDeparture = nil
             homeDeparting = false
+            homeDissolving = false
         }
     }
 
@@ -286,12 +306,13 @@ struct ContentView: View {
             withTransaction(transaction) {
                 homeDeparture = nil
                 homeDeparting = false
+                homeDissolving = false
             }
             return
         }
         // Leaving Home for a note without a card click: ⌘N, the sidebar, or the palette.
         if homeDeparture == nil, old == nil, !reduceMotion {
-            beginHomeDeparture(cardID: nil)
+            beginHomeDeparture(HomeDeparture(cardID: nil, title: "", excerpt: "", originFrame: nil, originAngle: 0))
         }
     }
 
