@@ -1900,6 +1900,8 @@ pub struct AssistRuntime {
     pub config: AssistConfig,
     pub hovered_margin: Option<MarginKey>,
     pub open_margin: Option<MarginKey>,
+    /// The private comment whose own text is being written, in the open card.
+    pub editing_comment: Option<Uuid>,
     pub open_thread: Option<Uuid>,
     pub composers: HashMap<Uuid, TextEdit>,
     pub empty_composer: TextEdit,
@@ -1930,6 +1932,7 @@ impl AssistRuntime {
             config: AssistConfig::default(),
             hovered_margin: None,
             open_margin: None,
+            editing_comment: None,
             open_thread: None,
             composers: HashMap::new(),
             empty_composer: TextEdit::new(""),
@@ -2049,6 +2052,7 @@ impl State {
         self.assist.quiet_error = None;
         self.assist.hovered_margin = None;
         self.assist.open_margin = None;
+        self.assist.editing_comment = None;
         self.assist.open_thread = None;
         self.assist.composers.clear();
         let Some(input) = self.assist_input() else {

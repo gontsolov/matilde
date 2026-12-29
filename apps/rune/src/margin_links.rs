@@ -469,6 +469,19 @@ impl ShareState {
     }
 }
 
+/// Two links in the dialog, for screenshots.
+pub fn seed_sample_links(state: &mut State) {
+    let now = (now_seconds() * 1000.0) as i64;
+    let day = 24 * 3600 * 1000;
+    let link = |id: &str, expires_at, created_at| Link {
+        share: Share { id: id.into(), draft_id: String::new(), expires_at, created_at, expired: false },
+        key: Some(LinkKey::generate()),
+    };
+    state.sync.signed_in = true;
+    state.share.open = true;
+    state.share.links = vec![link("first", Some(now + 7 * day), now), link("second", None, now - 12 * day)];
+}
+
 /// The snapshot, sealed with a new key that is on this Mac before anything is sent, so a link
 /// that reached the server can always be opened and read from here.
 fn prepare(

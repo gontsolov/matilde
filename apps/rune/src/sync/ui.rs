@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use rune::{Color, Cursor, El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 use crate::icons;
-use crate::ink::{SyncInk, ink_targets};
+use crate::ink::{SyncInk, exchange_target, ink_targets};
 use crate::model::State;
 use crate::ui;
 use crate::sync::crypto::{
@@ -632,7 +632,7 @@ pub(crate) fn run_sync(path: PathBuf, root: PathBuf, store_base: PathBuf) -> Res
 // MARK: - View
 
 /// The sync dialog. Callers place it above the editor.
-pub fn sync_overlay(s: &SyncManager, p: Paper, dark: bool) -> El {
+pub fn sync_overlay(s: &SyncManager, still: bool, p: Paper, dark: bool) -> El {
     let (title, subtitle) = match s.stage {
         SyncStage::Email => ("Sync your writing", PRIVACY_COPY.to_string()),
         SyncStage::Code if s.busy => ("Check your email", "Checking the code…".to_string()),
@@ -652,8 +652,9 @@ pub fn sync_overlay(s: &SyncManager, p: Paper, dark: bool) -> El {
         SyncStage::Status | SyncStage::Closed => ("Sync is on", PRIVACY_COPY.to_string()),
     };
     let ink = ink_targets(s.stage, s.email.text.trim().chars().count(), s.code.len());
+    let stalled = s.error.is_some() || s.last_report.as_ref().is_some_and(|report| report.quota_exceeded);
     let dialog = ui::Dialog::new("sync", title)
-        .picture(s.ink.view(ink, p, dark))
+        .picture(s.ink.view(ink, exchange_target(s.stage, s.busy, stalled, still), p, dark))
         .subtitle(subtitle)
         .closable(s.stage != SyncStage::KeyShow)
         .error(s.error.as_deref())

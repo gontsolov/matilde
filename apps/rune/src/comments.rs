@@ -811,14 +811,15 @@ pub enum MarginKey {
 }
 
 pub enum MarginItem<'a> {
-    Private(&'a UserComment),
+    /// Every comment on one passage, oldest first.
+    Private(Vec<&'a UserComment>),
     Ask(&'a ReviewComment),
 }
 
 impl MarginItem<'_> {
     pub fn location(&self) -> usize {
         match self {
-            MarginItem::Private(comment) => comment.anchor.location,
+            MarginItem::Private(thread) => thread[0].anchor.location,
             MarginItem::Ask(comment) => comment.location,
         }
     }
@@ -833,13 +834,28 @@ pub fn current_review_index(note: &Note) -> Option<usize> {
     note.reviews.iter().position(|review| !review.stale)
 }
 
-/// Visible Ask Matilde passages: open, attached and matching the current body.
+/// Comments on exactly the same passage are one conversation, oldest first. A reply is a comment
+/// of its own, so it syncs, exports and moves with the text like any other.
+fn threads(note: &Note) -> Vec<Vec<&UserComment>> {
+    let mut threads: Vec<Vec<&UserComment>> = Vec::new();
+    for comment in note.private_comments.iter().filter(|comment| !comment.archived && comment.attached()) {
+        match threads.iter_mut().find(|thread| thread[0].anchor.range() == comment.anchor.range()) {
+            Some(thread) => thread.push(comment),
+            None => threads.push(vec![comment]),
+        }
+    }
+    for thread in &mut threads {
+        thread.sort_by(|a, b| a.created.total_cmp(&b.created));
+    }
+    threads
+}
+
+/// Everything the margin shows: comment threads, and Ask Matilde passages that are open,
+/// attached and matching the current body.
 pub fn margin_items(note: &Note) -> Vec<(MarginKey, MarginItem<'_>)> {
-    let mut items: Vec<(MarginKey, MarginItem<'_>)> = note
-        .private_comments
-        .iter()
-        .filter(|comment| !comment.archived && comment.attached())
-        .map(|comment| (MarginKey::Private(comment.id), MarginItem::Private(comment)))
+    let mut items: Vec<(MarginKey, MarginItem<'_>)> = threads(note)
+        .into_iter()
+        .map(|thread| (MarginKey::Private(thread[0].id), MarginItem::Private(thread)))
         .collect();
     if let Some(review) = current_review(note) {
         for comment in &review.comments {
@@ -887,6 +903,28 @@ impl State {
             .find(|comment| comment.id == id)
     }
 
+    /// The comments sharing a passage with this one, oldest first; just itself once its passage
+    /// is gone.
+    fn thread_ids(&self, id: Uuid) -> Vec<Uuid> {
+        self.notes
+            .get(self.active)
+            .and_then(|note| {
+                threads(note)
+                    .into_iter()
+                    .find(|thread| thread.iter().any(|comment| comment.id == id))
+                    .map(|thread| thread.iter().map(|comment| comment.id).collect())
+            })
+            .unwrap_or_else(|| vec![id])
+    }
+
+    /// The open card. A thread goes by its oldest comment, which can change while it is open.
+    pub fn open_margin_key(&self) -> Option<MarginKey> {
+        self.assist.open_margin.map(|key| match key {
+            MarginKey::Private(id) => MarginKey::Private(self.thread_ids(id)[0]),
+            ask => ask,
+        })
+    }
+
     /// Persist the inline-edited text of a private comment.
     pub fn persist_private_comment(&mut self, id: Uuid) {
         let Some(body) = self.notes.get(self.active).map(|note| note.body.text.clone()) else {
@@ -908,16 +946,18 @@ impl State {
         }
     }
 
-    /// Add a private comment on the current selection, else the trimmed paragraph at the caret.
-    /// Focus the editor belonging to a private comment or Ask Matilde thread.
+    /// Put the caret in the comment being written, or in its thread's reply field.
     pub fn focus_comment_entry(&self, tx: &mut Tx, id: Uuid) {
-        if self.private_comment_by_id(id).is_some() {
+        if self.assist.editing_comment == Some(id) {
             tx.focus(format!("comment-text-{id}"), false);
+        } else if self.private_comment_by_id(id).is_some() {
+            tx.focus(format!("comment-reply-{}", self.thread_ids(id)[0]), false);
         } else if self.comment_by_id(id).is_some() {
             tx.focus(format!("ask-composer-{id}"), false);
         }
     }
 
+    /// Add a private comment on the current selection, else the trimmed paragraph at the caret.
     pub fn add_private_comment_at_cursor(&mut self) -> Option<Uuid> {
         let (body, (anchor, focus)) = {
             let note = self.notes.get(self.active)?;
@@ -938,14 +978,14 @@ impl State {
             return None;
         }
         self.close_margin();
-        // Reopen an existing comment on the same passage instead of stacking another.
+        // A passage that already has comments opens them, ready for a reply.
         if let Some(note) = self.notes.get(self.active) {
             if let Some(existing) = note
                 .private_comments
                 .iter()
                 .find(|comment| comment.attached() && comment.anchor.range() == range)
             {
-                let id = existing.id;
+                let id = self.thread_ids(existing.id)[0];
                 self.assist.open_margin = Some(MarginKey::Private(id));
                 return Some(id);
             }
@@ -988,32 +1028,101 @@ impl State {
                 eprintln!("Matilde: could not save comment: {error}");
             }
         }
+        self.assist.editing_comment = Some(id);
         self.assist.open_margin = Some(MarginKey::Private(id));
         self.assist.hovered_margin = Some(MarginKey::Private(id));
         Some(id)
     }
 
+    /// Add what is in the reply field to the thread. Returns the new comment.
+    pub fn send_comment_reply(&mut self, id: Uuid) -> Option<Uuid> {
+        let thread = self.thread_ids(id);
+        let words = thread.iter().find_map(|id| {
+            let text = self.assist.composer_text(*id).text.trim();
+            (!text.is_empty()).then(|| text.to_string())
+        })?;
+        let newest = thread
+            .iter()
+            .filter_map(|id| self.private_comment_by_id(*id))
+            .map(|comment| comment.created)
+            .fold(0.0, f64::max);
+        let body = self.notes.get(self.active)?.body.text.clone();
+        let mut reply = self.private_comment_by_id(thread[0])?.clone();
+        // Another device's clock may be ahead; a reply still comes last.
+        let now = now_seconds().max(newest + 0.001);
+        reply.id = Uuid::new_v4();
+        reply.author = None;
+        reply.created = now;
+        reply.modified = now;
+        reply.editor = TextEdit::new(words.clone()).with_return_inserts_newline(true);
+        reply.text = words;
+        if let Some(workspace) = self.workspace.as_ref()
+            && let Err(error) = workspace.save_user_comments(std::slice::from_ref(&reply), &body)
+        {
+            eprintln!("Matilde: could not save reply: {error}");
+        }
+        let id = reply.id;
+        self.notes.get_mut(self.active)?.private_comments.push(reply);
+        for id in thread {
+            self.assist.composers.remove(&id);
+        }
+        Some(id)
+    }
+
+    /// Change one of your own comments where it stands in the thread.
+    pub fn edit_comment(&mut self, id: Uuid, tx: &mut Tx) {
+        self.finish_editing();
+        self.assist.editing_comment = Some(id);
+        self.focus_comment_entry(tx, id);
+    }
+
+    /// Keep the comment being written. One left without words is taken out.
+    fn finish_editing(&mut self) {
+        let Some(id) = self.assist.editing_comment.take() else { return };
+        self.persist_private_comment(id);
+        if self
+            .private_comment_by_id(id)
+            .is_none_or(|comment| !comment.text.trim().is_empty())
+        {
+            return;
+        }
+        let rest = self.thread_ids(id).into_iter().find(|other| *other != id);
+        let open = self.assist.open_margin == Some(MarginKey::Private(id));
+        self.delete_private_comment(id);
+        // The rest of the thread stays open under its next comment.
+        if open && let Some(rest) = rest {
+            self.assist.open_margin = Some(MarginKey::Private(rest));
+            self.assist.hovered_margin = self.assist.open_margin;
+            if let Some(draft) = self.assist.composers.remove(&id) {
+                self.assist.composers.insert(rest, draft);
+            }
+        }
+    }
+
+    /// Archive a card: a comment with all its replies, or an Ask Matilde thread.
     pub fn archive_margin_item(&mut self, key: MarginKey) {
+        let was_open = self.open_margin_key() == Some(key);
         match key {
             MarginKey::Private(id) => {
-                self.persist_private_comment(id);
-                let removed = self
-                    .notes
-                    .get_mut(self.active)
-                    .and_then(|note| note.private_comments.iter().position(|comment| comment.id == id))
-                    .and_then(|index| {
-                        let note = self.notes.get_mut(self.active)?;
-                        Some(note.private_comments.remove(index))
-                    });
-                if let Some(mut comment) = removed {
+                self.finish_editing();
+                // Finishing can take out an emptied first comment and leave the next in its place.
+                let id = match self.assist.open_margin {
+                    Some(MarginKey::Private(open)) if was_open => open,
+                    _ => id,
+                };
+                self.send_comment_reply(id);
+                for id in self.thread_ids(id) {
+                    let Some(note) = self.notes.get_mut(self.active) else { break };
+                    let Some(index) = note.private_comments.iter().position(|comment| comment.id == id) else {
+                        continue;
+                    };
+                    let mut comment = note.private_comments.remove(index);
                     comment.archived = true;
-                    if let Some(note) = self.notes.get_mut(self.active) {
-                        note.archived_comments.push(comment);
-                    }
-                    if let Some(workspace) = self.workspace.as_ref() {
-                        if let Err(error) = workspace.archive_user_comment(&id) {
-                            eprintln!("Matilde: could not archive comment: {error}");
-                        }
+                    note.archived_comments.push(comment);
+                    if let Some(workspace) = self.workspace.as_ref()
+                        && let Err(error) = workspace.archive_user_comment(&id)
+                    {
+                        eprintln!("Matilde: could not archive comment: {error}");
                     }
                 }
             }
@@ -1021,7 +1130,7 @@ impl State {
                 self.set_ask_status(id, "dismissed");
             }
         }
-        if self.assist.open_margin == Some(key) {
+        if was_open {
             self.assist.open_margin = None;
         }
         if self.assist.hovered_margin == Some(key) {
@@ -1029,7 +1138,6 @@ impl State {
         }
     }
 
-    #[allow(dead_code)]
     pub fn delete_private_comment(&mut self, id: Uuid) {
         if self.assist.open_margin == Some(MarginKey::Private(id)) {
             self.assist.open_margin = None;
@@ -1101,20 +1209,15 @@ impl State {
 }
 
 impl State {
-    /// Close the open margin card. A note or thread left without any words was never really
-    /// started, so it goes with it.
+    /// Close the open margin card, keeping what was typed. A comment or thread left without any
+    /// words was never really started, so it goes with it.
     pub fn close_margin(&mut self) {
         self.assist.open_thread = None;
-        let was_open = self.assist.open_margin;
+        self.finish_editing();
+        let was_open = self.open_margin_key();
         match self.assist.open_margin.take() {
             Some(MarginKey::Private(id)) => {
-                self.persist_private_comment(id);
-                if self
-                    .private_comment_by_id(id)
-                    .is_some_and(|comment| comment.text.trim().is_empty())
-                {
-                    self.delete_private_comment(id);
-                }
+                self.send_comment_reply(id);
             }
             Some(MarginKey::Ask(id)) => self.discard_empty_thread(id),
             None => {}
@@ -1134,7 +1237,7 @@ impl State {
 
     /// Open a card from the margin and put the caret in its composer.
     pub fn open_margin_item(&mut self, key: MarginKey, tx: &mut Tx) {
-        if self.assist.open_margin == Some(key) {
+        if self.open_margin_key() == Some(key) {
             return;
         }
         self.close_margin();
@@ -1173,16 +1276,17 @@ fn passages(state: &State, note_index: usize) -> Vec<(MarginKey, Range<usize>, b
     let Some(note) = state.notes.get(note_index) else {
         return Vec::new();
     };
+    let open = state.open_margin_key();
     margin_items(note)
         .into_iter()
         .filter_map(|(key, item)| {
             let range = match item {
-                MarginItem::Private(comment) => comment.anchor.range(),
+                MarginItem::Private(thread) => thread[0].anchor.range(),
                 MarginItem::Ask(comment) => comment.range(),
             };
             let range = clamp_range(&note.body.text, range);
             let strong = state.assist.hovered_margin == Some(key)
-                || state.assist.open_margin == Some(key);
+                || open == Some(key);
             (!range.is_empty()).then_some((key, range, strong))
         })
         .collect()
@@ -1283,7 +1387,7 @@ fn passage_quote(quote: &str, lines: usize, key: MarginKey, paper: Paper) -> El 
         .pr(24.0)
         .child(el().w(2.5).my(2.0).radius(ui::RADIUS_PILL).fill(rule))
         .child(
-            text(quote.split_whitespace().collect::<Vec<_>>().join(" "))
+            text(quote.lines().map(crate::plain_line).collect::<Vec<_>>().join(" "))
                 .font(card_font())
                 .color(paper.muted)
                 .min_w(0.0)
@@ -1377,58 +1481,163 @@ fn card_shell(state: &State, card: Card, top: f32, width: f32, paper: Paper) -> 
     shell.absolute(0.0, top)
 }
 
-fn private_card(comment: &UserComment, paper: Paper, open: bool, spellcheck: bool) -> Card {
-    let key = MarginKey::Private(comment.id);
-    let id = comment.id;
-    let empty = comment.editor.text.trim().is_empty();
-    let mut inner = col()
-        .w_full()
-        .gap(if open { 12.0 } else { 8.0 })
-        .child(passage_quote(&comment.anchor.quote, if open { 3 } else { 2 }, key, paper));
-    if let Some(author) = comment.author.as_deref().filter(|author| !author.is_empty()) {
-        inner = inner.child(
-            text(format!("From {author}"))
-                .font(ui_font(11.0, 400.0))
-                .color(paper.muted),
-        );
+fn private_card(state: &State, thread: &[&UserComment], paper: Paper, open: bool) -> Card {
+    let first = thread[0];
+    let key = MarginKey::Private(first.id);
+    let quote = passage_quote(&first.anchor.quote, if open { 3 } else { 2 }, key, paper);
+    let mut inner = col().w_full().gap(if open { 12.0 } else { 8.0 }).child(quote);
+    if !open {
+        if let Some(author) = author(first) {
+            inner = inner.child(quiet(author.to_string(), paper));
+        }
+        inner = inner.child(card_copy(&first.editor.text, paper).max_lines(4));
+        if thread.len() > 1 {
+            inner = inner.child(quiet(replies_label(thread), paper));
+        }
+        return Card { key, open, unread: false, archivable: true, inner };
     }
-    inner = if open {
-        let field = text_input(&comment.editor, card_font())
-            .key(format!("comment-text-{id}"))
-            .label("Comment")
-            .placeholder("Add a note…", paper.muted.alpha(0.75))
-            .return_inserts_newline(true)
-            .spellcheck(spellcheck)
-            .w_full()
-            .color(paper.ink)
-            .caret(paper.accent, paper.accent.alpha(0.2))
-            .on_focus_change(move |s: &mut State, focused, _tx| {
-                if focused {
-                    s.sidebar_focused = false;
-                }
-            })
-            .on_edit_opt(move |s: &mut State| s.private_comment_editor_mut(id))
-            .on_input_change(move |s: &mut State, _tx: &mut Tx| s.persist_private_comment(id))
-            .on_input_key(move |s: &mut State, ev, tx| {
-                if ev.key == Key::Enter && !ev.mods.shift {
-                    finish_comment(s, tx);
-                    return true;
-                }
-                false
-            });
-        inner.child(ui::composer_box(
-            field,
-            ui::composer_action(&icons::DONE, "Done", !empty, paper, finish_comment),
-            paper,
-        ))
-    } else {
-        inner.child(card_copy(&comment.editor.text, paper).max_lines(4))
-    };
-    Card { key, open, unread: false, archivable: !empty, inner }
+
+    // A comment that is only just being written: nothing to show but its field.
+    let new = thread.len() == 1
+        && state.assist.editing_comment == Some(first.id)
+        && first.text.trim().is_empty();
+    for comment in thread {
+        inner = inner.child(if state.assist.editing_comment == Some(comment.id) {
+            comment_field(comment, paper, state.spellcheck)
+        } else {
+            comment_in_thread(comment, paper)
+        });
+    }
+    if state.assist.editing_comment.is_none() {
+        inner = inner.child(reply_field(state, first.id, paper));
+    }
+    Card { key, open, unread: false, archivable: !new, inner }
 }
 
-/// Close the card and hand the caret back to the writing.
+fn author(comment: &UserComment) -> Option<&str> {
+    comment.author.as_deref().map(str::trim).filter(|author| !author.is_empty())
+}
+
+fn quiet(copy: String, paper: Paper) -> El {
+    text(copy).font(ui_font(11.5, 400.0)).color(paper.muted)
+}
+
+/// Under a closed card: how much follows, and from whom when only one person replied.
+fn replies_label(thread: &[&UserComment]) -> String {
+    let replies = &thread[1..];
+    let count = if replies.len() == 1 { "1 reply".to_string() } else { format!("{} replies", replies.len()) };
+    match author(replies[0]) {
+        Some(name) if replies.iter().all(|reply| author(reply) == Some(name)) => format!("{count} from {name}"),
+        _ => count,
+    }
+}
+
+/// One comment in an open thread. Yours can be changed; a reader's words stay as they were.
+fn comment_in_thread(comment: &UserComment, paper: Paper) -> El {
+    let id = comment.id;
+    let mut heading = row()
+        .w_full()
+        .h(18.0)
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(author(comment).unwrap_or("You").to_string())
+                .font(ui_font(13.0, 500.0))
+                .color(paper.ink)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(quiet(crate::model::relative_time(Some(comment.created), now_seconds()), paper).grow(1.0));
+    if author(comment).is_none() {
+        heading = heading.child(
+            el()
+                .size(22.0, 22.0)
+                // Under the archive button.
+                .mr(-3.0)
+                .center()
+                .radius(ui::RADIUS_SM)
+                .hover(paper.ink.alpha(0.07))
+                .cursor(Cursor::Pointer)
+                .label("Edit comment")
+                .help("Edit")
+                .on_press(move |s: &mut State, tx: &mut Tx| s.edit_comment(id, tx))
+                .child(icon(&icons::EDIT, 13.0).color(paper.muted.alpha(0.7))),
+        );
+    }
+    col()
+        .key(format!("comment-{id}"))
+        .w_full()
+        .gap(3.0)
+        .child(heading)
+        .child(card_copy(&comment.editor.text, paper))
+}
+
+fn comment_input(edit: &TextEdit, key: String, label: &str, placeholder: &str, spellcheck: bool, paper: Paper) -> El {
+    text_input(edit, card_font())
+        .key(key)
+        .label(label)
+        .placeholder(placeholder, paper.muted.alpha(0.75))
+        .return_inserts_newline(true)
+        .spellcheck(spellcheck)
+        .w_full()
+        .color(paper.ink)
+        .caret(paper.accent, paper.accent.alpha(0.2))
+        .on_focus_change(move |s: &mut State, focused, _tx| {
+            if focused {
+                s.sidebar_focused = false;
+            }
+        })
+}
+
+/// A comment while it is being written or changed.
+fn comment_field(comment: &UserComment, paper: Paper, spellcheck: bool) -> El {
+    let id = comment.id;
+    let empty = comment.editor.text.trim().is_empty();
+    let field = comment_input(&comment.editor, format!("comment-text-{id}"), "Comment", "Add a note…", spellcheck, paper)
+        .on_edit_opt(move |s: &mut State| s.private_comment_editor_mut(id))
+        .on_input_change(move |s: &mut State, _tx: &mut Tx| s.persist_private_comment(id))
+        .on_input_key(move |s: &mut State, ev, tx| {
+            if ev.key == Key::Enter && !ev.mods.shift {
+                finish_comment(s, tx);
+                return true;
+            }
+            false
+        });
+    ui::composer_box(field, ui::composer_action(&icons::DONE, "Done", !empty, paper, finish_comment), paper)
+}
+
+/// Where the next comment on the passage is written.
+fn reply_field(state: &State, id: Uuid, paper: Paper) -> El {
+    let reply = state.assist.composer_text(id);
+    let send = move |s: &mut State, tx: &mut Tx| {
+        s.send_comment_reply(id);
+        s.focus_comment_entry(tx, id);
+    };
+    let field = comment_input(reply, format!("comment-reply-{id}"), "Reply", "Reply…", state.spellcheck, paper)
+        .on_edit_opt(move |s: &mut State| Some(s.assist.composer_mut(id)))
+        .on_input_key(move |s: &mut State, ev, tx| {
+            if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.cmd {
+                send(s, tx);
+                return true;
+            }
+            false
+        });
+    let ready = !reply.text.trim().is_empty();
+    ui::composer_box(field, ui::composer_action(&icons::SEND, "Send", ready, paper, send), paper)
+}
+
+/// Done with a new comment: close the card and hand the caret back to the writing. Done with a
+/// change inside a longer thread: go back to the thread.
 fn finish_comment(s: &mut State, tx: &mut Tx) {
+    if let Some(id) = s.assist.editing_comment
+        && s.thread_ids(id).len() > 1
+    {
+        s.finish_editing();
+        if let Some(MarginKey::Private(open)) = s.open_margin_key() {
+            s.focus_comment_entry(tx, open);
+        }
+        return;
+    }
     s.close_margin();
     if let Some(note) = s.notes.get(s.active) {
         tx.focus(format!("body-{}", note.id), false);
@@ -1692,9 +1901,10 @@ pub fn margin_column(state: &State, cx: &Cx<State>, note_index: usize, paper: Pa
         anchors.push(last_anchor);
         heights.push(cx.layout_size(&card_key(*key)).map_or(110.0, |size| size[1]));
     }
+    let open_key = state.open_margin_key();
     let open = items
         .iter()
-        .position(|(key, _)| state.assist.open_margin == Some(*key));
+        .position(|(key, _)| open_key == Some(*key));
     let tops = stack_cards(&anchors, &heights, open);
     let bottom = tops
         .iter()
@@ -1709,9 +1919,9 @@ pub fn margin_column(state: &State, cx: &Cx<State>, note_index: usize, paper: Pa
         .min_w(width)
         .h(bottom + 96.0);
     for ((key, item), top) in items.into_iter().zip(tops) {
-        let is_open = state.assist.open_margin == Some(key);
+        let is_open = open_key == Some(key);
         let card = match item {
-            MarginItem::Private(comment) => private_card(comment, paper, is_open, state.spellcheck),
+            MarginItem::Private(thread) => private_card(state, &thread, paper, is_open),
             MarginItem::Ask(comment) => ask_card(state, comment, paper, is_open),
         };
         column = column.child(card_shell(state, card, top, width, paper));
@@ -2045,6 +2255,82 @@ mod tests {
         assert_eq!(reloaded.notes[0].private_comments.len(), 1);
         assert_eq!(reloaded.notes[0].private_comments[0].text, "keep beta");
         assert_eq!(reloaded.notes[0].private_comments[0].anchor.quote, "beta");
+    }
+
+    #[test]
+    fn comments_on_one_passage_are_a_thread_you_can_add_to() {
+        let root = tempdir().unwrap();
+        let store = tempdir().unwrap();
+        let workspace = Workspace::open(root.path(), store.path()).unwrap();
+        let body = "Alpha beta gamma";
+        let draft = workspace.create("Draft", "", "", body).unwrap();
+        let mut from_reader = UserComment::new(&draft.id, anchor_for(body, "beta"));
+        from_reader.text = "Is this the right word?".into();
+        from_reader.author = Some("Anna".into());
+        // Written on a device whose clock runs ahead.
+        from_reader.created += 60.0;
+        workspace.save_user_comments(&[from_reader.clone()], body).unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        state.open_note(0);
+
+        // Commenting on the passage again opens the thread instead of the reader's text.
+        let id = state.add_private_comment_range(6..10).unwrap();
+        assert_eq!(id, from_reader.id);
+        assert_eq!(state.assist.editing_comment, None);
+        assert!(state.send_comment_reply(id).is_none(), "an empty reply is not sent");
+        *state.assist.composer_mut(id) = TextEdit::new(" It is for now. ");
+        state.send_comment_reply(id).unwrap();
+        // What is typed when the card closes is kept too.
+        *state.assist.composer_mut(id) = TextEdit::new("Changed my mind.");
+        state.close_margin();
+
+        let items = margin_items(&state.notes[0]);
+        assert_eq!(items.len(), 1, "one card for the passage");
+        let MarginItem::Private(thread) = &items[0].1 else { panic!("a private thread") };
+        let words: Vec<_> = thread.iter().map(|comment| (author(comment), comment.text.as_str())).collect();
+        assert_eq!(
+            words,
+            [(Some("Anna"), "Is this the right word?"), (None, "It is for now."), (None, "Changed my mind.")]
+        );
+        assert_eq!(replies_label(thread), "2 replies");
+
+        // The thread moves with its passage and is there again after a restart.
+        state.notes[0].body = TextEdit::new("Very Alpha beta gamma").with_return_inserts_newline(true);
+        state.observe_edits_at(1.0);
+        assert_eq!(margin_items(&state.notes[0]).len(), 1);
+        assert!(state.flush_active());
+        let workspace = state.workspace.take().unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        state.open_note(0);
+        assert_eq!(margin_items(&state.notes[0]).len(), 1);
+
+        // Archiving puts the whole conversation away.
+        state.archive_margin_item(MarginKey::Private(id));
+        assert!(margin_items(&state.notes[0]).is_empty());
+        assert_eq!(state.notes[0].archived_comments.len(), 3);
+        let workspace = state.workspace.as_ref().unwrap();
+        assert_eq!(workspace.archived_user_comments(&draft.id, "Very Alpha beta gamma").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn emptying_your_own_comment_takes_it_out_of_the_thread() {
+        let mut state = State::default();
+        let first = state.notes[0].private_comments[0].id;
+        let mut tx = Tx::default();
+        state.open_margin_item(MarginKey::Private(first), &mut tx);
+        *state.assist.composer_mut(first) = TextEdit::new("And one more thing");
+        let second = state.send_comment_reply(first).unwrap();
+        state.edit_comment(first, &mut tx);
+        *state.private_comment_editor_mut(first).unwrap() = TextEdit::new("  ");
+        finish_comment(&mut state, &mut tx);
+        assert_eq!(state.open_margin_key(), Some(MarginKey::Private(second)));
+        assert_eq!(state.notes[0].private_comments.len(), 1);
+
+        state.edit_comment(second, &mut tx);
+        *state.private_comment_editor_mut(second).unwrap() = TextEdit::new("");
+        finish_comment(&mut state, &mut tx);
+        assert!(state.notes[0].private_comments.is_empty());
+        assert_eq!(state.open_margin_key(), None);
     }
 
     #[test]
