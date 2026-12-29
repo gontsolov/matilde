@@ -326,6 +326,8 @@ pub struct State {
     pub next_label_refresh: f64,
     pub sync: SyncManager,
     pub session: SessionController,
+    /// Sentence versions of the active note (local to this workspace's database).
+    pub versions: crate::versions::VersionsState,
     pub slash: SlashState,
     pub feedback: FeedbackState,
     pub share: crate::margin_links::ShareState,
@@ -536,6 +538,7 @@ impl State {
             window: String::new(),
             window_title: String::new(),
             session: SessionController::default(),
+            versions: crate::versions::VersionsState::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
             share: crate::margin_links::ShareState::default(),
@@ -595,6 +598,7 @@ impl State {
             window: String::new(),
             window_title: String::new(),
             session: SessionController::default(),
+            versions: crate::versions::VersionsState::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
             share: crate::margin_links::ShareState::default(),
@@ -689,6 +693,7 @@ impl State {
         state.ribbons.load(&workspace);
         state.workspace = Some(workspace);
         state.load_assist_config();
+        state.versions_bind_active();
         Ok(state)
     }
 
@@ -738,6 +743,8 @@ impl State {
                 self.ribbons.load(workspace);
             }
             self.ribbons.opening(&self.notes[index]);
+            self.versions_bind_active();
+            crate::keep_going::ensure_for_active(self);
             if let Some(session) = self.session.active.as_mut() {
                 session.resume(now_seconds());
             }
@@ -830,6 +837,7 @@ impl State {
         self.reveal_folder(folder);
         self.assist_bind_active();
         self.stash_bind_active();
+        self.versions_bind_active();
         self.announce_new_note();
         Some(id)
     }
@@ -1051,6 +1059,7 @@ impl State {
             self.screen = Screen::Home;
             self.assist_bind_active();
             self.stash_bind_active();
+            self.versions_bind_active();
         } else if removing_active {
             self.active = index.min(self.notes.len() - 1);
             if windows::holder(&self.window, &self.notes[self.active].draft_id).is_some() {
@@ -1058,6 +1067,7 @@ impl State {
             }
             self.assist_bind_active();
             self.stash_bind_active();
+            self.versions_bind_active();
         } else if index < self.active {
             self.active -= 1;
         }
@@ -1115,6 +1125,7 @@ impl State {
         self.reveal_folder(&folder);
         self.assist_bind_active();
         self.stash_bind_active();
+        self.versions_bind_active();
         self.announce_new_note();
         Some(id)
     }
@@ -1227,6 +1238,8 @@ impl State {
         for (index, old, new) in pending {
             self.track_note_anchors(index, &old, &new);
         }
+        crate::keep_going::advance(self);
+        crate::versions::settle(self);
         let _ = self.observe_assist_changes(now);
         if observed {
             self.toolbar_dimmed = true;
@@ -1464,6 +1477,7 @@ impl State {
                 self.screen = Screen::Home;
                 self.assist_bind_active();
                 self.stash_bind_active();
+                self.versions_bind_active();
             }
         }
     }
@@ -1492,6 +1506,7 @@ impl State {
         let title = note_title_label(&note.title.text);
         let body = format!("body-{}", note.id);
         self.session.start(now_seconds(), &id, &title, words);
+        crate::keep_going::begin(self);
         self.session.restore_sidebar = self.sidebar_open;
         self.sidebar_open = false;
         self.sidebar_focused = false;
@@ -1537,6 +1552,7 @@ impl State {
                 let _ = workspace.save_writing_session(&record);
             }
         }
+        crate::keep_going::advance(self);
         self.settle_after_session();
         true
     }
@@ -1780,6 +1796,7 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     state.sync_slash();
     crate::ribbon::arrive(state, tx);
+    state.versions_bind_active();
     if let Some(result) = state.feedback.poll() {
         redraw = true;
         match result {

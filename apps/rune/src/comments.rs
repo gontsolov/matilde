@@ -1208,6 +1208,7 @@ impl State {
                 }
             }
         }
+        crate::versions::after_body_change(self, note_index, old_body, new_body);
     }
 }
 

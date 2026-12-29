@@ -282,6 +282,27 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
     ));
     items.push(menu_item(
         "View",
+        "Try Another Version",
+        "view-another-version",
+        Some("alt+cmd+v"),
+        another_version_action,
+    ));
+    items.push(menu_item(
+        "View",
+        "Previous Version",
+        "view-previous-version",
+        Some("alt+cmd+left"),
+        previous_version_action,
+    ));
+    items.push(menu_item(
+        "View",
+        "Next Version",
+        "view-next-version",
+        Some("alt+cmd+right"),
+        next_version_action,
+    ));
+    items.push(menu_item(
+        "View",
         "Focus Session\u{2026}",
         "view-writing-session",
         None,
@@ -454,6 +475,20 @@ fn branch_action(s: &mut State, _tx: &mut Tx) {
     if s.screen == Screen::Editor && !s.notes.is_empty() {
         s.branch_active();
     }
+}
+
+fn another_version_action(s: &mut State, tx: &mut Tx) {
+    if s.screen == Screen::Editor && !s.notes.is_empty() {
+        crate::versions::try_another_version(s, tx, None);
+    }
+}
+
+fn previous_version_action(s: &mut State, tx: &mut Tx) {
+    crate::versions::flip_at_caret(s, tx, -1);
+}
+
+fn next_version_action(s: &mut State, tx: &mut Tx) {
+    crate::versions::flip_at_caret(s, tx, 1);
 }
 
 fn writing_session_action(s: &mut State, tx: &mut Tx) {
