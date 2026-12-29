@@ -1889,6 +1889,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 ))
                 .child(scroll_canvas),
             p,
+            ribbon::is_dark(p),
         ))
         .children(paper_motion::over(s, cx, p, ribbon::is_dark(p)));
     if s.title_scrolled {
