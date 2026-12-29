@@ -296,6 +296,7 @@ pub struct State {
     pub session: SessionController,
     pub slash: SlashState,
     pub feedback: FeedbackState,
+    pub whats_new: crate::whats_new::WhatsNewState,
     pub notice: Option<Notice>,
     /// This window's key among the open windows (empty in headless runs).
     pub window: String,
@@ -493,6 +494,7 @@ impl State {
             session: SessionController::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
+            whats_new: crate::whats_new::WhatsNewState::default(),
             notice: None,
         }
     }
@@ -532,6 +534,7 @@ impl State {
             session: SessionController::default(),
             slash: SlashState::default(),
             feedback: FeedbackState::default(),
+            whats_new: crate::whats_new::WhatsNewState::default(),
             notice: None,
         }
     }

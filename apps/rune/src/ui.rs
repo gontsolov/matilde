@@ -168,6 +168,12 @@ impl Dialog {
         self
     }
 
+    /// A dialog wider than the shared wide default, for two-pane content.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
         self
