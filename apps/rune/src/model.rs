@@ -283,6 +283,8 @@ pub struct State {
     /// How far the top bar's title has come in, 0 to 1; follows the scroll exactly.
     pub title_progress: rune::Live<f32>,
     pub outline: crate::outline::OutlineState,
+    pub gaps: crate::gaps::GapState,
+    pub ribbons: crate::ribbon::Ribbons,
     pub comparison: Option<Comparison>,
     pub sidebar_open: bool,
     #[allow(dead_code)]
@@ -497,6 +499,8 @@ impl State {
             title_scrolled: false,
             title_progress: rune::Live::new(0.0),
             outline: Default::default(),
+            gaps: Default::default(),
+            ribbons: Default::default(),
             comparison: None,
             sidebar_open: true,
             margin_open: true,
@@ -551,6 +555,8 @@ impl State {
             title_scrolled: false,
             title_progress: rune::Live::new(0.0),
             outline: Default::default(),
+            gaps: Default::default(),
+            ribbons: Default::default(),
             comparison: None,
             sidebar_open: true,
             margin_open: true,
@@ -668,6 +674,7 @@ impl State {
         state.next_id = notes.len();
         state.notes = notes;
         state.folders = folders;
+        state.ribbons.load(&workspace);
         state.workspace = Some(workspace);
         state.load_assist_config();
         Ok(state)
@@ -715,6 +722,10 @@ impl State {
             self.toolbar_dimmed = false;
             self.assist_bind_active();
             self.stash_bind_active();
+            if let Some(workspace) = &self.workspace {
+                self.ribbons.load(workspace);
+            }
+            self.ribbons.opening(&self.notes[index]);
             if let Some(session) = self.session.active.as_mut() {
                 session.resume(now_seconds());
             }
@@ -734,6 +745,9 @@ impl State {
         self.stash.is_open = false;
         self.close_comparison();
         self.screen = Screen::Home;
+        if let Some(workspace) = &self.workspace {
+            self.ribbons.load(workspace);
+        }
         self.palette_open = false;
         self.find.open = false;
         self.switcher_open = false;
@@ -1753,6 +1767,7 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         state.window_title = title;
     }
     state.sync_slash();
+    crate::ribbon::arrive(state, tx);
     if let Some(result) = state.feedback.poll() {
         redraw = true;
         match result {

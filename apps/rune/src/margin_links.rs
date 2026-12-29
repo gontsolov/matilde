@@ -911,7 +911,9 @@ pub fn modal(s: &State, p: Paper, dark: bool) -> El {
         None => (None, None),
     };
     let mut dialog = dialog.error(error);
-    if let Some(message) = quiet {
+    // Said once and quietly: a friend would read the placeholders too.
+    let open = s.notes.get(s.active).and_then(|note| crate::gaps::reminder(&note.body.text));
+    if let Some(message) = quiet.or(open.as_deref()) {
         let status = text(message.to_string()).font(ui::modal_subtitle_font()).color(p.muted);
         dialog = dialog.footer(Some(status), vec![]);
     }

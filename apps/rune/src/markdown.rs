@@ -19,6 +19,8 @@ pub struct StyledMarkdown {
     pub replacements: Vec<(Range<usize>, String)>,
     pub checkboxes: Vec<Checkbox>,
     pub headings: Vec<Heading>,
+    /// Placeholders still to be written.
+    pub gaps: Vec<crate::gaps::Gap>,
     lines: Vec<(Range<usize>, Option<Block>)>,
 }
 
@@ -563,8 +565,13 @@ fn parse_inline(
             }
         }
 
-        // 2. Links: [label](url)
+        // 2. Placeholders and links: [TK words], [label](url)
         if bytes[i] == b'[' {
+            if let Some(gap) = crate::gaps::gap_at(line, i) {
+                crate::gaps::style(line, line_start, &gap, paper, out);
+                i = gap.range.end;
+                continue;
+            }
             if let Some((close_bracket, close_paren)) = parse_link_at(line, i) {
                 if close_bracket > i + 1 {
                     out.conceal.push((line_start + i)..(line_start + i + 1));

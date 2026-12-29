@@ -3123,7 +3123,7 @@ pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
     }
     let (anchor, focus) = note.body.range();
     // A selected picture has no words to ask or comment about.
-    if focus == anchor || crate::images::image_selected(s, crate::pane::Pane::Main) {
+    if focus == anchor || crate::images::image_selected(s, crate::pane::Pane::Main) || crate::gaps::selected(&note.body) {
         return None;
     }
     let body_key = format!("body-{}", note.id);

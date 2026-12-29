@@ -14,6 +14,7 @@ mod exchange;
 mod feedback;
 mod find;
 mod folders;
+mod gaps;
 mod greeting;
 mod icons;
 mod images;
@@ -30,6 +31,7 @@ mod keychain;
 mod model;
 mod outline;
 mod prefs;
+mod ribbon;
 mod settings;
 mod shaders;
 mod slash;
@@ -134,6 +136,18 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if ev.is_command('a') && ev.mods.shift {
             s.ask_matilde_shortcut(tx);
+            return true;
+        }
+        if ev.is_command('t') && ev.mods.shift && !modal_open(s) {
+            gaps::insert_at_caret(s, tx);
+            return true;
+        }
+        if ev.is_command('t') && ev.mods.alt && !modal_open(s) {
+            gaps::next(s, tx);
+            return true;
+        }
+        if ev.is_command('r') && ev.mods.shift && !modal_open(s) {
+            ribbon::leave(s, tx);
             return true;
         }
         if ev.is_command('b') && ev.mods.shift {
@@ -489,6 +503,7 @@ fn home_view(s: &State, p: Paper) -> El {
                 .wrap()
                 .max_lines(2),
             )
+            .children(s.ribbons.of(note).and_then(|ribbon| ribbon::line(ribbon, p)))
             .child(
                 text(preview)
                     .font(serif(14.0, 400.0, 21.0))
@@ -527,7 +542,8 @@ fn home_view(s: &State, p: Paper) -> El {
                 p.preset,
                 true,
             ))
-            .child(card_content);
+            .child(card_content)
+            .children(s.ribbons.of(note).map(|_| ribbon::hanging(p).absolute(248.0, 0.0)));
 
         fan = fan.child(card);
     }
@@ -585,7 +601,7 @@ fn without_link_syntax(line: &str) -> String {
 fn plain_preview(md: &str, max_chars: usize) -> String {
     let mut lines: Vec<String> = Vec::new();
     for line in md.lines() {
-        let words = without_link_syntax(line);
+        let words = without_link_syntax(&gaps::without_brackets(line));
         // An image on its own line leaves nothing behind, and blank lines never pile up.
         let blank = words.trim().is_empty();
         if blank && lines.last().is_none_or(|last| last.trim().is_empty()) {
@@ -1434,9 +1450,11 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .replace_ranges(styled.replacements)
         .spellcheck(s.spellcheck)
         .spellcheck_skip(spellcheck::skipped(&active_note.body))
-        .line_widgets(paragraph_gaps(&body_key, gaps, move |s: &mut State| {
-            s.notes.get_mut(active_idx).map(|note| &mut note.body)
-        }))
+        .line_widgets(
+            ribbon::widget(s, active_note, p).into_iter().chain(paragraph_gaps(&body_key, gaps, move |s: &mut State| {
+                s.notes.get_mut(active_idx).map(|note| &mut note.body)
+            })),
+        )
         .pill_inline_image(move |id| pill_images.get(id).cloned())
         .pill_style(images::pill_style(s, Pane::Main, p))
         .pill_copy_text(move |id| pill_copy.get(id).cloned())
@@ -1445,6 +1463,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .into_iter()
                 .chain(checklist::marker_highlights(&body_key, &styled.checkboxes))
                 .chain(outline::marker_highlights(&body_key, &styled.headings))
+                .chain(gaps::highlights(&body_key, &styled.gaps, p))
                 .chain(images::selection_markers(s, Pane::Main))
                 .chain(find::highlights(s, Pane::Main, p)),
         )
@@ -1486,13 +1505,16 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 return true;
             }
             images::handle_key(s, Pane::Main, ev)
+                || gaps::handle_key(&mut s.gaps, &mut s.notes[active_idx].body, ev)
                 || handle_editor_key(&mut s.notes[active_idx].body, ev)
         })
         .on_pressing_change(|s: &mut State, pressing, tx| {
-            if !pressing {
+            if !pressing && !gaps::clicked(s) {
                 comments::open_passage_at_caret(s, tx);
             }
         });
+    let body_input =
+        gaps::with_pencil(body_input, &body_key, &styled.gaps, s.prefs.body_leading(), cx, p);
     let body_input = checklist::with_boxes(
         body_input,
         &body_key,
@@ -1735,6 +1757,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 &canvas_key,
                 &styled.headings,
                 &heading_tops,
+                &active_note.body.text,
+                &styled.gaps,
                 p,
             )
         })
@@ -1999,6 +2023,7 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
         .child(ui::menu_row("Add Comment", "⇧⌘K", false, p, |s, tx| {
             s.add_comment_shortcut(tx);
         }))
+        .child(ui::menu_row(ribbon::menu_title(s), "⇧⌘R", false, p, ribbon::leave))
         .child(ui::menu_row("Branch Draft", "⇧⌘B", false, p, |s, _tx| {
             s.more_menu_open = false;
             s.session.menu_open = false;
@@ -2283,6 +2308,9 @@ enum PaletteTarget {
     RenameNote,
     DuplicateNote,
     Find,
+    Placeholder,
+    NextPlaceholder,
+    Ribbon,
 }
 
 struct PaletteItem {
@@ -2488,6 +2516,23 @@ fn palette_groups(s: &State) -> PaletteGroups {
         None,
         &icons::SUN_MOON,
     );
+    if let Some(note) = s.notes.get(s.active).filter(|_| s.screen == Screen::Editor) {
+        push_action(PaletteTarget::Placeholder, "Placeholder".to_string(), Some("⇧⌘T"), &icons::PENCIL);
+        if !gaps::gaps_in(&note.body.text).is_empty() {
+            push_action(
+                PaletteTarget::NextPlaceholder,
+                "Next Placeholder".to_string(),
+                Some("⌥⌘T"),
+                &icons::PENCIL,
+            );
+        }
+        push_action(
+            PaletteTarget::Ribbon,
+            ribbon::menu_title(s).to_string(),
+            Some("⇧⌘R"),
+            &icons::BOOKMARK,
+        );
+    }
     let session_active = s.session.is_active();
     if session_active || (s.screen == Screen::Editor && !s.notes.is_empty()) {
         push_action(
@@ -2718,6 +2763,9 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
             s.palette_open = false;
             s.duplicate_note(s.active);
         }
+        PaletteTarget::Placeholder => gaps::insert_at_caret(s, tx),
+        PaletteTarget::NextPlaceholder => gaps::next(s, tx),
+        PaletteTarget::Ribbon => ribbon::leave(s, tx),
         PaletteTarget::Find => {
             s.palette_open = false;
             find::open(s, tx);
@@ -2750,7 +2798,11 @@ pub(crate) fn start_export(s: &mut State, format: ExportFormat, tx: &mut Tx) {
                             .and_then(|name| name.to_str())
                             .unwrap_or("the note")
                             .to_string();
-                        s.set_notice(format!("Exported {name}"));
+                        let open = s.notes.get(s.active).and_then(|note| gaps::reminder(&note.body.text));
+                        s.set_notice(match open {
+                            Some(open) => format!("Exported {name} · {open}"),
+                            None => format!("Exported {name}"),
+                        });
                     }
                     Err(error) => s.set_error_notice(format!("Could not export: {error}")),
                 },
@@ -3309,6 +3361,21 @@ fn paragraphs_scene(dark: bool) -> State {
 }
 
 /// A longer note in parts, for the outline at the left of the page.
+fn placeholders_scene(dark: bool) -> State {
+    let mut state = paragraphs_scene(dark);
+    let body = "Nobody moves to Berlin for the winter. You arrive in June, when the canals are full of swimmers and the light refuses to leave, and you assume this is what it will always be like.\n\n## The first cold morning\nThen comes [TK the morning the heating broke], and the city shows you its other face. The light goes at four, the trams glow, and nobody is performing summer for you.\n\n[TK something about Frau Neumann and the coal cellar, she has to come in before the canal]\n\n## Walking home the long way\nMy grandmother used to say that you only know a street once you have walked it [TK].\n\n## Until June\nI know how this one ends: with the windows open, and the whole house listening to the same song.";
+    state.notes[0].body = TextEdit::new(body).with_return_inserts_newline(true);
+    state
+}
+
+fn ribbon_scene(dark: bool) -> State {
+    let mut state = placeholders_scene(dark);
+    let note = &state.notes[0];
+    let at = note.body.text.find("\n\n## Until").unwrap();
+    state.ribbons.lay(note, at, "The bridge at night, then straight to June");
+    state
+}
+
 fn outline_scene(dark: bool) -> State {
     let mut state = paragraphs_scene(dark);
     let words = "The light goes at four, the trams glow, and nobody is performing summer for you. You start to notice small things: the baker who props the door open, the last yellow leaves on the bridge.\n";
@@ -3372,6 +3439,18 @@ fn main() {
                 *s = State::default();
                 s.screen = Screen::Home;
                 s.theme_override = Some(false);
+            }),
+            ("placeholders", |s| *s = placeholders_scene(false)),
+            ("placeholders-dark", |s| *s = placeholders_scene(true)),
+            ("ribbon", |s| *s = ribbon_scene(false)),
+            ("ribbon-dark", |s| *s = ribbon_scene(true)),
+            ("ribbon-home", |s| {
+                *s = ribbon_scene(false);
+                s.screen = Screen::Home;
+            }),
+            ("ribbon-home-dark", |s| {
+                *s = ribbon_scene(true);
+                s.screen = Screen::Home;
             }),
             ("outline", |s| *s = outline_scene(false)),
             ("outline-dark", |s| *s = outline_scene(true)),
@@ -3757,7 +3836,7 @@ mod surface_tests {
         runtime.frame(1.0 / 60.0);
         let (rect, opacity) = runtime.presented("more-menu-card").unwrap();
         assert_eq!(opacity, 1.0);
-        assert!(rect[3] < 420.0, "menu is {} points tall", rect[3]);
+        assert!(rect[3] < 460.0, "menu is {} points tall", rect[3]);
 
         runtime.update(|s, tx| {
             tx.animated();
@@ -3843,6 +3922,92 @@ mod surface_tests {
         let task = top(&runtime, "Task");
         let (tick, _) = runtime.presented(&format!("task-{body}-4")).unwrap();
         assert!((tick[1] + tick[3] / 2.0 - task[1] - task[3] / 2.0).abs() < 5.0);
+    }
+
+    fn typed(runtime: &mut Runtime<State>, words: &str) {
+        for letter in words.chars() {
+            runtime.key(KeyEvent { key: Key::Text(letter.to_string()), mods: rune::Mods::NONE });
+            runtime.frame(1.0 / 60.0);
+        }
+    }
+
+    fn placeholders() -> Runtime<State> {
+        let mut runtime = Runtime::new(placeholders_scene(false), view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        settle(&mut runtime);
+        runtime
+    }
+
+    #[test]
+    fn a_placeholder_is_typed_left_and_written_over() {
+        let mut runtime = editor();
+        runtime.update(|s, _tx| {
+            s.notes[0].body = TextEdit::new("Then came. After").with_return_inserts_newline(true);
+        });
+        select(&mut runtime, 9, 9);
+        typed(&mut runtime, " TK the storm");
+        runtime.key(KeyEvent { key: Key::Enter, mods: rune::Mods::NONE });
+        typed(&mut runtime, "!");
+        assert_eq!(runtime.state.notes[0].body.text, "Then came [TK the storm]!. After");
+        settle(&mut runtime);
+        // The next key after a click writes in its place.
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let rect = runtime.text_range_rects(&body, 14..23)[0];
+        click_at(&mut runtime, rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        assert_eq!(runtime.state.notes[0].body.range(), (10, 24));
+        assert!(runtime.find_by_role_in("selection-pill", "button", "Comment").is_err());
+        typed(&mut runtime, "rain");
+        assert_eq!(runtime.state.notes[0].body.text, "Then came rain!. After");
+    }
+
+    #[test]
+    fn the_outline_leads_to_a_placeholder() {
+        let mut runtime = placeholders();
+        let (dot, _) = runtime.presented("outline-gap-1").unwrap();
+        runtime.pointer_move(dot[0] + 14.0, dot[1] + dot[3] / 2.0);
+        settle(&mut runtime);
+        let (row, _) = runtime.presented("outline-gap-1").unwrap();
+        click_at(&mut runtime, row[0] + 90.0, row[1] + row[3] / 2.0);
+        let body = &runtime.state.notes[0].body;
+        let (from, to) = body.range();
+        assert!(body.text[from..to].starts_with("[TK something"));
+        assert!(body.focused);
+        runtime.update(|s, tx| gaps::next(s, tx));
+        settle(&mut runtime);
+        let body = &runtime.state.notes[0].body;
+        assert_eq!(&body.text[body.range().0..body.range().1], "[TK]");
+    }
+
+    #[test]
+    fn a_ribbon_is_left_written_on_and_brings_you_back() {
+        let mut runtime = editor();
+        let end = runtime.state.notes[0].body.text.len();
+        let id = runtime.state.notes[0].id;
+        select(&mut runtime, end - 10, end - 10);
+        runtime.update(|s, tx| ribbon::leave(s, tx));
+        settle(&mut runtime);
+        typed(&mut runtime, "The bridge");
+        assert_eq!(runtime.state.ribbons.of(&runtime.state.notes[0]).unwrap().words.text, "The bridge");
+        assert_eq!(runtime.state.notes[0].body.text.len(), end);
+        runtime.key(KeyEvent { key: Key::Enter, mods: rune::Mods::NONE });
+        settle(&mut runtime);
+        assert!(runtime.state.notes[0].body.focused);
+
+        runtime.update(|s, tx| {
+            tx.focus(format!("body-{id}"), false);
+            s.go_home();
+        });
+        settle(&mut runtime);
+        runtime.update(|s, _tx| s.open_note(0));
+        runtime.frame(1.0 / 60.0);
+        runtime.update(|s, tx| ribbon::arrive(s, tx));
+        settle(&mut runtime);
+        assert_eq!(runtime.state.notes[0].body.range(), (end, end));
+        let (strip, _) = runtime.presented(&format!("ribbon-{id}")).unwrap();
+        assert!(strip[1] > 60.0 && strip[1] + strip[3] < 820.0, "{strip:?}");
+
+        runtime.update(|s, tx| ribbon::leave(s, tx));
+        assert!(runtime.state.ribbons.of(&runtime.state.notes[0]).is_none());
     }
 
     fn outlined() -> Runtime<State> {

@@ -287,3 +287,15 @@ tabler!(
     "chevron-down",
     r##"<path d="M6 9l6 6l6 -6" />"##
 );
+
+tabler!(
+    PENCIL,
+    "pencil",
+    r##"<path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" /><path d="M13.5 6.5l4 4" />"##
+);
+
+tabler!(
+    BOOKMARK,
+    "bookmark",
+    r##"<path d="M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4" />"##
+);

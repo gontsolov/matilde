@@ -1159,6 +1159,9 @@ impl State {
             return;
         }
         let edit = TextEditDelta::between(old_body, new_body);
+        if let Some(note) = self.notes.get(note_index) {
+            self.ribbons.follow(note, &edit, new_body, self.workspace.as_ref());
+        }
         let (title, goal) = {
             let Some(note) = self.notes.get(note_index) else {
                 return;

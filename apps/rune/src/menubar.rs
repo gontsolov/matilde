@@ -187,6 +187,13 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
     ));
     items.push(menu_item("Format", "Quote", "format-quote", None, quote_action));
     items.push(MenuItem::separator().menu("Format"));
+    items.push(menu_item(
+        "Format",
+        "Placeholder",
+        "format-placeholder",
+        Some("shift+cmd+t"),
+        crate::gaps::insert_at_caret,
+    ));
     items.push(menu_item("Format", "Code Block", "format-code-block", None, code_block_action));
     items.push(menu_item("Format", "Inline Code", "format-inline-code", None, inline_code_action));
 
@@ -229,6 +236,20 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
         "view-previous-note",
         Some("ctrl+cmd+up"),
         previous_note_action,
+    ));
+    items.push(menu_item(
+        "View",
+        "Next Placeholder",
+        "view-next-placeholder",
+        Some("alt+cmd+t"),
+        crate::gaps::next,
+    ));
+    items.push(menu_item(
+        "View",
+        crate::ribbon::MENU_TITLE,
+        "view-ribbon",
+        Some("shift+cmd+r"),
+        crate::ribbon::leave,
     ));
     items.push(MenuItem::separator().menu("View"));
     items.push(menu_item(
