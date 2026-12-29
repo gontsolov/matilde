@@ -747,3 +747,6 @@ Release workflow run 52590830747 (dispatched on `main` at `665042d`, version 0.3
 
 ### Matilde Beta 0.1.0 publication — 2026-12-29
 First run of the Rune Beta workflow (52588120016, `main` at `665042d`) passed. Pre-release `rune-beta` holds `MatildeBeta.dmg`, `appcast.xml` and `SHA256SUMS`; the DMG matches its checksum and the feed reports a signed 0.1.0. The feed compares versions, so raise `version` in `apps/rune/Config/release.json` before publishing the next beta. Ad-hoc signed, not notarized. Not exercised: opening the downloaded DMG on a Mac, and a beta update.
+
+### Matilde Beta 0.1.1 publication — 2026-12-29
+Rune Beta workflow run 52599038141 (`main` at `629e5a0`) passed and replaced the `rune-beta` assets. `MatildeBeta.dmg` matches `SHA256SUMS` and the feed reports a signed 0.1.1. It includes #73; #75 and #76 were merged afterwards and are not in it. Not exercised: updating an installed 0.1.0 beta through Check for Updates.
