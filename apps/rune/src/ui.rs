@@ -168,6 +168,12 @@ impl Dialog {
         self
     }
 
+    /// An explicit dialog width for forms with more than one column of sections.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
         self

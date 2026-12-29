@@ -37,7 +37,19 @@ const CHECKBOX_SPACE: &str = "\u{2003}\u{2005}";
 
 /// Analyze `text` into non-mutating visual spans, concealed syntax ranges, and marker
 /// replacements. `caret` is the active selection `(start, end)` in UTF-8 bytes when focused.
+#[allow(dead_code)]
 pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -> StyledMarkdown {
+    style_markdown_with(text, caret, paper, 1.0)
+}
+
+/// Analyze like style_markdown, scaling every heading and code size by the writing text scale.
+pub fn style_markdown_with(
+    text: &str,
+    caret: Option<(usize, usize)>,
+    paper: Paper,
+    scale: f32,
+) -> StyledMarkdown {
+    let scale = if scale.is_finite() { scale.clamp(0.5, 2.0) } else { 1.0 };
     let mut out = StyledMarkdown::default();
     if text.is_empty() {
         return out;
@@ -61,7 +73,7 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
                     out.spans.push(
                         Span::new(line_start, line_end)
                             .mono()
-                            .size(13.5)
+                            .size(13.5 * scale)
                             .color(paper.muted.alpha(0.75)),
                     );
                 }
@@ -75,7 +87,7 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
                 out.spans.push(
                     Span::new(line_start, line_end)
                         .mono()
-                        .size(15.0)
+                        .size(15.0 * scale)
                         .color(paper.ink)
                         .bg(paper.code_bg, 3.0),
                 );
@@ -91,7 +103,7 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
                     .push((line_start..line_end, "────────────────────────".to_string()));
                 out.spans.push(
                     Span::new(line_start, line_end)
-                        .size(13.0)
+                        .size(13.0 * scale)
                         .color(paper.muted.alpha(0.45)),
                 );
             } else {
@@ -104,7 +116,7 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
 
         // Headings: `# `..`###### `
         if let Some((level, prefix_len)) = parse_heading(raw_line) {
-            let size = HEADING_SIZES[level - 1];
+            let size = HEADING_SIZES[level - 1] * scale;
             let content_start = line_start + prefix_len;
             let has_text = !raw_line[prefix_len..].trim().is_empty();
             if has_text {
@@ -116,7 +128,7 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
                         .size(size)
                         .color(paper.ink),
                 );
-                parse_inline(raw_line, line_start, prefix_len, paper, &mut out);
+                parse_inline(raw_line, line_start, prefix_len, paper, scale, &mut out);
             } else {
                 // Empty heading: keep `# ` visible while typing, styled subtly.
                 out.spans.push(
@@ -146,7 +158,7 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
                         .italic()
                         .color(paper.muted),
                 );
-                parse_inline(raw_line, line_start, prefix_len, paper, &mut out);
+                parse_inline(raw_line, line_start, prefix_len, paper, scale, &mut out);
             }
             offset = line_end + 1;
             continue;
@@ -169,7 +181,7 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
                     out.spans
                         .push(Span::new(content_start, line_end).color(paper.muted));
                 }
-                parse_inline(raw_line, line_start, marker_end, paper, &mut out);
+                parse_inline(raw_line, line_start, marker_end, paper, scale, &mut out);
             }
             offset = line_end + 1;
             continue;
@@ -187,7 +199,7 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
                     .color(paper.accent.alpha(0.8)),
             );
             if content_start < line_end {
-                parse_inline(raw_line, line_start, marker_end, paper, &mut out);
+                parse_inline(raw_line, line_start, marker_end, paper, scale, &mut out);
             }
             offset = line_end + 1;
             continue;
@@ -203,7 +215,7 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
                     .color(paper.accent.alpha(0.85)),
             );
             if content_start < line_end {
-                parse_inline(raw_line, line_start, marker_end, paper, &mut out);
+                parse_inline(raw_line, line_start, marker_end, paper, scale, &mut out);
             }
             offset = line_end + 1;
             continue;
@@ -211,7 +223,7 @@ pub fn style_markdown(text: &str, caret: Option<(usize, usize)>, paper: Paper) -
 
         // Normal paragraph line
         if line_start < line_end {
-            parse_inline(raw_line, line_start, 0, paper, &mut out);
+            parse_inline(raw_line, line_start, 0, paper, scale, &mut out);
         }
         offset = line_end + 1;
     }
@@ -308,6 +320,7 @@ fn parse_inline(
     line_start: usize,
     from: usize,
     paper: Paper,
+    scale: f32,
     out: &mut StyledMarkdown,
 ) {
     let bytes = line.as_bytes();
@@ -326,7 +339,7 @@ fn parse_inline(
                     out.spans.push(
                         Span::new(line_start + i + 1, line_start + close)
                             .mono()
-                            .size(15.5)
+                            .size(15.5 * scale)
                             .color(paper.ink)
                             .bg(paper.code_bg, 2.5),
                     );

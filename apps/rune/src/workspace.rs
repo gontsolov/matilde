@@ -608,6 +608,7 @@ impl Workspace {
         Ok(Self { root, db, store })
     }
 
+    #[allow(dead_code)]
     pub fn open_default() -> Result<Self> {
         Self::open(&default_workspace_root(), &default_store_base())
     }

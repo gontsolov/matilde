@@ -12,6 +12,9 @@ use crate::assist::AssistRuntime;
 use crate::feedback::{FeedbackResult, FeedbackState, SAVED_NOTICE, SENT_NOTICE};
 use crate::comments::{UserComment, seed_sample_comments};
 use crate::comparison::Comparison;
+use crate::library::LibraryState;
+use crate::prefs::Preferences;
+use crate::settings::SettingsDraft;
 use crate::assist::WritingReview;
 use crate::exchange::{self, ExportDocument, ExportFormat, ExportOptions, NoteExport, PageSize};
 use crate::sessions::{SessionController, WritingWeek, word_count};
@@ -47,6 +50,7 @@ pub struct Notice {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
+    Welcome,
     Home,
     Editor,
 }
@@ -289,6 +293,19 @@ pub struct State {
     pub workspace: Option<Workspace>,
     pub next_id: usize,
     pub theme_override: Option<bool>,
+    /// Device-local preferences: appearance, writing typography, spellcheck, notes folder.
+    pub prefs: Preferences,
+    /// Spelling while typing, driven by the preferences.
+    pub spellcheck: bool,
+    /// Where this session writes rune-preferences.json; None in headless samples and tests.
+    pub prefs_path: Option<std::path::PathBuf>,
+    /// Pending writing and appearance edits inside the Settings dialog.
+    pub settings: SettingsDraft,
+    /// Library dialogs, the folder context menu and sidebar drag/drop state.
+    pub library: LibraryState,
+    /// The folder Start writing opens (~/Documents/Matilde or MATILDE_WORKSPACE); production
+    /// launch sets it so headless samples never touch a real home folder by accident.
+    pub default_root: Option<std::path::PathBuf>,
     pub autosave_due: Option<f64>,
     pub next_external_check: f64,
     pub next_label_refresh: f64,
@@ -484,6 +501,12 @@ impl State {
             workspace: None,
             next_id: 3,
             theme_override: None,
+            prefs: Preferences::default(),
+            spellcheck: true,
+            prefs_path: None,
+            settings: SettingsDraft::default(),
+            library: LibraryState::default(),
+            default_root: None,
             autosave_due: None,
             next_external_check: 0.0,
             next_label_refresh: 0.0,
@@ -523,6 +546,12 @@ impl State {
             workspace: None,
             next_id: 0,
             theme_override: None,
+            prefs: Preferences::default(),
+            spellcheck: true,
+            prefs_path: None,
+            settings: SettingsDraft::default(),
+            library: LibraryState::default(),
+            default_root: None,
             autosave_due: None,
             next_external_check: 0.0,
             next_label_refresh: 0.0,
@@ -536,26 +565,48 @@ impl State {
         }
     }
 
-    /// Production launch: open the real workspace, seed a welcome document when empty,
-    /// and load every Markdown note.
+    /// Production launch: open the chosen, default or already existing Matilde workspace and
+    /// seed its welcome document when empty. A machine with no workspace yet opens on the
+    /// welcome screen instead, and nothing is created until Start writing or Choose a folder.
     pub fn launch() -> Self {
-        let workspace = match Workspace::open_default() {
-            Ok(workspace) => workspace,
-            Err(error) => {
-                eprintln!("Matilde: could not open the workspace: {error}");
-                return Self::empty();
-            }
+        let prefs_path = crate::prefs::default_path();
+        let prefs = crate::prefs::Preferences::load(&prefs_path);
+        let store_base = crate::workspace::default_store_base();
+        let home = std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from);
+        let env_workspace = std::env::var_os("MATILDE_WORKSPACE");
+        let root = crate::prefs::startup_workspace(
+            env_workspace.as_deref(),
+            prefs.workspace.as_deref(),
+            home.as_deref(),
+            &store_base,
+        );
+        let mut prefs = prefs;
+        let mut state = match root {
+            Some(root) => match crate::welcome::load_workspace(&root, &store_base) {
+                Ok(state) => {
+                    if env_workspace.is_none() {
+                        prefs.workspace = Some(root.to_string_lossy().into_owned());
+                    }
+                    state
+                }
+                Err(error) => {
+                    eprintln!("Matilde: could not open the workspace: {error}");
+                    let mut state = crate::welcome::welcome_state();
+                    state.set_error_notice(format!("Could not open the notes folder: {error}"));
+                    state
+                }
+            },
+            None => crate::welcome::welcome_state(),
         };
-        if let Err(error) = workspace.welcome_document() {
-            eprintln!("Matilde: could not prepare the welcome document: {error}");
+        state.prefs_path = Some(prefs_path.clone());
+        state.default_root = Some(crate::workspace::default_workspace_root());
+        state.set_prefs(prefs);
+        if state.prefs_path.is_some() && state.workspace.is_some() {
+            state.save_prefs();
         }
-        match Self::loaded(workspace) {
-            Ok(state) => state,
-            Err(error) => {
-                eprintln!("Matilde: could not load the workspace: {error}");
-                Self::empty()
-            }
-        }
+        state
     }
 
     /// Load notes from an already-open workspace (used by launch and tests).

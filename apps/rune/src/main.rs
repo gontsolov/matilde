@@ -15,10 +15,14 @@ mod feedback;
 mod folders;
 mod greeting;
 mod icons;
+mod library;
 mod markdown;
+mod menubar;
 mod sessions;
 mod keychain;
 mod model;
+mod prefs;
+mod settings;
 mod shaders;
 mod slash;
 mod stash;
@@ -26,6 +30,7 @@ mod sync;
 mod theme;
 mod trash;
 mod ui;
+mod welcome;
 mod windows;
 mod workspace;
 
@@ -42,16 +47,15 @@ use crate::sessions::{session_chip, session_overlay, SessionModal};
 use crate::sync::ui::{sync_overlay, SyncStage};
 use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
-use crate::markdown::style_markdown;
+use crate::markdown::style_markdown_with;
 use crate::model::{Note, Notice, Screen, SidebarContextMenu, State, note_title_label, poll_state, sidebar_goal_label};
 use crate::theme::{
     BUTTON_MOTION, CARD_MOTION, NEWSREADER_ITALIC, NEWSREADER_ROMAN, Paper, SIDEBAR_MOTION, serif,
     ui_font,
 };
 use crate::trash::should_trash_on_shortcut;
-use crate::windows::Change;
 
-fn open_palette(s: &mut State) {
+pub(crate) fn open_palette(s: &mut State) {
     s.palette_open = true;
     s.palette_query = TextEdit::new("");
     s.palette_selection = 0;
@@ -63,6 +67,8 @@ fn open_palette(s: &mut State) {
 fn modal_open(s: &State) -> bool {
     s.palette_open
         || s.sidebar_context_menu.is_some()
+        || s.library.dialog.is_some()
+        || s.library.folder_menu.is_some()
         || s.feedback.open
         || s.assist.settings.open
         || s.assist.history_open
@@ -125,6 +131,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
     }
+    if ev.is_command(',') && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
+        s.open_settings();
+        return true;
+    }
     if ev.is_command('\\') {
         s.sidebar_open = !s.sidebar_open;
         return true;
@@ -142,6 +152,14 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
+        if s.library.dialog.is_some() {
+            s.close_library_dialog();
+            return true;
+        }
+        if s.library.folder_menu.is_some() {
+            s.library.folder_menu = None;
+            return true;
+        }
         if s.sidebar_context_menu.is_some() {
             s.sidebar_context_menu = None;
             return true;
@@ -180,6 +198,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.theme_override.unwrap_or_else(|| cx.system_dark());
     let p = Paper::of(dark);
     let content = match s.screen {
+        Screen::Welcome => welcome::welcome_view(s, p),
         Screen::Home => home_view(s, p),
         Screen::Editor if !s.notes.is_empty() => editor_view(s, cx, p),
         Screen::Editor => home_view(s, p),
@@ -210,11 +229,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(sidebar_context_menu_overlay(s, menu, p));
         }
     }
+    if let Some(menu) = &s.library.folder_menu {
+        root = root.child(library::folder_menu_overlay(s, menu, p));
+    }
+    if let Some(dialog) = library::dialog_overlay(s, p, dark) {
+        root = root.child(dialog);
+    }
     if s.palette_open {
         root = root.child(palette_overlay(s, p, dark));
     }
     if s.assist.settings.open {
-        root = root.child(assist::settings_modal(s, p, dark));
+        root = root.child(settings::settings_modal(s, p, dark));
     }
     if s.assist.history_open {
         root = root.child(assist::history_modal(s, p, dark));
@@ -528,21 +553,34 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                 tx.instant();
             },
         ));
-    sidebar_list = sidebar_list.child(
-        row()
-            .w_full()
-            .h(30.0)
-            .mt(6.0)
-            .px(8.0)
-            .gap(2.0)
-            .center_y()
-            .child(
-                text("Documents")
-                    .font(ui_font(11.0, 600.0))
-                    .color(p.muted)
-                    .grow(1.0),
-            ),
-    );
+    let root_drop = s.library.drop_target.as_deref() == Some("");
+    let mut documents_header = row()
+        .key("folder-row-top")
+        .w_full()
+        .h(30.0)
+        .mt(6.0)
+        .px(8.0)
+        .gap(2.0)
+        .center_y()
+        .radius(6.0)
+        .fill(if root_drop { p.accent.alpha(0.10) } else { Color::TRANSPARENT })
+        .on_secondary_press(|s: &mut State, pt: PointerPress, _tx: &mut Tx| {
+            s.sidebar_context_menu = None;
+            s.sidebar_focused = true;
+            s.library.folder_menu = Some(library::FolderMenu {
+                folder: String::new(),
+                x: pt.x,
+                y: pt.y,
+            });
+        })
+        .child(
+            text("Documents")
+                .font(ui_font(11.0, 600.0))
+                .color(p.muted)
+                .grow(1.0),
+        );
+    documents_header = library::accept_note_drop(documents_header, "");
+    sidebar_list = sidebar_list.child(documents_header);
     for folder in &s.folders {
         let is_root = folder.is_empty();
         let collapsed = !is_root && s.is_folder_collapsed(folder);
@@ -649,18 +687,21 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                     15.5,
                     p,
                     move |s, _tx| {
-                        s.theme_override = Some(!dark);
-                        s.post_change(Change::Theme(s.theme_override));
+                        s.toggle_appearance(dark);
                     },
                 )),
         );
 
-    let sidebar = col()
+    let mut sidebar = col()
         .key("sidebar")
         .w(sidebar_w)
         .h_full()
         .clip_x()
-        .fill(p.sidebar)
+        .fill(if s.library.drop_files_over {
+            p.accent.alpha(0.05)
+        } else {
+            p.sidebar
+        })
         .border_sides(
             [0.0, if s.sidebar_open { 1.0 } else { 0.0 }, 0.0, 0.0],
             p.hairline,
@@ -675,6 +716,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         )
         .child(el().w_full().h(1.0).fill(p.hairline))
         .child(sidebar_footer);
+    sidebar = library::accept_file_import(sidebar);
 
     sidebar
 }
@@ -721,6 +763,8 @@ fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
                 .truncate(),
         );
 
+    let drop_highlight = s.library.drop_target.as_deref() == Some(folder);
+    let folder_for_menu = folder.to_string();
     let mut header = row()
         .key(format!("folder-row-{folder}"))
         .w_full()
@@ -730,6 +774,11 @@ fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
         .pt(if is_root { 8.0 } else { 10.0 })
         .pb(4.0)
         .radius(6.0)
+        .fill(if drop_highlight {
+            p.accent.alpha(0.10)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover(p.ink.alpha(0.04))
         .on_hover_change(move |s: &mut State, inside, _tx| {
             if inside {
@@ -737,6 +786,15 @@ fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
             } else if s.hover_folder.as_deref() == Some(hover_folder.as_str()) {
                 s.hover_folder = None;
             }
+        })
+        .on_secondary_press(move |s: &mut State, pt: PointerPress, _tx: &mut Tx| {
+            s.sidebar_context_menu = None;
+            s.sidebar_focused = true;
+            s.library.folder_menu = Some(library::FolderMenu {
+                folder: folder_for_menu.clone(),
+                x: pt.x,
+                y: pt.y,
+            });
         })
         .child(toggle);
 
@@ -761,7 +819,7 @@ fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
                 ),
         );
     }
-    header
+    library::accept_note_drop(header, folder)
 }
 
 fn sidebar_family_row(
@@ -792,7 +850,7 @@ fn sidebar_family_row(
                 .fill(p.ink.alpha(0.06)),
         );
     }
-    col()
+    let row = col()
         .key(format!("sb-note-{}", note.id))
         .w_full()
         .px(8.0)
@@ -824,6 +882,7 @@ fn sidebar_family_row(
             s.assist_menu_open = false;
             s.more_menu_open = false;
             s.switcher_open = false;
+            s.library.folder_menu = None;
             s.sidebar_context_menu = Some(SidebarContextMenu {
                 note_index: index,
                 x: pt.x,
@@ -850,7 +909,8 @@ fn sidebar_family_row(
                         .font(ui_font(11.5, 400.0))
                         .color(p.muted),
                 ),
-        )
+        );
+    library::note_drag_source(row, index)
 }
 
 fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -> El {
@@ -882,7 +942,15 @@ fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -
                 s.sidebar_context_menu = None;
                 s.branch_note(target);
             },
-        ));
+        ))
+        .child(ui::menu_row("Rename\u{2026}", "", false, p, move |s, _tx| {
+            s.sidebar_context_menu = None;
+            s.open_rename_note_dialog(target);
+        }))
+        .child(ui::menu_row("Duplicate", "", false, p, move |s, _tx| {
+            s.sidebar_context_menu = None;
+            s.duplicate_note(target);
+        }));
 
     if s.screen == Screen::Editor && target != s.active {
         card = card.child(ui::menu_row(
@@ -1101,7 +1169,10 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
 }
 
 fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note, p: Paper) -> El {
-    let title_input = text_input(&active_note.title, serif(31.0, 600.0, 38.0))
+    let title_input = text_input(
+        &active_note.title,
+        serif(s.prefs.title_size(), 600.0, s.prefs.title_leading()),
+    )
         .key(format!("title-{}", active_note.id))
         .label("Title")
         .placeholder("Untitled", p.muted.alpha(0.5))
@@ -1125,7 +1196,10 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .color(p.muted.alpha(0.7)),
         )
         .child(
-            text_input(&active_note.goal, serif(15.5, 400.0, 22.0).italic())
+            text_input(
+                &active_note.goal,
+                serif(s.prefs.goal_size(), 400.0, s.prefs.goal_leading()).italic(),
+            )
                 .key(format!("goal-{}", active_note.id))
                 .label("Goal")
                 .placeholder("Add a writing goal…", p.muted.alpha(0.55))
@@ -1142,11 +1216,14 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         );
 
     let body_caret = active_note.body.focused.then(|| active_note.body.range());
-    let mut styled = style_markdown(&active_note.body.text, body_caret, p);
+    let mut styled = style_markdown_with(&active_note.body.text, body_caret, p, s.prefs.scale());
     comments::apply_highlights(&mut styled, s, active_idx, p);
 
     let body_key = format!("body-{}", active_note.id);
-    let body_input = text_input(&active_note.body, serif(19.0, 400.0, 31.0))
+    let body_input = text_input(
+        &active_note.body,
+        serif(s.prefs.body_size(), 400.0, s.prefs.body_leading()),
+    )
         .key(body_key.clone())
         .label("Note body")
         .placeholder("Start writing…", p.muted.alpha(0.45))
@@ -1191,6 +1268,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         &styled.checkboxes,
         cx,
         p,
+        s.prefs.scale(),
         move |s: &mut State| s.notes.get_mut(active_idx).map(|note| &mut note.body),
     );
 
@@ -1644,7 +1722,11 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         );
 
     let title = text(comparison.title.clone())
-        .font(serif(26.0, 600.0, 32.0))
+        .font(serif(
+            s.prefs.comparison_title_size(),
+            600.0,
+            s.prefs.comparison_title_leading(),
+        ))
         .color(p.ink)
         .w_full()
         .wrap();
@@ -1653,7 +1735,14 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
     } else {
         Some(
             text(comparison.goal.clone())
-                .font(serif(14.5, 400.0, 21.0).italic())
+                .font(
+                    serif(
+                        s.prefs.comparison_goal_size(),
+                        400.0,
+                        s.prefs.comparison_goal_leading(),
+                    )
+                    .italic(),
+                )
                 .color(p.muted)
                 .w_full()
                 .wrap(),
@@ -1661,9 +1750,16 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
     };
 
     let body_caret = comparison.body.focused.then(|| comparison.body.range());
-    let styled = style_markdown(&comparison.body.text, body_caret, p);
+    let styled = style_markdown_with(&comparison.body.text, body_caret, p, s.prefs.scale());
     let body_key = format!("comparison-body-{}", comparison.draft_id);
-    let body_input = text_input(&comparison.body, serif(18.0, 400.0, 29.0))
+    let body_input = text_input(
+        &comparison.body,
+        serif(
+            s.prefs.comparison_body_size(),
+            400.0,
+            s.prefs.comparison_body_leading(),
+        ),
+    )
         .key(body_key.clone())
         .text_highlights(checklist::marker_highlights(&body_key, &styled.checkboxes))
         .label("Comparison editor")
@@ -1695,6 +1791,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         &styled.checkboxes,
         cx,
         p,
+        s.prefs.scale(),
         |s: &mut State| s.comparison.as_mut().map(|comparison| &mut comparison.body),
     );
 
@@ -2059,8 +2156,7 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
             s.palette_open = false;
         }
         PaletteTarget::ToggleTheme => {
-            s.theme_override = Some(!s.theme_override.unwrap_or(false));
-            s.post_change(Change::Theme(s.theme_override));
+            s.toggle_appearance(s.theme_override.unwrap_or(false));
             s.palette_open = false;
         }
         PaletteTarget::OpenSync => {
@@ -2092,7 +2188,7 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
 }
 
 /// Save dialog + writer for the active note. Never logs note content.
-fn start_export(s: &mut State, format: ExportFormat, tx: &mut Tx) {
+pub(crate) fn start_export(s: &mut State, format: ExportFormat, tx: &mut Tx) {
     let Some(note) = s.notes.get(s.active) else {
         s.set_notice("Open a note to export.");
         return;
@@ -2129,7 +2225,7 @@ fn start_export(s: &mut State, format: ExportFormat, tx: &mut Tx) {
     });
 }
 
-fn start_import_files(tx: &mut Tx) {
+pub(crate) fn start_import_files(tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Import notes".into(),
         confirm_label: Some("Import".into()),
@@ -2148,7 +2244,7 @@ fn start_import_files(tx: &mut Tx) {
     });
 }
 
-fn start_import_folder(tx: &mut Tx) {
+pub(crate) fn start_import_folder(tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Import a folder".into(),
         confirm_label: Some("Import".into()),
@@ -2446,13 +2542,14 @@ fn window_app(key: &str, spec: AppSpec<State>) -> App<State> {
         .on_quit(flush_on_exit)
         .add_static_font_with(NEWSREADER_ROMAN, FontFace::new())
         .add_static_font_with(NEWSREADER_ITALIC, FontFace::new());
+    let app = menubar::install(app);
     windows::register(key, Some(app.handle()));
     app
 }
 
 /// Open another window, on Home or on a note. A note is only ever open in one window: one that
 /// is open elsewhere comes to the front, and one that is open here moves to the new window.
-fn open_window(s: &mut State, index: Option<usize>) {
+pub(crate) fn open_window(s: &mut State, index: Option<usize>) {
     let draft_id = index.and_then(|index| s.notes.get(index)).map(|note| note.draft_id.clone());
     if let Some(id) = &draft_id {
         if id.is_empty() || s.focus_note_elsewhere(id) {
@@ -2474,7 +2571,12 @@ fn open_window(s: &mut State, index: Option<usize>) {
         ..AppSpec::new("Matilde", (1240.0, 820.0), State::empty, view)
     };
     let mut app = window_app(&key, spec);
-    let Some(state) = s.for_new_window(&key, draft_id.as_deref()) else {
+    let opened = if s.workspace.is_none() {
+        Some(welcome::copy_welcome_state(s, &key))
+    } else {
+        s.for_new_window(&key, draft_id.as_deref())
+    };
+    let Some(state) = opened else {
         windows::unregister(&key);
         s.set_error_notice("Could not open a new window.");
         return;
@@ -3207,6 +3309,130 @@ mod surface_tests {
             poll_state(s, 13.6, tx);
             assert!(s.notice.is_none());
         });
+    }
+
+    #[test]
+    fn the_settings_dialog_fits_and_edits_the_draft_only() {
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.theme_override = Some(false);
+        state.open_settings();
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        let (rect, opacity) = runtime.presented("settings-panel").unwrap();
+        assert_eq!(opacity, 1.0);
+        assert!(rect[3] < 760.0, "settings is {} points tall", rect[3]);
+        click_button(&mut runtime, "settings-panel", "Increase text size");
+        assert_eq!(runtime.state.settings.text_size, 20.0);
+        assert_eq!(runtime.state.prefs.text_size, 19.0, "the draft waits for Save");
+        let switch = runtime
+            .find_by_role_in("settings-panel", "switch", "Check spelling while typing")
+            .expect("spelling switch")
+            .rect;
+        click_at(&mut runtime, switch[0] + switch[2] / 2.0, switch[1] + switch[3] / 2.0);
+        assert!(!runtime.state.settings.spellcheck);
+        click_button(&mut runtime, "settings-panel", "Dark");
+        assert_eq!(runtime.state.settings.appearance, crate::prefs::Appearance::Dark);
+        click_button(&mut runtime, "settings-panel", "Cancel");
+        assert!(!runtime.state.assist.settings.open);
+    }
+
+    #[test]
+    fn the_rename_dialog_renames_the_note_file() {
+        let root = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("Old name.md"), "words").unwrap();
+        let workspace = crate::workspace::Workspace::open(root.path(), store.path()).unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        state.screen = Screen::Editor;
+        state.open_note(0);
+        state.theme_override = Some(false);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.update(|s, _tx| s.open_rename_note_dialog(0));
+        runtime.update(|s, _tx| *s.library_dialog_name_mut() = TextEdit::new("New name"));
+        settle(&mut runtime);
+        click_button(&mut runtime, "library-dialog-panel", "Rename");
+        assert!(root.path().join("New name.md").exists());
+        assert!(!root.path().join("Old name.md").exists());
+        assert_eq!(runtime.state.notes[runtime.state.active].title.text, "New name");
+        assert!(runtime.state.library.dialog.is_none());
+    }
+
+    #[test]
+    fn first_launch_shows_a_calm_welcome_and_start_writing_opens_the_welcome_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = crate::welcome::welcome_state();
+        state.prefs_path = Some(temp.path().join("rune-preferences.json"));
+        state.default_root = Some(temp.path().join("Matilde"));
+        state.theme_override = Some(false);
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        assert!(runtime.presented("welcome-stage").is_some());
+        runtime
+            .find_by_role_in("welcome-body", "button", "Start writing")
+            .expect("start writing");
+        runtime
+            .find_by_role_in("welcome-body", "button", "Choose a folder…")
+            .expect("choose a folder");
+        click_button(&mut runtime, "welcome-body", "Start writing");
+        assert_eq!(runtime.state.screen, Screen::Editor);
+        assert_eq!(runtime.state.notes[0].title.text, crate::workspace::WELCOME_TITLE);
+        assert!(
+            temp.path()
+                .join("Matilde")
+                .join(format!("{}.md", crate::workspace::WELCOME_TITLE))
+                .exists()
+        );
+    }
+
+    #[test]
+    fn folder_menu_and_rename_dialog_open_quietly() {
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.theme_override = Some(false);
+        state.library.folder_menu = Some(library::FolderMenu {
+            folder: "Essays".into(),
+            x: 120.0,
+            y: 220.0,
+        });
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        let (rect, _) = runtime.presented("folder-context-menu").expect("folder menu");
+        assert!(rect[3] < 240.0, "folder menu is {} points tall", rect[3]);
+
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.theme_override = Some(false);
+        state.sidebar_context_menu = Some(SidebarContextMenu { note_index: 0, x: 80.0, y: 200.0 });
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime
+            .find_by_role_in("sidebar-context-menu", "button", "Rename\u{2026}")
+            .expect("rename row");
+        runtime
+            .find_by_role_in("sidebar-context-menu", "button", "Duplicate")
+            .expect("duplicate row");
+
+        runtime.update(|s, _tx| s.open_rename_note_dialog(0));
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.presented("library-dialog-panel").is_some());
+        click_button(&mut runtime, "library-dialog-panel", "Cancel");
+        assert!(runtime.state.library.dialog.is_none());
+    }
+
+    #[test]
+    fn command_comma_opens_settings() {
+        let mut runtime = editor();
+        runtime.update(|s, tx| tx.focus(format!("body-{}", s.notes[0].id), false));
+        settle(&mut runtime);
+        runtime.key(KeyEvent {
+            key: Key::Command(','),
+            mods: rune::Mods { cmd: true, ..rune::Mods::NONE },
+        });
+        settle(&mut runtime);
+        assert!(runtime.state.assist.settings.open);
+        assert!(runtime.presented("settings-panel").is_some());
     }
 
     #[test]

@@ -90,6 +90,49 @@ pub fn native_trash_directory() -> Result<PathBuf> {
     }
 }
 
+/// Move a folder into the native Trash, falling back to a recursive copy across volumes.
+pub fn native_trash_move_directory(path: &Path) -> Result<()> {
+    if fs::symlink_metadata(path).is_err() {
+        return Err(message("The folder is no longer on disk."));
+    }
+    let directory = native_trash_directory()?;
+    fs::create_dir_all(&directory)?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| message("The folder has no usable name."))?;
+    let target = unique_trash_destination(&directory, file_name);
+    match fs::rename(path, &target) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if let Err(copy_error) = copy_tree(path, &target) {
+                let _ = fs::remove_dir_all(&target);
+                return Err(copy_error);
+            }
+            if let Err(remove_error) = fs::remove_dir_all(path) {
+                let _ = fs::remove_dir_all(&target);
+                return Err(remove_error.into());
+            }
+            let _ = error;
+            Ok(())
+        }
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
 /// First free destination inside the Trash directory: "Note.md", "Note 2.md", ...
 pub fn unique_trash_destination(directory: &Path, file_name: &str) -> PathBuf {
     let candidate = directory.join(file_name);
