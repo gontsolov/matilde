@@ -12,6 +12,7 @@ use crate::assist::AssistRuntime;
 use crate::feedback::{FeedbackResult, FeedbackState, SAVED_NOTICE, SENT_NOTICE};
 use crate::comments::{UserComment, seed_sample_comments};
 use crate::comparison::Comparison;
+use crate::library::LibraryState;
 use crate::prefs::Preferences;
 use crate::settings::SettingsDraft;
 use crate::assist::WritingReview;
@@ -299,6 +300,8 @@ pub struct State {
     pub prefs_path: Option<std::path::PathBuf>,
     /// Pending writing and appearance edits inside the Settings dialog.
     pub settings: SettingsDraft,
+    /// Library dialogs, the folder context menu and sidebar drag/drop state.
+    pub library: LibraryState,
     pub autosave_due: Option<f64>,
     pub next_external_check: f64,
     pub next_label_refresh: f64,
@@ -498,6 +501,7 @@ impl State {
             spellcheck: true,
             prefs_path: None,
             settings: SettingsDraft::default(),
+            library: LibraryState::default(),
             autosave_due: None,
             next_external_check: 0.0,
             next_label_refresh: 0.0,
@@ -541,6 +545,7 @@ impl State {
             spellcheck: true,
             prefs_path: None,
             settings: SettingsDraft::default(),
+            library: LibraryState::default(),
             autosave_due: None,
             next_external_check: 0.0,
             next_label_refresh: 0.0,

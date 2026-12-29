@@ -14,6 +14,7 @@ mod exchange;
 mod feedback;
 mod folders;
 mod icons;
+mod library;
 mod markdown;
 mod sessions;
 mod model;
@@ -62,6 +63,8 @@ fn open_palette(s: &mut State) {
 fn modal_open(s: &State) -> bool {
     s.palette_open
         || s.sidebar_context_menu.is_some()
+        || s.library.dialog.is_some()
+        || s.library.folder_menu.is_some()
         || s.feedback.open
         || s.assist.settings.open
         || s.assist.history_open
@@ -141,6 +144,14 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
+        if s.library.dialog.is_some() {
+            s.close_library_dialog();
+            return true;
+        }
+        if s.library.folder_menu.is_some() {
+            s.library.folder_menu = None;
+            return true;
+        }
         if s.sidebar_context_menu.is_some() {
             s.sidebar_context_menu = None;
             return true;
@@ -208,6 +219,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         if menu.note_index < s.notes.len() {
             root = root.child(sidebar_context_menu_overlay(s, menu, p));
         }
+    }
+    if let Some(menu) = &s.library.folder_menu {
+        root = root.child(library::folder_menu_overlay(s, menu, p));
+    }
+    if let Some(dialog) = library::dialog_overlay(s, p, dark) {
+        root = root.child(dialog);
     }
     if s.palette_open {
         root = root.child(palette_overlay(s, p, dark));
@@ -527,21 +544,34 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                 tx.instant();
             },
         ));
-    sidebar_list = sidebar_list.child(
-        row()
-            .w_full()
-            .h(30.0)
-            .mt(6.0)
-            .px(8.0)
-            .gap(2.0)
-            .center_y()
-            .child(
-                text("Documents")
-                    .font(ui_font(11.0, 600.0))
-                    .color(p.muted)
-                    .grow(1.0),
-            ),
-    );
+    let root_drop = s.library.drop_target.as_deref() == Some("");
+    let mut documents_header = row()
+        .key("folder-row-top")
+        .w_full()
+        .h(30.0)
+        .mt(6.0)
+        .px(8.0)
+        .gap(2.0)
+        .center_y()
+        .radius(6.0)
+        .fill(if root_drop { p.accent.alpha(0.10) } else { Color::TRANSPARENT })
+        .on_secondary_press(|s: &mut State, pt: PointerPress, _tx: &mut Tx| {
+            s.sidebar_context_menu = None;
+            s.sidebar_focused = true;
+            s.library.folder_menu = Some(library::FolderMenu {
+                folder: String::new(),
+                x: pt.x,
+                y: pt.y,
+            });
+        })
+        .child(
+            text("Documents")
+                .font(ui_font(11.0, 600.0))
+                .color(p.muted)
+                .grow(1.0),
+        );
+    documents_header = library::accept_note_drop(documents_header, "");
+    sidebar_list = sidebar_list.child(documents_header);
     for folder in &s.folders {
         let is_root = folder.is_empty();
         let collapsed = !is_root && s.is_folder_collapsed(folder);
@@ -653,12 +683,16 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                 )),
         );
 
-    let sidebar = col()
+    let mut sidebar = col()
         .key("sidebar")
         .w(sidebar_w)
         .h_full()
         .clip_x()
-        .fill(p.sidebar)
+        .fill(if s.library.drop_files_over {
+            p.accent.alpha(0.05)
+        } else {
+            p.sidebar
+        })
         .border_sides(
             [0.0, if s.sidebar_open { 1.0 } else { 0.0 }, 0.0, 0.0],
             p.hairline,
@@ -673,6 +707,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         )
         .child(el().w_full().h(1.0).fill(p.hairline))
         .child(sidebar_footer);
+    sidebar = library::accept_file_import(sidebar);
 
     sidebar
 }
@@ -719,6 +754,8 @@ fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
                 .truncate(),
         );
 
+    let drop_highlight = s.library.drop_target.as_deref() == Some(folder);
+    let folder_for_menu = folder.to_string();
     let mut header = row()
         .key(format!("folder-row-{folder}"))
         .w_full()
@@ -728,6 +765,11 @@ fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
         .pt(if is_root { 8.0 } else { 10.0 })
         .pb(4.0)
         .radius(6.0)
+        .fill(if drop_highlight {
+            p.accent.alpha(0.10)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover(p.ink.alpha(0.04))
         .on_hover_change(move |s: &mut State, inside, _tx| {
             if inside {
@@ -735,6 +777,15 @@ fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
             } else if s.hover_folder.as_deref() == Some(hover_folder.as_str()) {
                 s.hover_folder = None;
             }
+        })
+        .on_secondary_press(move |s: &mut State, pt: PointerPress, _tx: &mut Tx| {
+            s.sidebar_context_menu = None;
+            s.sidebar_focused = true;
+            s.library.folder_menu = Some(library::FolderMenu {
+                folder: folder_for_menu.clone(),
+                x: pt.x,
+                y: pt.y,
+            });
         })
         .child(toggle);
 
@@ -759,7 +810,7 @@ fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
                 ),
         );
     }
-    header
+    library::accept_note_drop(header, folder)
 }
 
 fn sidebar_family_row(
@@ -790,7 +841,7 @@ fn sidebar_family_row(
                 .fill(p.ink.alpha(0.06)),
         );
     }
-    col()
+    let row = col()
         .key(format!("sb-note-{}", note.id))
         .w_full()
         .px(8.0)
@@ -822,6 +873,7 @@ fn sidebar_family_row(
             s.assist_menu_open = false;
             s.more_menu_open = false;
             s.switcher_open = false;
+            s.library.folder_menu = None;
             s.sidebar_context_menu = Some(SidebarContextMenu {
                 note_index: index,
                 x: pt.x,
@@ -848,7 +900,8 @@ fn sidebar_family_row(
                         .font(ui_font(11.5, 400.0))
                         .color(p.muted),
                 ),
-        )
+        );
+    library::note_drag_source(row, index)
 }
 
 fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -> El {
@@ -880,7 +933,15 @@ fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -
                 s.sidebar_context_menu = None;
                 s.branch_note(target);
             },
-        ));
+        ))
+        .child(ui::menu_row("Rename\u{2026}", "", false, p, move |s, _tx| {
+            s.sidebar_context_menu = None;
+            s.open_rename_note_dialog(target);
+        }))
+        .child(ui::menu_row("Duplicate", "", false, p, move |s, _tx| {
+            s.sidebar_context_menu = None;
+            s.duplicate_note(target);
+        }));
 
     if s.screen == Screen::Editor && target != s.active {
         card = card.child(ui::menu_row(
@@ -3259,6 +3320,41 @@ mod surface_tests {
         assert_eq!(runtime.state.settings.appearance, crate::prefs::Appearance::Dark);
         click_button(&mut runtime, "settings-panel", "Cancel");
         assert!(!runtime.state.assist.settings.open);
+    }
+
+    #[test]
+    fn folder_menu_and_rename_dialog_open_quietly() {
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.theme_override = Some(false);
+        state.library.folder_menu = Some(library::FolderMenu {
+            folder: "Essays".into(),
+            x: 120.0,
+            y: 220.0,
+        });
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        let (rect, _) = runtime.presented("folder-context-menu").expect("folder menu");
+        assert!(rect[3] < 240.0, "folder menu is {} points tall", rect[3]);
+
+        let mut state = State::default();
+        state.screen = Screen::Editor;
+        state.theme_override = Some(false);
+        state.sidebar_context_menu = Some(SidebarContextMenu { note_index: 0, x: 80.0, y: 200.0 });
+        let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime
+            .find_by_role_in("sidebar-context-menu", "button", "Rename\u{2026}")
+            .expect("rename row");
+        runtime
+            .find_by_role_in("sidebar-context-menu", "button", "Duplicate")
+            .expect("duplicate row");
+
+        runtime.update(|s, _tx| s.open_rename_note_dialog(0));
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.presented("library-dialog-panel").is_some());
+        click_button(&mut runtime, "library-dialog-panel", "Cancel");
+        assert!(runtime.state.library.dialog.is_none());
     }
 
     #[test]
