@@ -5,7 +5,7 @@ import DownloadButton from "../components/DownloadButton.astro";
 import FloatingDownload from "../components/FloatingDownload.astro";
 import PenMark from "../components/PenMark.astro";
 import { releases, versionLabel } from "../lib/changelog";
-import { DOWNLOAD_URL, RELEASES_URL, SOURCE_URL } from "../lib/site";
+import { BETA_URL, DOWNLOAD_URL, RELEASES_URL, SOURCE_URL } from "../lib/site";
 
 const points = [
   "Plain Markdown files, in a folder on your Mac.",
@@ -74,6 +74,9 @@ const latest = (await releases())[0];
       <div class="mt-9">
         <DownloadButton id="hero-download" />
       </div>
+      <p class="mt-5 font-sans text-[14px]">
+        <a href={BETA_URL} class="text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">Try the beta</a>
+      </p>
     </section>
 
     <section class="mx-auto mt-16 max-w-[78rem] px-4 sm:mt-20 sm:px-6">
