@@ -310,7 +310,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(assist::history_modal(s, p, dark));
     }
     if s.sync.stage != SyncStage::Closed {
-        root = root.child(sync_overlay(&s.sync, p, dark));
+        root = root.child(sync_overlay(&s.sync, cx.is_reduced_motion(), p, dark));
     }
     if s.session.modal != SessionModal::None {
         root = root.child(session_overlay(s, p, dark));
@@ -3204,6 +3204,35 @@ fn comments_scene(dark: bool) -> State {
     state
 }
 
+/// A reader's note on a passage, and two replies.
+fn comment_thread_scene(dark: bool, open: bool) -> State {
+    let mut state = comments_scene(dark);
+    let now = crate::workspace::now_seconds();
+    let comments = &mut state.notes[0].private_comments;
+    let mut first = comments[0].clone();
+    first.author = Some("Anna".into());
+    first.created = now - 7_300.0;
+    let thread = [
+        (None, "Good idea. I'd rather not say it twice, though.", 1_500.0),
+        (Some("Anna"), "Then only the colour?", 320.0),
+    ];
+    comments[0] = first.clone();
+    for (n, (author, words, ago)) in thread.into_iter().enumerate() {
+        let mut reply = first.clone();
+        reply.id = uuid::Uuid::from_u128(900 + n as u128);
+        reply.author = author.map(str::to_string);
+        reply.text = words.into();
+        reply.editor = rune::TextEdit::new(words).with_return_inserts_newline(true);
+        reply.created = now - ago;
+        comments.push(reply);
+    }
+    if !open {
+        state.assist.open_margin = None;
+        state.assist.hovered_margin = None;
+    }
+    state
+}
+
 fn stash_scene() -> State {
     let mut state = State::default();
     state.screen = Screen::Editor;
@@ -3346,6 +3375,15 @@ fn main() {
             }),
             ("comments", |s| {
                 *s = comments_scene(false);
+            }),
+            ("comment-thread", |s| {
+                *s = comment_thread_scene(false, true);
+            }),
+            ("comment-thread-closed", |s| {
+                *s = comment_thread_scene(false, false);
+            }),
+            ("comment-thread-dark", |s| {
+                *s = comment_thread_scene(true, true);
             }),
             ("comments-dark", |s| {
                 *s = comments_scene(true);
@@ -3504,6 +3542,28 @@ fn main() {
                 s.feedback.present();
                 s.feedback.message = rune::TextEdit::new("The slash menu closed when I pressed Escape.")
                     .with_return_inserts_newline(true);
+            }),
+            ("feedback-sending", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.feedback.present();
+                s.feedback.message = rune::TextEdit::new("The slash menu closed when I pressed Escape.")
+                    .with_return_inserts_newline(true);
+                s.feedback.busy = true;
+            }),
+            ("share-links", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                margin_links::seed_sample_link(s);
+            }),
+            ("share-new", |s| {
+                *s = State::default();
+                s.screen = Screen::Editor;
+                s.theme_override = Some(false);
+                s.sync.signed_in = true;
+                s.share.open = true;
             }),
             ("feedback-dark", |s| {
                 *s = State::default();
@@ -4044,7 +4104,7 @@ mod surface_tests {
         let rect = runtime.text_range_rects(&body, 20..60)[0];
         click_at(&mut runtime, rect[0] + 60.0, rect[1] + rect[3] / 2.0);
         assert!(runtime.state.assist.open_margin.is_some());
-        assert!(runtime.state.private_comment_by_id(id).unwrap().editor.focused);
+        assert!(runtime.state.assist.composer_text(id).focused, "ready for a reply");
 
         // Elsewhere in the text it closes again.
         let rect = runtime.text_range_rects(&body, 700..720)[0];
@@ -4054,7 +4114,7 @@ mod surface_tests {
         let (card, _) = runtime.presented(&format!("margin-private-{id}")).unwrap();
         click_at(&mut runtime, card[0] + 60.0, card[1] + card[3] / 2.0);
         assert!(runtime.state.assist.open_margin.is_some());
-        assert!(runtime.state.private_comment_by_id(id).unwrap().editor.focused);
+        assert!(runtime.state.assist.composer_text(id).focused, "ready for a reply");
     }
 
     #[test]
@@ -4159,6 +4219,32 @@ mod surface_tests {
         assert_eq!(runtime.state.settings.appearance, crate::prefs::Appearance::Dark);
         click_button(&mut runtime, "settings-panel", "Cancel");
         assert!(!runtime.state.assist.settings.open);
+    }
+
+    #[test]
+    fn every_dialog_closes_from_its_top_right_corner() {
+        let opens: [(&str, fn(&mut State)); 4] = [
+            ("settings-panel", |s| s.open_settings()),
+            ("library-dialog-panel", |s| s.open_new_folder_dialog("")),
+            ("feedback-panel", |s| s.feedback.open = true),
+            ("sync-panel", |s| s.sync.stage = crate::sync::ui::SyncStage::Email),
+        ];
+        for (panel, open) in opens {
+            let mut state = State::default();
+            state.screen = Screen::Editor;
+            state.theme_override = Some(false);
+            open(&mut state);
+            let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+            settle(&mut runtime);
+            let card = runtime.presented(panel).expect(panel).0;
+            let close = runtime.find_by_role_in(panel, "button", "Close").expect(panel).rect;
+            let right = card[0] + card[2] - close[0] - close[2];
+            assert!((right - ui::SPACE_XL).abs() < 1.5, "{panel}: {right} from the right");
+            let top = close[1] - card[1];
+            assert!((top - ui::SPACE_XL).abs() < 1.5, "{panel}: {top} from the top");
+            click_button(&mut runtime, panel, "Close");
+            assert!(!modal_open(&runtime.state), "{panel} closes");
+        }
     }
 
     #[test]

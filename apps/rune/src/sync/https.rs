@@ -297,16 +297,25 @@ impl HttpSyncTransport {
 
     // MARK: Margin links (`server/src/shares/routes.ts`)
 
+    /// The links to one note.
     pub fn shares(&self, draft_id: &str) -> Result<Vec<Share>, SyncError> {
+        if !draft_id.chars().all(|character| character.is_ascii_alphanumeric() || character == '-') {
+            return Err(SyncError::Protocol("draft id"));
+        }
+        self.listed_shares(&format!("/shares?draftId={draft_id}"))
+    }
+
+    /// The links to every note.
+    pub fn all_shares(&self) -> Result<Vec<Share>, SyncError> {
+        self.listed_shares("/shares")
+    }
+
+    fn listed_shares(&self, path: &str) -> Result<Vec<Share>, SyncError> {
         #[derive(Deserialize)]
         struct Listed {
             shares: Vec<Share>,
         }
-        if !draft_id.chars().all(|character| character.is_ascii_alphanumeric() || character == '-') {
-            return Err(SyncError::Protocol("draft id"));
-        }
-        let response = self.authed("GET", &format!("/shares?draftId={draft_id}"), None)?;
-        Ok(parse_json::<Listed>(response)?.shares)
+        Ok(parse_json::<Listed>(self.authed("GET", path, None)?)?.shares)
     }
 
     pub fn create_share(

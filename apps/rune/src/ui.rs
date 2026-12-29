@@ -244,15 +244,12 @@ impl Dialog {
             .padding(SPACE_XL)
             .gap(DIALOG_SECTION_GAP)
             .instant_entrances();
+        // Only a title on the first line has to leave room for the close button.
+        let beside_close = self.closable && self.picture.is_none();
         if let Some(picture) = self.picture {
             panel = panel.child(picture);
         }
-        panel = panel.child(dialog_header(
-                &self.title,
-                self.subtitle.as_deref(),
-                self.closable.then(|| close.clone()),
-                p,
-            ));
+        panel = panel.child(dialog_header(&self.title, self.subtitle.as_deref(), beside_close, p));
         for section in self.sections {
             panel = panel.child(section);
         }
@@ -261,6 +258,14 @@ impl Dialog {
         }
         if let Some(footer) = self.footer {
             panel = panel.child(footer);
+        }
+        if self.closable {
+            // Last, so it stays above a picture that follows the pointer.
+            let close = close.clone();
+            panel = panel.child(
+                close_button(p, move |s: &mut State| close(s))
+                    .absolute(self.width - SPACE_XL - CLOSE_BUTTON, SPACE_XL),
+            );
         }
         if let Some(handler) = self.on_key {
             panel = panel.on_key_preview(handler);
@@ -272,13 +277,27 @@ impl Dialog {
 /// Space between the header, sections and footer of a dialog.
 const DIALOG_SECTION_GAP: f32 = 20.0;
 
-fn dialog_header(
-    title: &str,
-    subtitle: Option<&str>,
-    close: Option<Rc<dyn Fn(&mut State)>>,
-    p: Paper,
-) -> El {
-    let mut top = row().w_full().h(28.0).center_y().gap(SPACE_MD).child(
+const CLOSE_BUTTON: f32 = 28.0;
+
+/// The x in the top right corner of every dialog, with or without a picture.
+fn close_button(p: Paper, close: impl Fn(&mut State) + 'static) -> El {
+    el()
+        .key("dialog-close")
+        .size(CLOSE_BUTTON, CLOSE_BUTTON)
+        .center()
+        .radius(RADIUS_MD)
+        .hover(p.ink.alpha(0.07))
+        .press_scale(0.94)
+        .motion(BUTTON_MOTION)
+        .cursor(Cursor::Pointer)
+        .label("Close")
+        .help("Close")
+        .on_press(move |s: &mut State, _tx: &mut Tx| close(s))
+        .child(icon(&icons::CLOSE, 15.0).color(p.muted))
+}
+
+fn dialog_header(title: &str, subtitle: Option<&str>, beside_close: bool, p: Paper) -> El {
+    let mut top = row().w_full().h(CLOSE_BUTTON).center_y().child(
         text(title.to_string())
             .font(modal_title_font())
             .color(p.ink)
@@ -286,21 +305,8 @@ fn dialog_header(
             .min_w(0.0)
             .truncate(),
     );
-    if let Some(close) = close {
-        top = top.child(
-            el()
-                .size(28.0, 28.0)
-                .center()
-                .radius(RADIUS_MD)
-                .hover(p.ink.alpha(0.07))
-                .press_scale(0.94)
-                .motion(BUTTON_MOTION)
-                .cursor(Cursor::Pointer)
-                .label("Close")
-                .help("Close")
-                .on_press(move |s: &mut State, _tx: &mut Tx| close(s))
-                .child(icon(&icons::CLOSE, 15.0).color(p.muted)),
-        );
+    if beside_close {
+        top = top.pr(CLOSE_BUTTON + SPACE_MD);
     }
     let mut header = col().w_full().gap(6.0).child(top);
     if let Some(subtitle) = subtitle {

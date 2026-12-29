@@ -11,11 +11,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rune::{El, TextEdit, col, text, text_input};
 use serde::{Deserialize, Serialize};
 
+use crate::ink::{LetterInk, SEALING_SECONDS};
 use crate::model::State;
 use crate::sync::https::BUILD_NUMBER;
 use crate::sync::settings::{default_settings_path, load_settings};
@@ -28,7 +29,6 @@ const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 // Copy, shared with the macOS app (FeedbackCopy).
 pub const TITLE: &str = "Send feedback";
-pub const PROMISE: &str = "Your notes are never included.";
 pub const MESSAGE_PLACEHOLDER: &str = "What’s on your mind?";
 pub const EMAIL_LABEL: &str = "Email for a reply";
 pub const EMAIL_PLACEHOLDER: &str = "Optional";
@@ -371,6 +371,10 @@ pub struct FeedbackState {
     pub busy: bool,
     pub error: Option<String>,
     rx: Option<Receiver<Result<FeedbackOutcome, FeedbackError>>>,
+    /// The picture above the form, and when its letter is sealed.
+    letter: LetterInk,
+    sealed_at: Option<Instant>,
+    arrived: Option<FeedbackResult>,
 }
 
 impl Default for FeedbackState {
@@ -383,6 +387,9 @@ impl Default for FeedbackState {
             busy: false,
             error: None,
             rx: None,
+            letter: LetterInk::default(),
+            sealed_at: None,
+            arrived: None,
         }
     }
 }
@@ -397,7 +404,8 @@ impl FeedbackState {
         self.open = false;
         self.error = None;
         self.rx = None;
-        self.busy = false;
+        // An answer that is already here still counts, so the message is not sent twice.
+        self.busy = self.arrived.is_some();
     }
 
     pub fn draft(&self) -> FeedbackDraft {
@@ -428,6 +436,7 @@ impl FeedbackState {
         }
         self.busy = true;
         self.error = None;
+        self.sealed_at = Some(Instant::now() + Duration::from_secs_f64(SEALING_SECONDS));
         let (tx, rx) = channel();
         self.rx = Some(rx);
         let path = default_settings_path();
@@ -442,26 +451,28 @@ impl FeedbackState {
         true
     }
 
-    /// Drain the worker result. Called from the per-frame poll.
+    /// Drain the worker result. Called from the per-frame poll. Success waits for the letter to
+    /// be sealed; a problem is shown at once.
     pub fn poll(&mut self) -> Option<FeedbackResult> {
-        let rx = self.rx.as_ref()?;
-        match rx.try_recv() {
-            Ok(result) => {
-                self.rx = None;
-                self.busy = false;
-                Some(match result {
-                    Ok(FeedbackOutcome::Sent) => FeedbackResult::Sent,
-                    Ok(FeedbackOutcome::Saved) => FeedbackResult::Saved,
-                    Err(error) => FeedbackResult::Failed(error),
-                })
-            }
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                self.rx = None;
-                self.busy = false;
-                Some(FeedbackResult::Failed(FeedbackError::Network))
-            }
+        if let Some(rx) = self.rx.as_ref() {
+            let result = match rx.try_recv() {
+                Ok(Ok(FeedbackOutcome::Sent)) => FeedbackResult::Sent,
+                Ok(Ok(FeedbackOutcome::Saved)) => FeedbackResult::Saved,
+                Ok(Err(error)) => FeedbackResult::Failed(error),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => FeedbackResult::Failed(FeedbackError::Network),
+            };
+            self.rx = None;
+            self.arrived = Some(result);
         }
+        let failed = matches!(self.arrived, Some(FeedbackResult::Failed(_)));
+        let sealed = !self.open || self.sealed_at.is_none_or(|at| Instant::now() >= at);
+        if !failed && !sealed {
+            return None;
+        }
+        let result = self.arrived.take()?;
+        self.busy = false;
+        Some(result)
     }
 
     /// Clear the form after a successful send and close the modal.
@@ -506,7 +517,7 @@ pub fn feedback_modal(s: &State, p: Paper, dark: bool) -> El {
         .autofocus()
         .w_full()
         .min_w(0.0)
-        .min_h(112.0)
+        .min_h(84.0)
         .color(p.ink)
         .caret(p.accent, p.accent.alpha(0.20))
         .on_focus_change(|s: &mut State, focused, _tx| {
@@ -564,7 +575,12 @@ pub fn feedback_modal(s: &State, p: Paper, dark: bool) -> El {
     let can_send = feedback.can_send();
     let send_label = if feedback.busy { SENDING } else { SEND };
     ui::Dialog::new("feedback", TITLE)
-        .subtitle(PROMISE)
+        .picture(feedback.letter.view(
+            feedback.message.text.trim().chars().count(),
+            feedback.busy,
+            p,
+            dark,
+        ))
         .section(segmented)
         .section(body)
         .section(email_section)

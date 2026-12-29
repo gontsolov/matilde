@@ -6,11 +6,13 @@ import { base64urlToBytes, decryptSnapshot, encryptComment, parseShareLocation, 
 import {
   anchorForBlock,
   anchorForSelection,
+  displayQuote,
   parseBlocks,
   renderBlockHTML,
   type Block,
   type SelectionAnchor,
 } from "./markdown";
+import { placeCards } from "./margin";
 
 const SYNC_BASE_FALLBACK = "https://sync.matilde.page/v1";
 const MAX_NOTE_LENGTH = 2000;
@@ -176,6 +178,7 @@ export function initReader(options: ReaderOptions = {}): void {
 
     sheet.hidden = false;
     main.dataset.state = "ready";
+    layoutMargin();
     wireInteractions();
   }
 
@@ -192,6 +195,34 @@ export function initReader(options: ReaderOptions = {}): void {
     const composing = composer?.blockIndex === index;
     if (composing && composer) side.append(composerCard(composer.anchor));
     row.classList.toggle("has-notes", notes.length > 0 || composing);
+    layoutMargin();
+  }
+
+  /**
+   * In the wide layout notes float in the margin, so they never open a gap in the text. Notes
+   * that would overlap move apart, and the one being written stays beside its passage.
+   */
+  function layoutMargin(): void {
+    const sides = rows.flatMap((row, index) => {
+      const side = row.querySelector<HTMLElement>(".reader-side");
+      return side && side.childElementCount > 0 ? [{ index, row, side }] : [];
+    });
+    const first = sides[0];
+    if (!first || win.getComputedStyle(first.side).position !== "absolute") {
+      for (const { side } of sides) side.style.top = "";
+      bodyEl.style.minHeight = "";
+      return;
+    }
+    const cards = sides.map(({ row, side }) => ({ top: row.offsetTop, height: side.offsetHeight }));
+    const pinned = sides.findIndex(({ index }) => index === composer?.blockIndex);
+    const tops = placeCards(cards, pinned < 0 ? null : pinned);
+    let bottom = 0;
+    sides.forEach(({ row, side }, at) => {
+      const top = tops[at] ?? 0;
+      side.style.top = `${top - row.offsetTop}px`;
+      bottom = Math.max(bottom, top + side.offsetHeight);
+    });
+    bodyEl.style.minHeight = `${bottom}px`;
   }
 
   function noteCard(note: SentNote): HTMLElement {
@@ -199,7 +230,7 @@ export function initReader(options: ReaderOptions = {}): void {
     card.className = "reader-card";
     const quote = doc.createElement("div");
     quote.className = "reader-card-quote";
-    quote.textContent = note.quote;
+    quote.textContent = displayQuote(note.quote);
     const meta = doc.createElement("div");
     meta.className = "reader-card-meta";
     const author = doc.createElement("span");
@@ -221,11 +252,11 @@ export function initReader(options: ReaderOptions = {}): void {
     form.className = "reader-card reader-composer";
     const quote = doc.createElement("div");
     quote.className = "reader-card-quote";
-    quote.textContent = anchor.quote;
+    quote.textContent = displayQuote(anchor.quote);
 
     const textarea = doc.createElement("textarea");
     textarea.className = "reader-composer-text";
-    textarea.rows = 3;
+    textarea.rows = 6;
     textarea.maxLength = MAX_NOTE_LENGTH;
     textarea.placeholder = "Add a note…";
     textarea.setAttribute("aria-label", "Your note");
@@ -234,10 +265,16 @@ export function initReader(options: ReaderOptions = {}): void {
     name.className = "reader-composer-name";
     name.type = "text";
     name.maxLength = MAX_NAME_LENGTH;
-    name.placeholder = "Your name";
+    name.placeholder = "Your name (optional)";
     name.value = rememberedName;
     name.autocomplete = "name";
-    name.setAttribute("aria-label", "Your name");
+    name.setAttribute("aria-label", "Your name (optional)");
+    // Return in the name goes on to the note instead of sending an empty one.
+    name.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      textarea.focus();
+    });
 
     const error = doc.createElement("p");
     error.className = "reader-composer-error";
@@ -256,7 +293,7 @@ export function initReader(options: ReaderOptions = {}): void {
     cancel.addEventListener("click", () => closeComposer());
     actions.append(send, cancel);
 
-    form.append(quote, textarea, name, error, actions);
+    form.append(quote, name, textarea, error, actions);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       void submitNote(anchor, form);
@@ -334,6 +371,7 @@ export function initReader(options: ReaderOptions = {}): void {
       send.textContent = "Send note";
       error.textContent = "Couldn’t send your note. Check your connection and try again.";
       error.hidden = false;
+      layoutMargin();
     }
   }
 
@@ -427,6 +465,12 @@ export function initReader(options: ReaderOptions = {}): void {
   }
 
   function wireInteractions(): void {
+    // Text reflows with the window and the font; the note field can be dragged taller.
+    win.addEventListener("resize", layoutMargin);
+    void doc.fonts?.ready.then(layoutMargin);
+    bodyEl.addEventListener("mouseup", (event) => {
+      if (event.target instanceof Element && event.target.closest(".reader-composer")) layoutMargin();
+    });
     doc.addEventListener("selectionchange", scheduleSelectionUpdate);
     bodyEl.addEventListener("mouseup", () => {
       clearSelectionTimer();

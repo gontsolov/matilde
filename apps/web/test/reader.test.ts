@@ -17,10 +17,12 @@ import {
 import {
   anchorForBlock,
   anchorForSelection,
+  displayQuote,
   renderBlockHTML,
   renderInline,
   parseBlocks,
 } from "../src/lib/reader/markdown";
+import { CARD_GAP, placeCards } from "../src/lib/reader/margin";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -268,5 +270,29 @@ describe("markdown reading", () => {
     expect(whole!.prefix).toBe("");
     expect(whole!.suffix).toBe("");
   });
+
+  it("shows a quote without its Markdown markers", () => {
+    expect(displayQuote("- hide scrollbars everywhere")).toBe("hide scrollbars everywhere");
+    expect(displayQuote("- [x] **done** & `dusted`")).toBe("done & dusted");
+    expect(displayQuote("## A <b>heading</b>")).toBe("A <b>heading</b>");
+    expect(displayQuote("plain words - with a dash")).toBe("plain words - with a dash");
+  });
 });
 
+describe("margin notes", () => {
+  const card = (top: number, height = 100) => ({ top, height });
+
+  it("keeps each note beside its passage when there is room", () => {
+    expect(placeCards([card(0), card(300)], null)).toEqual([0, 300]);
+  });
+
+  it("moves notes that would overlap below each other", () => {
+    expect(placeCards([card(0), card(40), card(500)], null)).toEqual([0, 100 + CARD_GAP, 500]);
+  });
+
+  it("keeps the note being written beside its passage", () => {
+    expect(placeCards([card(200), card(240), card(260)], 1)).toEqual([240 - CARD_GAP - 100, 240, 240 + 100 + CARD_GAP]);
+    // Near the top there is no room above, so nothing leaves the page.
+    expect(placeCards([card(0), card(20)], 1)).toEqual([0, 100 + CARD_GAP]);
+  });
+});
