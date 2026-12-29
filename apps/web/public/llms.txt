@@ -13,6 +13,7 @@ Key facts:
 ## Download
 
 - [Download Matilde for Mac](https://matilde.page/download): the latest DMG. Open it and drag Matilde into Applications. Builds are not Apple-notarized yet, so macOS may ask to confirm the first launch.
+- [Try the beta](https://github.com/gontsolov/matilde/releases/tag/rune-beta): Matilde Beta, an early version of the next Mac app. It installs beside Matilde and opens the same notes.
 - [Latest release on GitHub](https://github.com/gontsolov/matilde/releases/latest): release notes, DMG and checksums.
 - [Installing and updating](https://github.com/gontsolov/matilde/blob/main/docs/releases.md#download-and-update): updates arrive through Matilde → Check for Updates.
 
