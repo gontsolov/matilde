@@ -1317,4 +1317,64 @@ mod tests {
         assert!(!state.check_external_changes());
         assert!(!state.notes[0].is_dirty());
     }
+    #[test]
+    fn folders_branching_and_moves_work_through_state() {
+        let root = tempdir().unwrap();
+        let store = tempdir().unwrap();
+        let workspace = Workspace::open(root.path(), store.path()).unwrap();
+        workspace.create_folder("Essays", "").unwrap();
+        let note = workspace.create("Draft", "", "Goal", "body").unwrap();
+        let mut state = State::loaded(workspace).unwrap();
+        assert_eq!(state.notes.len(), 1);
+        assert_eq!(state.families_in_folder("").len(), 1);
+        assert!(!state.sidebar_focused);
+
+        // Branching opens the new sibling while the sidebar keeps one family row.
+        let branch_runtime = state.branch_active().unwrap();
+        let branch_draft = state.notes[state.active].draft_id.clone();
+        assert_eq!(state.notes[state.active].id, branch_runtime);
+        assert_eq!(state.notes.len(), 2);
+        assert_eq!(state.family_indices(&note.family).len(), 2);
+        let rows = state.families_in_folder("");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, 2);
+        assert!(root.path().join("Draft — Alternative 1.md").exists());
+        assert_eq!(
+            state.notes[state.active].parent.as_deref(),
+            Some(note.id.as_str())
+        );
+
+        // Moving the family row moves every branch in that folder, keeping IDs.
+        assert!(state.move_active_to_folder("Essays"));
+        for item in &state.notes {
+            assert!(item.path.starts_with("Essays/"));
+            assert_eq!(item.folder, "Essays");
+        }
+        assert_eq!(state.families_in_folder("Essays").len(), 1);
+
+        // Folder expansion is session-only, and creating in a folder lands there.
+        state.toggle_folder("Essays");
+        assert!(state.is_folder_collapsed("Essays"));
+        state.toggle_folder("Essays");
+        assert!(!state.is_folder_collapsed("Essays"));
+        let created = state.create_note_in("Essays").unwrap();
+        assert_eq!(state.notes[state.active].id, created);
+        assert_eq!(state.notes[state.active].path, "Essays/Untitled.md");
+
+        // The original draft is still addressable by its stable workspace ID.
+        let original_index = state
+            .notes
+            .iter()
+            .position(|item| item.draft_id == note.id)
+            .unwrap();
+        let branch_index = state
+            .notes
+            .iter()
+            .position(|item| item.draft_id == branch_draft)
+            .unwrap();
+        assert_eq!(
+            state.notes[original_index].family,
+            state.notes[branch_index].family
+        );
+    }
 }

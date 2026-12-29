@@ -761,7 +761,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn all_raw_drafts(&self) -> Result<Vec<Draft>> {
+    pub(crate) fn all_raw_drafts(&self) -> Result<Vec<Draft>> {
         let mut statement = self
             .db
             .prepare("SELECT id, path, family, parent, goal, cursor, scroll FROM drafts")?;

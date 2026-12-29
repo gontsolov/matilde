@@ -104,8 +104,7 @@ impl Comparison {
         self.autosave_due = None;
         let Some(current) = workspace.draft(&self.draft_id)? else {
             self.error = Some(
-                "This comparison draft was moved or removed. Your text is still open here."
-                    .into(),
+                "This comparison draft was moved or removed. Your text is still open here.".into(),
             );
             return Ok(false);
         };
@@ -199,10 +198,7 @@ impl Comparison {
 }
 
 fn write_recovery(workspace: &Workspace, draft_id: &str, text: &str) -> Result<std::path::PathBuf> {
-    let directory = workspace
-        .root
-        .join(".matilde")
-        .join("recovery");
+    let directory = workspace.root.join(".matilde").join("recovery");
     fs::create_dir_all(&directory)?;
     let path = directory.join(format!("{draft_id}-{}.md", Uuid::new_v4()));
     fs::write(&path, text.as_bytes())?;
@@ -233,16 +229,28 @@ impl State {
         if index >= self.notes.len() || index == self.active {
             return false;
         }
+        // Capture identity before flushing: saving the active note may re-sort the list.
+        let draft_id = self.notes[index].draft_id.clone();
         self.flush_active();
         self.flush_comparison();
-        let draft_id = self.notes[index].draft_id.clone();
+        let sample_index = self
+            .notes
+            .iter()
+            .position(|note| note.draft_id == draft_id)
+            .unwrap_or(index);
         let Some(workspace) = self.workspace.as_ref() else {
-            self.comparison = Some(Comparison::from_note(&self.notes[index]));
-            return true;
+            if let Some(note) = self.notes.get(sample_index) {
+                self.comparison = Some(Comparison::from_note(note));
+                return true;
+            }
+            return false;
         };
         if draft_id.is_empty() {
-            self.comparison = Some(Comparison::from_note(&self.notes[index]));
-            return true;
+            if let Some(note) = self.notes.get(sample_index) {
+                self.comparison = Some(Comparison::from_note(note));
+                return true;
+            }
+            return false;
         }
         let Ok(Some(draft)) = workspace.draft(&draft_id) else {
             return false;
@@ -326,6 +334,7 @@ impl State {
 
     /// Switch the comparison pane to the next other draft, flushing the previous one.
     pub fn cycle_comparison(&mut self) -> bool {
+        self.flush_active();
         if self.notes.len() < 2 {
             return false;
         }
@@ -418,16 +427,22 @@ mod tests {
             fs::read_to_string(root.path().join("First.md")).unwrap(),
             "alpha edited in main"
         );
-        // Each buffer kept its own text.
-        assert_eq!(
-            state.notes[first_index].body.text,
-            "alpha edited in main"
-        );
+        // Each buffer kept its own text (the flushed note may have re-sorted).
+        let first_index = index_of(&state, &first.id);
+        assert_eq!(state.notes[first_index].body.text, "alpha edited in main");
         assert_eq!(
             state.comparison.as_ref().unwrap().body.text,
             "beta edited in comparison"
         );
-        assert!(!state.comparison.as_ref().unwrap().body.text.contains("alpha"));
+        assert!(
+            !state
+                .comparison
+                .as_ref()
+                .unwrap()
+                .body
+                .text
+                .contains("alpha")
+        );
     }
 
     #[test]
@@ -551,10 +566,7 @@ mod tests {
         let default_index = state.default_comparison_index().unwrap();
         assert_eq!(state.notes[default_index].draft_id, branch.id);
         assert!(state.toggle_comparison());
-        assert_eq!(
-            state.comparison.as_ref().unwrap().draft_id,
-            branch.id
-        );
+        assert_eq!(state.comparison.as_ref().unwrap().draft_id, branch.id);
         assert!(state.toggle_comparison());
         assert!(state.comparison.is_none());
     }

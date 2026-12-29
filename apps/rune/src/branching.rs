@@ -203,7 +203,7 @@ mod tests {
         workspace.position(&original, 4, 12.5).unwrap();
         let source = workspace.draft(&original.id).unwrap().unwrap();
 
-        let first = workspace.branch(&source, "Branch one text").unwrap();
+        let first = workspace.branch(&source, "First draft").unwrap();
         assert_eq!(first.path, "Essays/Letter — Alternative 1.md");
         assert_eq!(first.family, source.family);
         assert_eq!(first.parent.as_deref(), Some(source.id.as_str()));
@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(first.scroll, 12.5);
         assert_eq!(
             fs::read_to_string(root.path().join("Essays/Letter — Alternative 1.md")).unwrap(),
-            "Branch one text"
+            "First draft"
         );
         assert_eq!(
             fs::read_to_string(root.path().join("Essays/Letter.md")).unwrap(),
@@ -224,7 +224,7 @@ mod tests {
             .unwrap()
             .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
             .collect();
-        assert_eq!(snapshots, vec!["Branch one text".to_string()]);
+        assert_eq!(snapshots, vec!["First draft".to_string()]);
 
         // Branching the branch still uses the original base name and counts up.
         let second = workspace.branch(&first, "Branch two text").unwrap();

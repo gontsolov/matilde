@@ -24,11 +24,11 @@ use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
 use crate::markdown::style_markdown;
 use crate::model::{Note, Screen, State, note_title_label, poll_state, sidebar_goal_label};
-use crate::trash::should_trash_on_shortcut;
 use crate::theme::{
     BUTTON_MOTION, CARD_MOTION, NEWSREADER_ITALIC, NEWSREADER_ROMAN, Paper, SIDEBAR_MOTION, serif,
     ui_font,
 };
+use crate::trash::should_trash_on_shortcut;
 
 fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if should_trash_on_shortcut(ev, s.sidebar_focused) {
@@ -41,6 +41,7 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.palette_open = !s.palette_open;
         if s.palette_open {
             s.palette_query = TextEdit::new("");
+            s.sidebar_focused = false;
         }
         return true;
     }
@@ -227,6 +228,7 @@ fn editor_view(s: &State, p: Paper) -> El {
     let active_note = &s.notes[active_idx];
 
     // Collapsible Linear-style sidebar (smooth zero-bounce spring)
+    let active_family = active_note.family_key();
     let sidebar_w = if s.sidebar_open { 252.0 } else { 0.0 };
     let mut sidebar_list = col().w_full().gap(2.0).px(10.0).pb(16.0);
     for folder in &s.folders {
@@ -241,7 +243,7 @@ fn editor_view(s: &State, p: Paper) -> El {
                 main_index,
                 note,
                 count,
-                main_index == active_idx,
+                note.family_key() == active_family,
                 p,
             ));
         }
@@ -260,6 +262,7 @@ fn editor_view(s: &State, p: Paper) -> El {
         .child(icon_pill("⌘K", p, |s, _tx| {
             s.palette_open = true;
             s.palette_query = TextEdit::new("");
+            s.sidebar_focused = false;
         }))
         .child(icon_pill("+", p, |s, tx| {
             s.sidebar_focused = true;
@@ -327,8 +330,13 @@ fn folder_header(s: &State, folder: &str, collapsed: bool, p: Paper) -> El {
         )
         .child(
             text(label)
-                .font(ui_font(10.5, if is_root { 600.0 } else { 500.0 })
-                    .tracking(if is_root { 0.8 } else { 0.2 }))
+                .font(
+                    ui_font(10.5, if is_root { 600.0 } else { 500.0 }).tracking(if is_root {
+                        0.8
+                    } else {
+                        0.2
+                    }),
+                )
                 .color(p.muted.alpha(0.85))
                 .grow(1.0)
                 .min_w(0.0)
@@ -387,18 +395,14 @@ fn sidebar_family_row(
 ) -> El {
     let title = note_title_label(&note.title.text);
     let subtitle = sidebar_goal_label(&note.goal.text);
-    let mut title_row = row()
-        .w_full()
-        .center_y()
-        .gap(6.0)
-        .child(
-            text(title)
-                .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
-                .color(p.ink)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        );
+    let mut title_row = row().w_full().center_y().gap(6.0).child(
+        text(title)
+            .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
+            .color(p.ink)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+    );
     if branch_count > 1 {
         title_row = title_row.child(
             text(branch_count.to_string())
@@ -482,11 +486,7 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
             row()
                 .center_y()
                 .gap(4.0)
-                .child(
-                    text(label)
-                        .font(ui_font(12.0, 500.0))
-                        .color(p.muted),
-                )
+                .child(text(label).font(ui_font(12.0, 500.0)).color(p.muted))
                 .child(
                     text(if open { "▴" } else { "▾" })
                         .font(ui_font(9.0, 500.0))
@@ -504,7 +504,7 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
         .press_scale(0.97)
         .motion(BUTTON_MOTION)
         .cursor(Cursor::Pointer)
-        .on_press(|s: &mut State, _tx| {
+        .on_press(|s: &mut State, _tx: &mut Tx| {
             s.sidebar_focused = false;
             s.branch_active();
         })
@@ -514,12 +514,14 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
                 .color(p.ink.alpha(0.78)),
         );
 
-    let mut controls = col()
-        .key("draft-controls")
-        .w_full()
-        .gap(8.0)
-        .pb(6.0)
-        .child(row().w_full().center_y().gap(6.0).child(switcher).child(branch_button));
+    let mut controls = col().key("draft-controls").w_full().gap(8.0).pb(6.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(6.0)
+            .child(switcher)
+            .child(branch_button),
+    );
 
     if open {
         let mut list = col()
@@ -580,7 +582,6 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         .key(format!("title-{}", active_note.id))
         .label("Title")
         .placeholder("Untitled", p.muted.alpha(0.5))
-        .single_line()
         .w_full()
         .color(p.ink)
         .caret(p.accent, p.accent.alpha(0.20))
@@ -654,15 +655,16 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         .child(el().w_full().h(6.0))
         .child(body_input);
 
+    let split = s.comparison.is_some();
     let mut page_group = row()
         .w_full()
         .justify_center()
         .items_start()
-        .px(36.0)
+        .px(if split { 20.0 } else { 36.0 })
         .gap(36.0)
         .child(writing_column);
 
-    if s.margin_open && !active_note.comments.is_empty() {
+    if s.margin_open && !split && !active_note.comments.is_empty() {
         page_group = page_group.child(margin_column(s, active_note, p));
     }
 
@@ -708,11 +710,13 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
             p,
             |s, _tx| s.sidebar_open = !s.sidebar_open,
         )))
-        .child(
+        .child(if s.comparison.is_some() {
+            el()
+        } else {
             text(top_title)
                 .font(serif(14.0, 500.0, 18.0))
-                .color(p.muted),
-        )
+                .color(p.muted)
+        })
         .child(
             row()
                 .gap(6.0)
@@ -745,8 +749,7 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         .inert()
         .pin(Some(0.0), None, Some(0.0), Some(0.0));
 
-    el()
-        .key(format!("paper-stage-{}", active_note.id))
+    el().key(format!("paper-stage-{}", active_note.id))
         .matched(format!("note-surface-{}", active_note.id))
         .grow(1.0)
         .min_w(0.0)
@@ -853,16 +856,21 @@ fn comparison_pane(s: &State, p: Paper) -> El {
     if let Some(goal) = goal {
         column = column.child(goal);
     }
-    column = column
-        .child(el().w_full().h(4.0))
-        .child(body_input);
+    column = column.child(el().w_full().h(4.0)).child(body_input);
 
     let scroll = el()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(row().w_full().justify_center().items_start().px(28.0).child(column));
+        .child(
+            row()
+                .w_full()
+                .justify_center()
+                .items_start()
+                .px(28.0)
+                .child(column),
+        );
 
     let mut pane = col()
         .key("comparison-pane")
@@ -976,6 +984,11 @@ fn margin_column(s: &State, note: &Note, p: Paper) -> El {
                         .grow(1.0)
                         .color(p.ink)
                         .caret(p.accent, p.accent.alpha(0.2))
+                        .on_focus_change(|s: &mut State, focused, _tx| {
+                            if focused {
+                                s.sidebar_focused = false;
+                            }
+                        })
                         .on_edit(|s: &mut State| &mut s.reply_draft)
                         .on_input_key(|s: &mut State, ev, _tx| {
                             if ev.key == Key::Enter {
@@ -1031,7 +1044,11 @@ fn palette_command(
                 .font(ui_font(13.5, 500.0))
                 .color(if accent { p.accent } else { p.ink }),
         )
-        .child(text(hint.to_string()).font(ui_font(11.5, 400.0)).color(p.muted))
+        .child(
+            text(hint.to_string())
+                .font(ui_font(11.5, 400.0))
+                .color(p.muted),
+        )
 }
 
 fn palette_overlay(s: &State, p: Paper) -> El {
@@ -1220,6 +1237,11 @@ fn palette_overlay(s: &State, p: Paper) -> El {
                 .fill(p.sidebar)
                 .color(p.ink)
                 .caret(p.accent, p.accent.alpha(0.2))
+                .on_focus_change(|s: &mut State, focused, _tx| {
+                    if focused {
+                        s.sidebar_focused = false;
+                    }
+                })
                 .on_edit(|s: &mut State| &mut s.palette_query),
         )
         .child(results);
@@ -1299,12 +1321,12 @@ fn flush_on_exit(s: &mut State, _tx: &mut Tx) {
 fn folders_scene() -> State {
     let mut state = State::default();
     state.screen = Screen::Editor;
-    state.folders = vec![String::new(), "Essays".into(), "Notes".into()];
+    state.folders = vec![String::new(), "Essays".into(), "Journal".into()];
     state.notes[0].folder = "Essays".into();
-    state.notes[1].folder = "Notes".into();
+    state.notes[1].folder = "Journal".into();
     state.notes[2].folder = "Essays".into();
     state.active = 0;
-    state.hover_folder = Some("Notes".into());
+    state.hover_folder = Some("Journal".into());
     state.theme_override = Some(false);
     state
 }

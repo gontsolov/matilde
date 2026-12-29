@@ -16,6 +16,7 @@ use crate::workspace::{Draft, Result, Workspace, message};
 
 impl Workspace {
     /// Create a visible folder directly under the workspace or another folder.
+    #[allow(dead_code)]
     pub fn create_folder(&self, name: &str, parent: &str) -> Result<String> {
         let name = Self::valid_name(name)?;
         let path = if parent.is_empty() {
@@ -41,8 +42,8 @@ impl Workspace {
             return Err(message("Notes can only move into visible folders."));
         }
         let target = self.url(folder)?;
-        let metadata = fs::metadata(&target)
-            .map_err(|_| message("That folder is no longer available."))?;
+        let metadata =
+            fs::metadata(&target).map_err(|_| message("That folder is no longer available."))?;
         if !metadata.is_dir() {
             return Err(message("That folder is no longer available."));
         }
@@ -100,8 +101,8 @@ impl Workspace {
                 break;
             };
             let target_text = &after[close_bracket + 2..];
-            let Some(close) = target_text
-                .find(|character: char| character == ')' || character.is_whitespace())
+            let Some(close) =
+                target_text.find(|character: char| character == ')' || character.is_whitespace())
             else {
                 break;
             };
@@ -134,10 +135,10 @@ impl Workspace {
         &self,
         drafts: &[Draft],
         folder: &str,
-        move_item: F,
+        mut move_item: F,
     ) -> Result<HashMap<String, String>>
     where
-        F: Fn(&Path, &Path) -> io::Result<()>,
+        F: FnMut(&Path, &Path) -> io::Result<()>,
     {
         self.valid_folder(folder)?;
         let pending: Vec<&Draft> = drafts
@@ -355,9 +356,7 @@ mod tests {
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].id, draft.id);
 
-        let moves = workspace
-            .move_drafts_native(&drafts, "Archive")
-            .unwrap();
+        let moves = workspace.move_drafts_native(&drafts, "Archive").unwrap();
         assert_eq!(moves.get(&draft.id).unwrap(), "Archive/Note 3.md");
         assert!(!root.path().join("Inbox/Note.md").exists());
         assert_eq!(
@@ -436,7 +435,9 @@ mod tests {
             .create("With image", "Inbox", "", "See ![photo](.assets/photo.png)")
             .unwrap();
         assert_eq!(
-            Workspace::asset_references("See ![photo](.assets/photo.png) and ![x](.assets/photo 2.png)"),
+            Workspace::asset_references(
+                "See ![photo](.assets/photo.png) and ![x](.assets/photo 2.png)"
+            ),
             vec![".assets/photo.png".to_string()]
         );
         assert_eq!(
@@ -448,7 +449,9 @@ mod tests {
             Vec::<String>::new()
         );
 
-        let moves = workspace.move_drafts_native(&[draft.clone()], "Archive").unwrap();
+        let moves = workspace
+            .move_drafts_native(&[draft.clone()], "Archive")
+            .unwrap();
         assert_eq!(moves.get(&draft.id).unwrap(), "Archive/With image.md");
         assert_eq!(
             fs::read(root.path().join("Archive/.assets/photo.png")).unwrap(),

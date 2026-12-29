@@ -8,8 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{SecondsFormat, Utc};
-use rusqlite::params;
 use rune::{Key, KeyEvent};
+use rusqlite::params;
 
 use crate::workspace::{Draft, Result, Workspace, message};
 
@@ -19,9 +19,7 @@ fn iso_now() -> String {
 
 /// Move the draft's Markdown file to Trash and archive its metadata.
 pub fn should_trash_on_shortcut(event: &KeyEvent, sidebar_focused: bool) -> bool {
-    sidebar_focused
-        && event.mods.cmd
-        && matches!(event.key, Key::Backspace | Key::Delete)
+    sidebar_focused && event.mods.cmd && matches!(event.key, Key::Backspace | Key::Delete)
 }
 
 impl Workspace {
@@ -46,10 +44,8 @@ impl Workspace {
                 "UPDATE drafts SET parent = ?1 WHERE parent = ?2",
                 params![draft.parent, draft.id],
             )?;
-            self.db.execute(
-                "DELETE FROM drafts WHERE id = ?1",
-                params![draft.id],
-            )?;
+            self.db
+                .execute("DELETE FROM drafts WHERE id = ?1", params![draft.id])?;
             move_file(&file)?;
             Ok(())
         })();
@@ -157,11 +153,7 @@ pub fn native_trash_move(path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn write_trash_info(
-    files_directory: &Path,
-    target: &Path,
-    original: &Path,
-) -> Option<PathBuf> {
+fn write_trash_info(files_directory: &Path, target: &Path, original: &Path) -> Option<PathBuf> {
     let root = files_directory.parent()?.join("info");
     fs::create_dir_all(&root).ok()?;
     let name = target.file_name()?.to_str()?;
@@ -216,7 +208,9 @@ mod tests {
     fn trashing_archives_metadata_reconnects_children_and_keeps_snapshots() {
         let (root, store, workspace) = open_temp();
         let trash = tempdir().unwrap();
-        let original = workspace.create("Story", "", "Finish it", "root text").unwrap();
+        let original = workspace
+            .create("Story", "", "Finish it", "root text")
+            .unwrap();
         let parent = workspace.branch(&original, "parent text").unwrap();
         let child = workspace.branch(&parent, "child text").unwrap();
         let sibling = workspace.branch(&original, "sibling text").unwrap();
@@ -287,7 +281,12 @@ mod tests {
         let reopened = Workspace::open(root.path(), store.path()).unwrap();
         assert!(reopened.draft(&parent.id).unwrap().is_none());
         assert_eq!(
-            reopened.draft(&child.id).unwrap().unwrap().parent.as_deref(),
+            reopened
+                .draft(&child.id)
+                .unwrap()
+                .unwrap()
+                .parent
+                .as_deref(),
             Some(original.id.as_str())
         );
     }
@@ -299,9 +298,7 @@ mod tests {
         let original = workspace.create("Root", "", "", "root").unwrap();
         let left = workspace.branch(&original, "left").unwrap();
         let right = workspace.branch(&original, "right").unwrap();
-        workspace
-            .trash(&original, move_to(trash.path()))
-            .unwrap();
+        workspace.trash(&original, move_to(trash.path())).unwrap();
         for branch in [left, right] {
             let stored = workspace.draft(&branch.id).unwrap().unwrap();
             assert!(stored.parent.is_none());
@@ -313,7 +310,7 @@ mod tests {
     fn failed_trash_move_rolls_back_metadata_and_keeps_the_file() {
         let (root, _store, workspace) = open_temp();
         let original = workspace.create("Keep", "", "", "keep me").unwrap();
-        let child = workspace.branch(&original, "child").unwrap();
+        let child = workspace.branch(&original, "keep me").unwrap();
         let before = workspace.all_drafts().unwrap().len();
 
         let error = workspace
@@ -349,10 +346,7 @@ mod tests {
         fs::write(&second, "second").unwrap();
         let third = unique_trash_destination(directory.path(), "Note.md");
         assert_eq!(third.file_name().unwrap(), "Note 3.md");
-        assert_eq!(
-            fs::read_to_string(&first).unwrap(),
-            "first"
-        );
+        assert_eq!(fs::read_to_string(&first).unwrap(), "first");
     }
 
     #[test]
