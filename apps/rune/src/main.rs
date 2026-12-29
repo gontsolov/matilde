@@ -4,7 +4,9 @@
 
 #![forbid(unsafe_code)]
 
+mod assist;
 mod branching;
+mod comments;
 mod comparison;
 mod editor_rules;
 mod folders;
@@ -12,6 +14,7 @@ mod icons;
 mod markdown;
 mod model;
 mod shaders;
+mod stash;
 mod theme;
 mod trash;
 mod workspace;
@@ -22,6 +25,7 @@ use rune::{
     ScrollSpec, TextEdit, Titlebar, Transition, Tx, col, el, icon, row, text, text_input,
 };
 
+use crate::comments::MarginKey;
 use crate::comparison::Comparison;
 use crate::editor_rules::handle_editor_key;
 use crate::markdown::style_markdown;
@@ -46,7 +50,21 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if ev.is_command('k') {
+    if s.screen == Screen::Editor && !s.palette_open {
+        if ev.is_command('j') && ev.mods.shift {
+            s.stash_toggle(tx);
+            return true;
+        }
+        if ev.is_command('k') && ev.mods.shift {
+            s.add_comment_shortcut(tx);
+            return true;
+        }
+        if ev.is_command('a') && ev.mods.shift {
+            s.ask_matilde_shortcut(tx);
+            return true;
+        }
+    }
+    if ev.is_command('k') && !ev.mods.shift {
         if s.palette_open {
             s.palette_open = false;
         } else {
@@ -89,6 +107,15 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
+        if s.stash.is_open {
+            s.stash_close(tx);
+            return true;
+        }
+        if s.assist.open_margin.is_some() {
+            s.assist.open_margin = None;
+            s.assist.open_thread = None;
+            return true;
+        }
         if s.switcher_open {
             s.switcher_open = false;
             return true;
@@ -120,6 +147,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     if s.palette_open {
         root = root.child(palette_overlay(s, p, dark));
+    }
+    if s.assist.settings.open {
+        root = root.child(assist::settings_modal(s, p, dark));
+    }
+    if s.assist.history_open {
+        root = root.child(assist::history_modal(s, p, dark));
     }
 
     root
@@ -700,7 +733,8 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         );
 
     let body_caret = active_note.body.focused.then(|| active_note.body.range());
-    let styled = style_markdown(&active_note.body.text, body_caret, p);
+    let mut styled = style_markdown(&active_note.body.text, body_caret, p);
+    comments::apply_highlights(&mut styled, s, active_idx, p);
 
     let body_input = text_input(&active_note.body, serif(19.0, 400.0, 31.0))
         .key(format!("body-{}", active_note.id))
@@ -724,7 +758,7 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
             handle_editor_key(&mut s.notes[active_idx].body, ev)
         });
 
-    let writing_column = col()
+    let mut writing_column = col()
         .w_full()
         .max_w(640.0)
         .pt(58.0)
@@ -732,7 +766,14 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         .gap(14.0)
         .child(draft_controls(s, active_idx, active_note, p))
         .child(title_input)
-        .child(goal_row)
+        .child(goal_row);
+    if let Some(banner) = assist::error_banner(s, p) {
+        writing_column = writing_column.child(banner);
+    }
+    if let Some(actions) = assist::selection_actions(s, active_idx, p) {
+        writing_column = writing_column.child(actions);
+    }
+    writing_column = writing_column
         .child(el().w_full().h(6.0))
         .child(body_input);
 
@@ -745,8 +786,8 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         .gap(36.0)
         .child(writing_column);
 
-    if s.margin_open && !split && !active_note.comments.is_empty() {
-        page_group = page_group.child(margin_column(s, active_note, p));
+    if !split && comments::has_margin_items(s, active_idx) {
+        page_group = page_group.child(comments::margin_column(s, active_idx, p));
     }
 
     let scroll_canvas = col()
@@ -756,15 +797,6 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         .scroll(ScrollSpec::default())
         .scroll_fade(ScrollFade::strength(30.0).blur(14.0))
         .child(page_group);
-
-    let top_title = {
-        let t = active_note.title.text.trim();
-        if t.is_empty() {
-            "Untitled".to_string()
-        } else {
-            t.to_string()
-        }
-    };
 
     let compare_label = if s.comparison.is_some() {
         "Compare ✓"
@@ -807,23 +839,6 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         .child(
             row()
                 .w_full()
-                .h_full()
-                .center_y()
-                .child(el().grow(1.0))
-                .child(if s.comparison.is_some() {
-                    el()
-                } else {
-                    text(top_title)
-                        .font(serif(14.0, 500.0, 18.0))
-                        .color(p.muted)
-                        .max_w(320.0)
-                        .truncate()
-                })
-                .child(el().grow(1.0)),
-        )
-        .child(
-            row()
-                .w_full()
                 .h(48.0)
                 .pl(if s.sidebar_open { 16.0 } else { 78.0 })
                 .pr(16.0)
@@ -834,21 +849,73 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
                 .child(
                     row()
                         .gap(6.0)
+                        .child(icon_button(
+                            &icons::MESSAGE_PLUS,
+                            "Add comment · ⇧⌘K",
+                            30.0,
+                            17.0,
+                            p,
+                            |s, tx| s.add_comment_shortcut(tx),
+                        ))
+                        .child(icon_button(
+                            if s.assist.is_running() {
+                                &icons::PLAYER_STOP
+                            } else if s.assist.quiet_error.is_some() {
+                                &icons::MESSAGE_EXCLAMATION
+                            } else {
+                                &icons::SPARKLES
+                            },
+                            if let Some(error) = &s.assist.quiet_error {
+                                error.as_str()
+                            } else if s.assist.is_running() {
+                                "Cancel review"
+                            } else {
+                                "Ask Matilde · Review now"
+                            },
+                            30.0,
+                            17.0,
+                            p,
+                            |s, _tx| s.toggle_review(),
+                        ))
+                        .child(icon_pill(
+                            if s.assist.automatic_paused {
+                                "Auto paused"
+                            } else {
+                                "Auto"
+                            },
+                            p,
+                            |s, _tx| s.toggle_automatic_pause(),
+                        ))
+                        .child(icon_button(
+                            &icons::HOURGLASS,
+                            "Ask Matilde history",
+                            30.0,
+                            17.0,
+                            p,
+                            |s, _tx| s.assist.history_open = true,
+                        ))
+                        .child(icon_button(
+                            &icons::INBOX,
+                            "Stash · ⇧⌘J",
+                            30.0,
+                            17.0,
+                            p,
+                            |s, tx| s.stash_toggle(tx),
+                        ))
+                        .child(icon_button(
+                            &icons::SETTINGS,
+                            "Settings",
+                            30.0,
+                            17.0,
+                            p,
+                            |s, _tx| s.open_settings(),
+                        ))
                         .child(icon_pill(compare_label, p, |s, _tx| {
                             s.toggle_comparison();
                         }))
                         .child(icon_pill("Trash", p, |s, _tx| {
                             s.trash_active();
                         }))
-                        .child(icon_pill(
-                            if s.margin_open {
-                                "Hide Margin"
-                            } else {
-                                "Margin"
-                            },
-                            p,
-                            |s, _tx| s.margin_open = !s.margin_open,
-                        ))
                         .child(icon_pill("Theme", p, |s, _tx| {
                             s.theme_override = Some(!s.theme_override.unwrap_or(false));
                         })),
@@ -857,7 +924,7 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
         )
         .absolute(0.0, 0.0);
 
-    el().key(format!("paper-stage-{}", active_note.id))
+    let mut stage = el().key(format!("paper-stage-{}", active_note.id))
         .matched(format!("note-surface-{}", active_note.id))
         .grow(1.0)
         .min_w(0.0)
@@ -871,7 +938,11 @@ fn paper_stage(s: &State, active_idx: usize, active_note: &Note, p: Paper) -> El
             false,
         ))
         .child(scroll_canvas)
-        .child(top_bar)
+        .child(top_bar);
+    if s.stash.is_open {
+        stage = stage.child(stash::stash_panel(s, p));
+    }
+    stage
 }
 
 fn sidebar_home_row(selected: bool, p: Paper) -> El {
@@ -1056,126 +1127,6 @@ fn comparison_pane(s: &State, p: Paper) -> El {
         );
     }
     pane.child(scroll)
-}
-
-fn margin_column(s: &State, note: &Note, p: Paper) -> El {
-    let mut cards = col()
-        .key("margin-column")
-        .w(276.0)
-        .pt(142.0)
-        .gap(14.0);
-
-    for (idx, comment) in note.comments.iter().enumerate() {
-        let rule_color = if comment.is_matilde {
-            p.accent
-        } else {
-            p.yellow_rule
-        };
-        let quote_bg = if comment.is_matilde {
-            p.accent.alpha(0.07)
-        } else {
-            p.yellow_tint
-        };
-
-        let quote_block = row()
-            .w_full()
-            .gap(8.0)
-            .px(8.0)
-            .py(6.0)
-            .radius(6.0)
-            .fill(quote_bg)
-            .child(el().w(2.5).h_full().radius(2.0).fill(rule_color))
-            .child(
-                text(format!("“{}”", comment.quote))
-                    .font(serif(13.0, 400.0, 18.0).italic())
-                    .color(p.ink.alpha(0.85))
-                    .min_w(0.0)
-                    .grow(1.0)
-                    .wrap(),
-            );
-
-        let mut msgs = col().w_full().gap(8.0);
-        for (speaker, body) in &comment.messages {
-            msgs = msgs.child(
-                col()
-                    .w_full()
-                    .gap(2.0)
-                    .child(
-                        text(speaker.clone())
-                            .font(ui_font(11.0, 600.0))
-                            .color(rule_color),
-                    )
-                    .child(
-                        text(body.clone())
-                            .font(ui_font(12.5, 400.0))
-                            .color(p.ink)
-                            .w_full()
-                            .wrap(),
-                    ),
-            );
-        }
-
-        let mut card = col()
-            .key(format!("margin-card-{idx}"))
-            .w_full()
-            .padding(14.0)
-            .gap(10.0)
-            .radius(12.0)
-            .fill(p.card)
-            .border(1.0, p.hairline)
-            .shadow(4.0, 14.0, p.shadow.alpha(0.55))
-            .child(quote_block)
-            .child(msgs);
-
-        if idx == 0 {
-            let composer = row()
-                .w_full()
-                .gap(6.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(8.0)
-                .fill(p.sidebar)
-                .border(1.0, p.hairline)
-                .center_y()
-                .child(
-                    text_input(&s.reply_draft, ui_font(12.5, 400.0))
-                        .key("margin-reply")
-                        .label("Reply to Matilde")
-                        .placeholder("Reply to Matilde…", p.muted.alpha(0.75))
-                        .single_line()
-                        .grow(1.0)
-                        .color(p.ink)
-                        .caret(p.accent, p.accent.alpha(0.2))
-                        .on_focus_change(|s: &mut State, focused, _tx| {
-                            if focused {
-                                s.sidebar_focused = false;
-                            }
-                        })
-                        .on_edit(|s: &mut State| &mut s.reply_draft)
-                        .on_input_key(|s: &mut State, ev, _tx| {
-                            if ev.key == Key::Enter {
-                                s.submit_reply();
-                                return true;
-                            }
-                            false
-                        }),
-                )
-                .child(
-                    el().px(8.0)
-                        .py(3.0)
-                        .radius(6.0)
-                        .fill(p.button_bg)
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut State| s.submit_reply())
-                        .child(text("Send").font(ui_font(11.0, 500.0)).color(p.button_ink)),
-                );
-            card = card.child(composer);
-        }
-
-        cards = cards.child(card);
-    }
-
-    cards
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1645,6 +1596,8 @@ fn icon_pill(label: &str, p: Paper, on_press: impl Fn(&mut State, &mut Tx) + 'st
         .press_scale(0.96)
         .motion(BUTTON_MOTION)
         .cursor(Cursor::Pointer)
+        .label(label)
+        .help(label)
         .on_press(on_press)
         .child(text(label).font(ui_font(12.0, 500.0)).color(p.muted))
 }
@@ -1694,6 +1647,10 @@ fn init_state() -> State {
 
 fn flush_on_exit(s: &mut State, _tx: &mut Tx) {
     s.flush_active();
+    if s.stash.error.is_some() {
+        s.stash_preserve_recovery();
+    }
+    s.assist_cancel_job(false);
     s.close_comparison();
 }
 
@@ -1720,6 +1677,40 @@ fn switcher_scene() -> State {
     state.active = 1;
     state.switcher_open = true;
     state.hover_folder = None;
+    state
+}
+
+fn comments_scene(dark: bool) -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.active = 0;
+    state.theme_override = Some(dark);
+    if let Some(comment) = state.notes[0].private_comments.first() {
+        state.assist.open_margin = Some(MarginKey::Private(comment.id));
+        state.assist.hovered_margin = Some(MarginKey::Private(comment.id));
+    }
+    state
+}
+
+fn stash_scene() -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.active = 0;
+    state.theme_override = Some(false);
+    state.stash.is_open = true;
+    state.stash.family = Some("sample".into());
+    state.stash.text = rune::TextEdit::new(stash::STASH_WELCOME_SAMPLE)
+        .with_return_inserts_newline(true);
+    state.stash.saved = stash::STASH_WELCOME_SAMPLE.to_string();
+    state
+}
+
+fn settings_scene() -> State {
+    let mut state = State::default();
+    state.screen = Screen::Editor;
+    state.active = 0;
+    state.theme_override = Some(false);
+    state.open_settings();
     state
 }
 
@@ -1781,6 +1772,18 @@ fn main() {
             }),
             ("comparison-dark", |s| {
                 *s = comparison_scene(true);
+            }),
+            ("comments", |s| {
+                *s = comments_scene(false);
+            }),
+            ("comments-dark", |s| {
+                *s = comments_scene(true);
+            }),
+            ("stash", |s| {
+                *s = stash_scene();
+            }),
+            ("settings", |s| {
+                *s = settings_scene();
             }),
         ],
         poll: Some(poll_state),

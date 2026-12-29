@@ -127,6 +127,8 @@ impl Workspace {
             let _ = fs::remove_file(&child_url);
             return Err(error);
         }
+        // Private comments belong to each draft but follow a branch onto the same passages.
+        let _ = self.copy_user_comments(&source.id, &child_id, text);
 
         let child = Draft {
             id: child_id,

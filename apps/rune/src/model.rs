@@ -8,7 +8,11 @@ use std::time::SystemTime;
 use chrono::{DateTime, Datelike, Local, TimeZone};
 use rune::{TextEdit, Tx, WakeKey};
 
+use crate::assist::AssistRuntime;
+use crate::comments::{UserComment, seed_sample_comments};
 use crate::comparison::Comparison;
+use crate::stash::StashState;
+use crate::assist::WritingReview;
 use crate::workspace::{Draft, ScanResult, Workspace, WorkspaceError, now_seconds, unix_seconds};
 
 /// Save debounce, matching the macOS app's ~650 ms autosave cadence.
@@ -20,6 +24,8 @@ const AUTOSAVE_WAKE: WakeKey = WakeKey::new(1);
 const EXTERNAL_WAKE: WakeKey = WakeKey::new(2);
 const LABEL_WAKE: WakeKey = WakeKey::new(3);
 const COMPARISON_WAKE: WakeKey = WakeKey::new(4);
+const ASSIST_WAKE: WakeKey = WakeKey::new(5);
+const STASH_WAKE: WakeKey = WakeKey::new(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -27,6 +33,7 @@ pub enum Screen {
     Editor,
 }
 
+#[derive(Clone)]
 pub struct Comment {
     #[allow(dead_code)]
     pub author: String,
@@ -53,12 +60,16 @@ pub struct Note {
     pub edited: String,
     pub edited_at: Option<f64>,
     pub comments: Vec<Comment>,
+    pub private_comments: Vec<UserComment>,
+    pub archived_comments: Vec<UserComment>,
+    pub reviews: Vec<WritingReview>,
+    last_body_before: Option<String>,
     saved_title: String,
     saved_goal: String,
     saved_body: String,
     observed_title: String,
     observed_goal: String,
-    observed_body: String,
+    pub(crate) observed_body: String,
     disk_mtime: Option<SystemTime>,
     disk_len: u64,
     pub untitled: bool,
@@ -92,6 +103,7 @@ impl Note {
             changed = true;
         }
         if self.body.text != self.observed_body {
+            self.last_body_before = Some(self.observed_body.clone());
             self.observed_body = self.body.text.clone();
             changed = true;
         }
@@ -146,6 +158,10 @@ impl Note {
             edited: relative_time(draft.edited_at, now),
             edited_at: draft.edited_at,
             comments: Vec::new(),
+            private_comments: Vec::new(),
+            archived_comments: Vec::new(),
+            reviews: Vec::new(),
+            last_body_before: None,
             saved_title: title.clone(),
             saved_goal: goal.clone(),
             saved_body: body.clone(),
@@ -172,6 +188,10 @@ impl Note {
             edited: "Just now".into(),
             edited_at: None,
             comments: Vec::new(),
+            private_comments: Vec::new(),
+            archived_comments: Vec::new(),
+            reviews: Vec::new(),
+            last_body_before: None,
             saved_title: String::new(),
             saved_goal: String::new(),
             saved_body: String::new(),
@@ -208,12 +228,16 @@ pub struct State {
     pub switcher_open: bool,
     pub comparison: Option<Comparison>,
     pub sidebar_open: bool,
+    #[allow(dead_code)]
     pub margin_open: bool,
     pub palette_open: bool,
     pub palette_query: TextEdit,
     /// Highlighted row of the command palette (index into the flattened notes + actions list).
     pub palette_selection: usize,
+    #[allow(dead_code)]
     pub reply_draft: TextEdit,
+    pub assist: AssistRuntime,
+    pub stash: StashState,
     pub workspace: Option<Workspace>,
     pub next_id: usize,
     pub theme_override: Option<bool>,
@@ -324,7 +348,7 @@ impl State {
     /// Deterministic sample data for headless snapshots and development scenes. It never
     /// touches the user's real workspace or store.
     pub fn default() -> Self {
-        let notes = vec![
+        let mut notes = vec![
             sample_note(
                 0,
                 "Why I Love Berlin in November",
@@ -377,6 +401,7 @@ impl State {
                 Vec::new(),
             ),
         ];
+        seed_sample_comments(&mut notes);
 
         Self {
             screen: Screen::Home,
@@ -394,6 +419,8 @@ impl State {
             palette_query: TextEdit::new(""),
             palette_selection: 0,
             reply_draft: TextEdit::new(""),
+            assist: AssistRuntime::new(),
+            stash: StashState::default(),
             workspace: None,
             next_id: 3,
             theme_override: None,
@@ -420,6 +447,8 @@ impl State {
             palette_query: TextEdit::new(""),
             palette_selection: 0,
             reply_draft: TextEdit::new(""),
+            assist: AssistRuntime::new(),
+            stash: StashState::default(),
             workspace: None,
             next_id: 0,
             theme_override: None,
@@ -474,6 +503,7 @@ impl State {
         state.notes = notes;
         state.folders = folders;
         state.workspace = Some(workspace);
+        state.load_assist_config();
         Ok(state)
     }
 
@@ -500,11 +530,16 @@ impl State {
             self.screen = Screen::Editor;
             self.palette_open = false;
             self.switcher_open = false;
+            self.assist_bind_active();
+            self.stash_bind_active();
         }
     }
 
     pub fn go_home(&mut self) {
         self.flush_active();
+        self.assist_cancel_job(true);
+        self.assist.idle_deadline = None;
+        self.stash.is_open = false;
         self.close_comparison();
         self.screen = Screen::Home;
         self.palette_open = false;
@@ -561,6 +596,8 @@ impl State {
         self.palette_open = false;
         self.switcher_open = false;
         self.collapsed_folders.remove(folder);
+        self.assist_bind_active();
+        self.stash_bind_active();
         Some(id)
     }
 
@@ -714,6 +751,8 @@ impl State {
             self.active = removed.min(self.notes.len() - 1);
             self.screen = Screen::Editor;
         }
+        self.assist_bind_active();
+        self.stash_bind_active();
         true
     }
 
@@ -752,6 +791,8 @@ impl State {
         self.palette_open = false;
         self.switcher_open = false;
         self.collapsed_folders.remove(&folder);
+        self.assist_bind_active();
+        self.stash_bind_active();
         Some(id)
     }
 
@@ -759,6 +800,7 @@ impl State {
     /// changed on disk or in the metadata store.
     pub fn flush_active(&mut self) -> bool {
         self.autosave_due = None;
+        self.stash_flush();
         if self.active >= self.notes.len() {
             return false;
         }
@@ -795,6 +837,20 @@ impl State {
                 observed = true;
             }
         }
+        let pending: Vec<(usize, String, String)> = self
+            .notes
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, note)| {
+                note.last_body_before
+                    .take()
+                    .map(|old| (index, old, note.body.text.clone()))
+            })
+            .collect();
+        for (index, old, new) in pending {
+            self.track_note_anchors(index, &old, &new);
+        }
+        let _ = self.observe_assist_changes(now);
         if observed {
             let due = now + AUTOSAVE_DEBOUNCE;
             self.autosave_due = Some(due);
@@ -823,7 +879,8 @@ impl State {
         };
         let now = now_seconds();
         let mut changed = false;
-        for note in &mut self.notes {
+        let mut reloaded: Vec<(usize, String, String)> = Vec::new();
+        for (index, note) in self.notes.iter_mut().enumerate() {
             if note.draft_id.is_empty() {
                 continue;
             }
@@ -850,9 +907,11 @@ impl State {
                 // Protect unsaved local edits; local content wins on the next save.
                 continue;
             }
+            let old_body = note.observed_body.clone();
             note.body = body_edit_owned(content.clone());
             note.saved_body = content.clone();
-            note.observed_body = content;
+            note.observed_body = content.clone();
+            reloaded.push((index, old_body, content));
             note.observed_title = note.title.text.clone();
             note.observed_goal = note.goal.text.clone();
             note.disk_mtime = mtime;
@@ -862,6 +921,9 @@ impl State {
             }
             note.edited = relative_time(note.edited_at, now);
             changed = true;
+        }
+        for (index, old_body, new_body) in reloaded {
+            self.track_note_anchors(index, &old_body, &new_body);
         }
         if changed {
             self.resort_notes();
@@ -884,6 +946,7 @@ impl State {
         changed
     }
 
+    #[allow(dead_code)]
     pub fn submit_reply(&mut self) {
         let msg = self.reply_draft.text.trim().to_string();
         if msg.is_empty() {
@@ -987,6 +1050,11 @@ fn note_for_draft(
     };
     let mut note = Note::from_draft(id, draft, title, body, untitled, now);
     note.refresh_disk_stamp(workspace);
+    let (private_comments, archived_comments, reviews) =
+        crate::comments::load_note_comments(workspace, &note.draft_id);
+    note.private_comments = private_comments;
+    note.archived_comments = archived_comments;
+    note.reviews = reviews;
     Ok(note)
 }
 
@@ -1003,14 +1071,27 @@ fn newest_first(left: &Note, right: &Note) -> std::cmp::Ordering {
 /// Per-frame poll hook: detects edits, debounces autosave, checks for external changes,
 /// and refreshes relative timestamps. Returns true when visible state changed.
 pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
-    if state.workspace.is_none() {
-        return false;
-    }
     let mut redraw = false;
-
     if let Some(due) = state.observe_edits_at(now) {
         tx.wake_at_key(AUTOSAVE_WAKE, due);
     }
+    let _ = state.observe_assist_changes(now);
+    if state.poll_assist(now) {
+        redraw = true;
+    }
+    if state.poll_stash(now) {
+        redraw = true;
+    }
+    if let Some(delay) = state.assist_wake_delay(now) {
+        tx.wake_after_key(ASSIST_WAKE, delay);
+    }
+    if let Some(deadline) = state.stash_wake_deadline() {
+        tx.wake_at_key(STASH_WAKE, deadline);
+    }
+    if state.workspace.is_none() {
+        return redraw;
+    }
+
     if state.flush_if_due(now) {
         redraw = true;
     }
@@ -1062,6 +1143,10 @@ fn sample_note(
         edited: edited.into(),
         edited_at: None,
         comments,
+        private_comments: Vec::new(),
+        archived_comments: Vec::new(),
+        reviews: Vec::new(),
+        last_body_before: None,
         saved_title: title.trim().to_string(),
         saved_goal: goal.to_string(),
         saved_body: body.to_string(),
