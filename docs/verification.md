@@ -750,3 +750,6 @@ First run of the Rune Beta workflow (52588120016, `main` at `665042d`) passed. P
 
 ### Matilde Beta 0.1.1 publication — 2026-12-29
 Rune Beta workflow run 52599038141 (`main` at `629e5a0`) passed and replaced the `rune-beta` assets. `MatildeBeta.dmg` matches `SHA256SUMS` and the feed reports a signed 0.1.1. It includes #73; #75 and #76 were merged afterwards and are not in it. Not exercised: updating an installed 0.1.0 beta through Check for Updates.
+
+### Matilde Beta 0.1.2 publication — 2026-12-29
+Rune Beta workflow run 52618501254 (main at e9d8468) passed and replaced the rune-beta assets. MatildeBeta.dmg matches SHA256SUMS (8da0be61…7857ca) and the feed reports a signed 0.1.2 with its notes. It includes #75 to #79; the writing prototypes in #80 are not in it. Not exercised: updating an installed beta through Check for Updates.
