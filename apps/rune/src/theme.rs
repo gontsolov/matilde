@@ -1,7 +1,21 @@
 //! Matilde paper palette, typography helpers, and zero-bounce motion tokens.
 
+use std::sync::LazyLock;
+
 use rune::tok::motion;
 use rune::{Color, Family, Spring, TextStyle};
+
+pub use crate::shaders::PaperPreset;
+
+/// Explicit paper finish selection from `MATILDE_PAPER` (`kinari`, `washi`, or `sumi`).
+static PAPER_OVERRIDE: LazyLock<Option<PaperPreset>> =
+    LazyLock::new(|| std::env::var("MATILDE_PAPER").ok().and_then(|name| PaperPreset::parse(&name)));
+
+/// The selectable paper finish for a mode: an explicit `MATILDE_PAPER` selection when set,
+/// otherwise *Kinari* ivory for light paper and *Sumi* ink for dark paper.
+pub fn paper_preset(dark: bool) -> PaperPreset {
+    PAPER_OVERRIDE.unwrap_or_else(|| PaperPreset::for_dark(dark))
+}
 
 pub const NEWSREADER_ROMAN: &[u8] = include_bytes!("../assets/fonts/Newsreader.ttf");
 pub const NEWSREADER_ITALIC: &[u8] = include_bytes!("../assets/fonts/Newsreader-Italic.ttf");
@@ -28,15 +42,31 @@ pub struct Paper {
     pub yellow_rule: Color,
     pub yellow_tint: Color,
     pub shadow: Color,
-    pub palette_surface: Color,
-    pub palette_border: Color,
     pub palette_selection: Color,
     pub palette_rule: Color,
     pub palette_glyph: Color,
+    /// Selected procedural paper finish: *Kinari* or *Washi* for light paper, *Sumi* for dark ink.
+    pub preset: PaperPreset,
+    /// Warm translucent frosted fill for floating chrome (palette, control chips, top bar).
+    pub frost_fill: Color,
+    /// Lit top rim of a frosted paper border.
+    pub frost_border_top: Color,
+    /// Shaded bottom rim of a frosted paper border.
+    pub frost_border_bottom: Color,
+    /// Delicate inner light along a frosted surface's top edge.
+    pub frost_highlight: Color,
+    /// Soft inner depth along a frosted surface's bottom edge.
+    pub frost_depth: Color,
 }
 
 impl Paper {
+    /// Theme palette with the selected paper preset (*Kinari* light, *Sumi* dark by default).
     pub fn of(dark: bool) -> Self {
+        Self::of_preset(dark, paper_preset(dark))
+    }
+
+    /// Theme palette with an explicit paper preset (*Kinari*, *Washi*, or *Sumi*).
+    pub fn of_preset(dark: bool, preset: PaperPreset) -> Self {
         if dark {
             Self {
                 bg: Color::srgb_u8(33, 34, 34),
@@ -54,11 +84,15 @@ impl Paper {
                 shadow: Color::srgba_u8(0, 0, 0, 110),
                 // Palette surface, border, selection and glyph tones from PaperMaterial /
                 // PaletteStyle in the Mac app.
-                palette_surface: Color::srgb_u8(45, 46, 47),
-                palette_border: Color::srgba_u8(255, 255, 255, 33),
                 palette_selection: Color::srgba_u8(255, 255, 255, 20),
                 palette_rule: Color::srgba_u8(255, 255, 255, 20),
                 palette_glyph: Color::srgba_u8(222, 222, 219, 133),
+                preset,
+                frost_fill: Color::srgba_u8(40, 41, 41, 186),
+                frost_border_top: Color::srgba_u8(255, 250, 240, 38),
+                frost_border_bottom: Color::srgba_u8(0, 0, 0, 78),
+                frost_highlight: Color::srgba_u8(255, 248, 236, 28),
+                frost_depth: Color::srgba_u8(0, 0, 0, 70),
             }
         } else {
             Self {
@@ -75,11 +109,15 @@ impl Paper {
                 yellow_rule: Color::srgb_u8(216, 174, 48),
                 yellow_tint: Color::srgba_u8(232, 197, 71, 32),
                 shadow: Color::srgba_u8(42, 36, 26, 32),
-                palette_surface: Color::srgb_u8(254, 253, 250),
-                palette_border: Color::srgba_u8(0, 0, 0, 33),
                 palette_selection: Color::srgba_u8(0, 0, 0, 15),
                 palette_rule: Color::srgba_u8(0, 0, 0, 18),
                 palette_glyph: Color::srgba_u8(61, 64, 56, 143),
+                preset,
+                frost_fill: Color::srgba_u8(253, 251, 246, 196),
+                frost_border_top: Color::srgba_u8(255, 253, 248, 158),
+                frost_border_bottom: Color::srgba_u8(108, 98, 80, 44),
+                frost_highlight: Color::srgba_u8(255, 255, 252, 132),
+                frost_depth: Color::srgba_u8(60, 52, 40, 28),
             }
         }
     }

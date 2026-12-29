@@ -1217,11 +1217,6 @@ mod tests {
             .iter()
             .position(|note| note.draft_id == first.id)
             .unwrap();
-        let second_index = state
-            .notes
-            .iter()
-            .position(|note| note.draft_id == second.id)
-            .unwrap();
 
         state.active = first_index;
         state.notes[first_index].body = TextEdit::new("debounced edit");
@@ -1242,7 +1237,7 @@ mod tests {
             .iter()
             .position(|note| note.draft_id == first.id)
             .unwrap();
-        let _second_index = state
+        let second_index = state
             .notes
             .iter()
             .position(|note| note.draft_id == second.id)
