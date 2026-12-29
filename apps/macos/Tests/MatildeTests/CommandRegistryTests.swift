@@ -111,13 +111,13 @@ final class CommandRegistryTests: XCTestCase {
         let command = AppCommands["writing-session"]
         XCTAssertFalse(command.isEnabled(CommandContext()))
         XCTAssertTrue(command.isEnabled(writing))
-        XCTAssertEqual(command.title(writing), "Start Writing Session…")
+        XCTAssertEqual(command.title(writing), "Start Focus Session…")
         var board = writing
         board.boardVisible = true
         XCTAssertFalse(command.isEnabled(board))
         var active = writing
         active.sessionActive = true
-        XCTAssertEqual(command.title(active), "End Writing Session")
+        XCTAssertEqual(command.title(active), "End Focus Session")
         active.boardVisible = true
         XCTAssertTrue(command.isEnabled(active))
         XCTAssertFalse(AppCommands["your-week"].isEnabled(CommandContext()))

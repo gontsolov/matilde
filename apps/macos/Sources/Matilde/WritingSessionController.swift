@@ -201,8 +201,8 @@ struct SessionControl: View {
         }
         .buttonStyle(FloatingIconButtonStyle(selected: controller.isActive))
         .disabled(!enabled && !controller.isActive)
-        .help(controller.isActive ? "\(WritingSessionCopy.endTitle) · ⇧⌘F" : "Writing session · ⇧⌘F")
-        .accessibilityLabel(controller.isActive ? WritingSessionCopy.endTitle : "Writing session")
+        .help(controller.isActive ? "\(WritingSessionCopy.endTitle) · ⇧⌘F" : "Focus session · ⇧⌘F")
+        .accessibilityLabel(controller.isActive ? WritingSessionCopy.endTitle : "Focus session")
         .accessibilityValue(controller.isActive ? live.session.map { WritingSessionCopy.accessibilityProgress($0, at: live.now) } ?? "" : "")
         .popover(isPresented: $controller.setupVisible, arrowEdge: .bottom) {
             SessionSetup(controller: controller).scrollIndicators(.hidden)
@@ -335,7 +335,7 @@ struct SessionProgressBadge: View {
             }
             .help(WritingSessionCopy.escHint)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Writing session")
+            .accessibilityLabel("Focus session")
             .accessibilityValue(WritingSessionCopy.accessibilityProgress(session, at: live.now))
             .transition(.opacity)
         }
