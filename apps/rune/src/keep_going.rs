@@ -103,7 +103,7 @@ fn content_offset(line: &str) -> usize {
 }
 
 /// The byte where the line holding `at` begins its words (after any block prefix).
-fn line_content_start(text: &str, at: usize) -> usize {
+pub fn line_content_start(text: &str, at: usize) -> usize {
     let line_start = text[..at].rfind('\n').map_or(0, |index| index + 1);
     let line_end = text[at..].find('\n').map_or(text.len(), |index| at + index);
     (line_start + content_offset(&text[line_start..line_end])).min(at)
@@ -112,7 +112,7 @@ fn line_content_start(text: &str, at: usize) -> usize {
 /// Starts of every sentence after the first inside `text[from..to]`: just past a finished
 /// sentence and the whitespace after it, or just past a line break and the indentation of
 /// the next line. A full stop with no space after it is still part of the sentence in hand.
-fn boundaries(text: &str, from: usize, to: usize) -> Vec<usize> {
+pub fn boundaries(text: &str, from: usize, to: usize) -> Vec<usize> {
     let mut out = Vec::new();
     let mut i = from;
     while i < to {

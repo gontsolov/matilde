@@ -16,6 +16,7 @@ mod exchange;
 mod feedback;
 mod find;
 mod finished;
+mod first_page;
 mod folders;
 mod gaps;
 mod greeting;
@@ -259,6 +260,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.flush_active();
         return true;
     }
+    if ev.key == Key::Enter && s.screen == Screen::Welcome && !modal_open(s) {
+        s.start_writing(tx);
+        return true;
+    }
     // A menu at the caret goes first; otherwise Escape would leave the page underneath it.
     if ev.key == Key::Escape && s.screen == Screen::Editor && !modal_open(s) && !s.notes.is_empty() {
         let active = s.active;
@@ -329,7 +334,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     s.paper_motion.look(cx.window_size().1, cx.is_reduced_motion());
     let content = match s.screen {
-        Screen::Welcome => welcome::welcome_view(s, p),
+        Screen::Welcome => welcome::welcome_view(s, p, dark),
         Screen::Home => home_view(s, cx, p),
         Screen::Editor if !s.notes.is_empty() => editor_view(s, cx, p),
         Screen::Editor => home_view(s, cx, p),
@@ -1524,6 +1529,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     note_links::style(s, &active_note.body.text, &active_note.folder, &mut styled, p);
     note_links::style_query(s, &mut styled, p);
     comments::apply_highlights(&mut styled, s, active_idx, p);
+    first_page::mark(s, active_note, &mut styled, p);
     // A focus session can soften every paragraph but the one being written.
     let keep = (s.session.is_active() && s.prefs.soften_paragraphs)
         .then(|| current_paragraphs(&active_note.body.text, active_note.body.range()));
@@ -1540,6 +1546,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .extend(images::conceal_ranges(s, Pane::Main));
 
     let below = finished::below(s, active_note, p);
+    // The very first page asks its question and keeps everything else out of sight.
+    let first = s.first_page_step(active_note).is_some();
     let body_key = format!("body-{}", active_note.id);
     let body_avail = cx
         .layout(&body_key)
@@ -1554,7 +1562,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     )
         .key(body_key.clone())
         .label("Note body")
-        .placeholder("Start writing…", p.muted.alpha(0.45))
+        .placeholder(if first { first_page::PLACEHOLDER } else { "Start writing…" }, p.muted.alpha(0.45))
         .return_inserts_newline(true)
         .spans(styled.spans)
         .conceal(styled.conceal)
@@ -1573,6 +1581,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .text_highlights(
             comments::passage_highlights(s, active_idx, keep.as_ref(), p)
                 .into_iter()
+                .chain(first_page::highlight(s, active_note, p))
                 .chain(checklist::marker_highlights(&body_key, &styled.checkboxes))
                 .chain(divider::marker_highlights(&body_key, &styled.dividers))
                 .chain(outline::marker_highlights(&body_key, &styled.headings))
@@ -1682,7 +1691,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         writing_column = writing_column.child(banner.instant_changes());
     }
     writing_column = writing_column
-        .child(el().w_full().h(6.0))
+        .child(if first { first_page::question(p) } else { el().w_full().h(6.0) })
         .child(body_input.instant_changes())
         .children(below);
 
@@ -1690,7 +1699,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     // Comments step aside for a focus session until one of them is used.
     let margin_aside =
         s.session.is_active() && !s.session.margin_revealed && s.assist.open_margin.is_none();
-    let has_margin = !split && !margin_aside && comments::has_margin_items(s, active_idx);
+    let example = !split && first_page::has_comment(s, active_note);
+    let has_margin = !split && !margin_aside && comments::has_margin_items(s, active_idx) || example;
     let mut page_group = row()
         .key("page-group")
         .w_full()
@@ -1701,7 +1711,9 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .gap(36.0)
         .child(writing_column);
 
-    if has_margin {
+    if example {
+        page_group = page_group.child(first_page::margin(s, cx, active_note, p));
+    } else if has_margin {
         page_group = page_group.child(comments::margin_column(s, cx, active_idx, p));
     }
 
@@ -1745,7 +1757,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
 
     // When collapsed, search and the sidebar toggle float beside the traffic lights so both
     // stay one click away; while open they live in the sidebar's own top bar.
-    let collapsed_controls = if s.sidebar_open {
+    let collapsed_controls = if s.sidebar_open || first {
         row()
     } else {
         row()
@@ -1874,7 +1886,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .justify_between()
                 .window_drag()
                 .child(collapsed_controls)
-                .child(top_actions)
+                .children((!first).then_some(top_actions))
                 .absolute(0.0, 0.0),
         )
         .absolute(0.0, 0.0);
@@ -1949,7 +1961,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     if s.stash.is_open {
         stage = stage.child(stash::stash_panel(s, p));
     }
-    stage
+    stage.children(first_page::guide(s, cx, active_note, p))
 }
 
 /// Paper behind the top bar's title, so the writing dissolves before it reaches the words.
@@ -3875,9 +3887,14 @@ fn main() {
                 s.finished.menu_open = true;
             }),
             ("finished-asking", |s| *s = finished::asking_scene(false)),
-            ("welcome", |s| *s = welcome::scene(false, false)),
-            ("welcome-dark", |s| *s = welcome::scene(true, false)),
-            ("welcome-started", |s| *s = welcome::scene(false, true)),
+            ("welcome", |s| *s = welcome::scene(false)),
+            ("welcome-dark", |s| *s = welcome::scene(true)),
+            ("first-page", |s| *s = first_page::scene(false, first_page::Step::Writing)),
+            ("first-page-dark", |s| *s = first_page::scene(true, first_page::Step::Writing)),
+            ("first-page-answered", |s| *s = first_page::scene(false, first_page::Step::Answered)),
+            ("first-page-finished", |s| *s = first_page::scene(false, first_page::Step::Finished)),
+            ("welcome-note", |s| *s = first_page::note_scene(false)),
+            ("first-page-answered-dark", |s| *s = first_page::scene(true, first_page::Step::Answered)),
             ("finished-home", |s| *s = finished::home_scene(false)),
             ("finished-home-dark", |s| *s = finished::home_scene(true)),
             ("finished-falling", |s| *s = finished::pressing_scene(false, 0.32)),
@@ -5252,14 +5269,17 @@ mod surface_tests {
     }
 
     #[test]
-    fn first_launch_shows_a_calm_welcome_and_start_writing_opens_the_welcome_note() {
+    fn first_launch_shows_a_calm_welcome_and_start_writing_opens_the_first_page() {
         let temp = tempfile::tempdir().unwrap();
         let mut state = crate::welcome::welcome_state();
         state.prefs_path = Some(temp.path().join("rune-preferences.json"));
         state.default_root = Some(temp.path().join("Matilde"));
         state.theme_override = Some(false);
         let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.poll = Some(poll_state);
+        runtime.set_system_reduced_motion(true);
         runtime.frame(0.0);
+        settle(&mut runtime);
         assert!(runtime.presented("welcome-stage").is_some());
         runtime
             .find_by_role_in("welcome-body", "button", "Start writing")
@@ -5269,7 +5289,8 @@ mod surface_tests {
             .expect("choose a folder");
         click_button(&mut runtime, "welcome-body", "Start writing");
         assert_eq!(runtime.state.screen, Screen::Editor);
-        assert_eq!(runtime.state.notes[0].title.text, crate::workspace::WELCOME_TITLE);
+        assert_eq!(runtime.state.notes[0].title.text, crate::first_page::TITLE);
+        assert_eq!(runtime.state.notes[1].title.text, crate::workspace::WELCOME_TITLE);
         assert!(
             temp.path()
                 .join("Matilde")

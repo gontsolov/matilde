@@ -291,6 +291,7 @@ pub struct State {
     pub paper_motion: crate::paper_motion::PaperMotion,
     pub ribbons: crate::ribbon::Ribbons,
     pub finished: crate::finished::Finished,
+    pub first_page: crate::first_page::FirstPage,
     pub note_links: crate::note_links::NoteLinks,
     pub pill: crate::assist::PillTiming,
     pub proof: crate::proof::ProofState,
@@ -520,6 +521,7 @@ impl State {
             paper_motion: Default::default(),
             ribbons: Default::default(),
             finished: Default::default(),
+            first_page: Default::default(),
             note_links: Default::default(),
             pill: Default::default(),
             proof: crate::proof::ProofState::default(),
@@ -586,6 +588,7 @@ impl State {
             paper_motion: Default::default(),
             ribbons: Default::default(),
             finished: Default::default(),
+            first_page: Default::default(),
             note_links: Default::default(),
             pill: Default::default(),
             proof: crate::proof::ProofState::default(),
@@ -1952,6 +1955,9 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     crate::place::arrive(state, tx);
     crate::ribbon::arrive(state, tx);
     crate::finished::tick(state, now, tx);
+    if crate::first_page::tick(state, now, tx) {
+        redraw = true;
+    }
     if state.settle_links(false) | crate::note_links::tick(state, now, tx) {
         redraw = true;
     }

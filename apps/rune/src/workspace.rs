@@ -26,30 +26,18 @@ pub const SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 pub const WELCOME_TITLE: &str = "Your next great piece starts here";
 pub const WELCOME_GOAL: &str = "Find something worth saying.";
-pub const WELCOME_TEXT: &str = r#"Welcome to Matilde. A little room to think clearly, follow an idea, and write something you're proud of.
+pub const WELCOME_TEXT: &str = r#"Welcome to Matilde. A quiet place to write, and a few things worth knowing when you need them.
 
-## Try another direction
-Branch a draft to explore a different opening, a bolder argument, or a completely different ending. Your original stays yours. Both versions stay editable.
+- Type [[ to link to another note, or / for headings, lists and images.
+- Don’t know a part yet? Leave a placeholder with ⇧⌘T and come back to it.
+- Try another direction with ⇧⌘B. The page as it was stays where it is.
+- Select some words to ask Matilde about them, or to leave yourself a comment.
+- Done with a page? Mark as Finished, in the menu at the top right, presses the seal.
+- ⌘K finds everything else.
 
-## Keep the loose bits
-Open Stash from the tray at the top right, or press ⇧⌘J. Add a bullet with an idea you want to try, then tuck it away. Branch this page and open Stash again—your notes come with you. Every draft shares the same stash.
+Your notes are ordinary files on your Mac, saved as you write.
 
-## See both at once
-Choose Compare Draft from the View menu to read two versions side by side. Both stay editable.
-
-## Keep your hands on the words
-Markdown turns into formatting as you write: headings, **bold**, *italics*, lists, and `---` for a quiet break. Use ⌘B and ⌘I for emphasis.
-
-Paste an image onto the page, or paste a URL over selected words to link them. Use ⌘K to add or edit a link.
-
-## Your words, your files
-Changes save automatically. Your writing lives in ordinary Markdown files on your Mac.
-
----
-
-Try it: branch this page with ⇧⌘B and rewrite the opening. Or press ⌘N for a fresh page.
-
-Start messy. Follow the interesting bit. Make it yours."#;
+Delete this page whenever you like."#;
 
 #[derive(Debug)]
 pub enum WorkspaceError {

@@ -196,16 +196,15 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 pub fn sheet(s: &State, note: usize, content: El, p: Paper, dark: bool) -> El {
     let sheet = el().key(format!("page-sheet-{note}")).w_full().h_full().absolute(0.0, 0.0).child(content);
     if s.paper_motion.sheet_moves(note) {
-        sheet.fill(p.bg).shader(laid(&s.paper_motion.lay, dark, false))
+        sheet.fill(p.bg).shader(laid(&s.paper_motion.lay, dark, false, NEW_SECONDS))
     } else {
         sheet
     }
 }
 
 /// A sheet on its way down onto the page, or the same way back.
-fn laid(progress: &Live<f32>, dark: bool, back: bool) -> ElementShader {
+pub fn laid(progress: &Live<f32>, dark: bool, back: bool, seconds: f64) -> ElementShader {
     static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::new(LAY_WGSL));
-    let seconds = if back { BACK_SECONDS } else { NEW_SECONDS };
     ElementShader::new((*SPEC).clone()).uniforms(
         ShaderUniforms::new()
             .live_f32(progress.smooth_with(Curve::linear(seconds as f32)))
@@ -239,7 +238,7 @@ pub fn over(s: &State, cx: &Cx<State>, p: Paper, dark: bool) -> Option<El> {
                 .h_full()
                 .absolute(0.0, 0.0)
                 .fill(p.bg)
-                .shader(laid(&s.paper_motion.lay, dark, true))
+                .shader(laid(&s.paper_motion.lay, dark, true, BACK_SECONDS))
                 .child(still_page(s, cx, page, 0.0, *column, p)),
         ),
         Kind::Crumple { page, offset, column } => layer.child(
@@ -271,7 +270,7 @@ pub fn ready() -> El {
         .absolute(0.0, 0.0)
         .inert()
         .child(point("paper-ready-crumple", crumpled(&GONE, false)))
-        .child(point("paper-ready-lay", laid(&GONE, false, true)))
+        .child(point("paper-ready-lay", laid(&GONE, false, true, BACK_SECONDS)))
 }
 
 /// As much of a text as a page scrolled to offset can show, and no more.
