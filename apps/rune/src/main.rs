@@ -537,7 +537,8 @@ fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> E
         .gap(18.0)
         .pb(20.0)
         .child(col().center().gap(14.0).child(date).child(greeting))
-        .child(new_btn);
+        .child(new_btn)
+        .children(finished::this_year(s, p));
 
     // Three fanned cards rising up from the bottom edge
     let angles: [f32; 3] = [-0.055, 0.0, 0.055];
@@ -548,8 +549,8 @@ fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> E
         .justify_center()
         .items_end()
         .gap(-18.0);
-    let notes = s.notes.iter().enumerate().filter(|(_, note)| Some(note.id) != unborn);
-    for (slot, (idx, note)) in notes.take(3).enumerate() {
+    for (slot, idx) in s.home_notes(unborn).into_iter().enumerate() {
+        let note = &s.notes[idx];
         let title_str = note.title.text.to_string();
         let preview = plain_preview(&note.body.text, 150);
 
@@ -3796,7 +3797,9 @@ fn main() {
                 s.finished.menu_open = true;
             }),
             ("finished-asking", |s| *s = finished::asking_scene(false)),
-            ("finished-falling", |s| *s = finished::pressing_scene(false, 0.3)),
+            ("finished-home", |s| *s = finished::home_scene(false)),
+            ("finished-home-dark", |s| *s = finished::home_scene(true)),
+            ("finished-falling", |s| *s = finished::pressing_scene(false, 0.32)),
             ("finished-pressed", |s| *s = finished::pressing_scene(false, 0.55)),
             ("outline", |s| *s = outline_scene(false)),
             ("outline-dark", |s| *s = outline_scene(true)),

@@ -30,12 +30,13 @@ const FILTER_BUTTON: &str = "sidebar-filter";
 
 const WAKE: WakeKey = WakeKey::new(28);
 /// The page comes to rest first, then the seal comes down.
-const PAUSE: f64 = 0.24;
-const PRESS_SECONDS: f32 = 0.62;
+const PAUSE: f64 = 0.30;
+const PRESS_SECONDS: f32 = 1.2;
 
 /// The picture is larger than the seal, which comes down from above it.
-const PICTURE: f32 = 84.0;
+const PICTURE: f32 = 140.0;
 const SEAL: f32 = 46.0;
+const LINE: f32 = 84.0;
 
 /// Which notes the sidebar lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -146,6 +147,18 @@ impl State {
 
     fn finished_families(&self) -> HashSet<String> {
         self.notes.iter().filter(|note| self.finished.is_sealed(note)).map(Note::family_key).collect()
+    }
+
+    /// The notes Home lays out: the latest ones still in progress.
+    pub fn home_notes(&self, unborn: Option<usize>) -> Vec<usize> {
+        let finished = self.finished_families();
+        (0..self.notes.len())
+            .filter(|&index| {
+                let note = &self.notes[index];
+                Some(note.id) != unborn && !finished.contains(&note.family_key())
+            })
+            .take(3)
+            .collect()
     }
 
     /// The families the sidebar's filter lists, or none when it lists everything.
@@ -325,22 +338,27 @@ pub fn below(s: &State, note: &Note, p: Paper) -> Option<El> {
         let when = finished_on(*at, Local::now());
         let line = row()
             .w_full()
-            .h(PICTURE)
+            .h(LINE)
             .justify_end()
             .center_y()
-            .gap(2.0)
+            .gap(21.0 - (PICTURE - SEAL) / 2.0)
             .child(text(when.clone()).font(serif(15.0, 400.0, 21.0).italic()).color(p.muted))
             .child(
-                el().key(format!("seal-{id}"))
-                    .size(PICTURE, PICTURE)
+                el().size(PICTURE, PICTURE)
                     // Its paper margin hangs past the writing, so the red ends on the text's edge.
                     .mr(-(PICTURE - SEAL) / 2.0 + 4.0)
-                    .cursor(Cursor::Pointer)
-                    .role("button")
-                    .label(format!("{when}. {REOPEN}"))
-                    .help(REOPEN)
-                    .on_press(move |s: &mut State, _tx: &mut Tx| reopen(s, index))
-                    .child(stamp(&s.finished.press, id, is_dark(p))),
+                    .center()
+                    .child(stamp(&s.finished.press, id, is_dark(p)).absolute(0.0, 0.0))
+                    // Only the seal itself is pressed, not the air around it.
+                    .child(
+                        el().key(format!("seal-{id}"))
+                            .size(SEAL + 6.0, SEAL + 6.0)
+                            .cursor(Cursor::Pointer)
+                            .role("button")
+                            .label(format!("{when}. {REOPEN}"))
+                            .help(REOPEN)
+                            .on_press(move |s: &mut State, _tx: &mut Tx| reopen(s, index)),
+                    ),
             );
         return Some(foot(line));
     }
@@ -421,12 +439,13 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let size = u_rune.size;
     let at = in.uv * size - size * 0.5;
 
-    // Down it comes, faster as it nears the page; it gives a little under the hand, then lifts.
-    let fall = clamp(t / 0.46, 0.0, 1.0);
-    let down = fall * fall;
-    let hold = clamp((t - 0.46) / 0.30, 0.0, 1.0);
-    let scale = mix(1.42, 1.0, down) * (1.0 - 0.05 * sin(3.14159 * hold));
+    // It is held above the page for a moment, comes down hard, is leaned on, and let go slowly.
+    let held = smoothstep(0.0, 0.26, t);
+    let fall = clamp((t - 0.28) / 0.14, 0.0, 1.0);
+    let down = fall * fall * fall;
     let landed = step(1.0, fall);
+    let lean_on = smoothstep(0.42, 0.50, t) * (1.0 - smoothstep(0.66, 0.90, t));
+    let scale = mix(mix(1.46, 1.58, held), 1.0, down) * (1.0 - 0.075 * lean_on);
 
     let a = -0.075 + 0.03 * sin(seed * 2.4);
     let turned = vec2<f32>(cos(a) * at.x + sin(a) * at.y, cos(a) * at.y - sin(a) * at.x);
@@ -443,17 +462,20 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let cover = mix(0.95, 1.0 - 0.62 * bare - 0.10 * lean, landed);
 
     // Wet ink is darker, and dries while the stamp lifts.
-    let wet = landed * (1.0 - smoothstep(0.46, 1.0, t));
-    let ink = c.rgb * (1.0 - 0.20 * wet);
-    let seen = smoothstep(0.0, 0.5, fall) * mix(0.80, 1.0, down);
+    let wet = landed * (1.0 - smoothstep(0.64, 1.0, t));
+    let ink = c.rgb * (1.0 - 0.24 * wet);
+    let seen = smoothstep(0.0, 0.16, t) * mix(0.88, 1.0, down);
     let alpha = c.a * cover * seen;
 
     // Its shadow draws in under it.
     let lift = 1.0 - down;
-    let q = abs(turned / scale - vec2<f32>(-3.0, 7.0) * lift) - vec2<f32>(16.0);
+    let q = abs(turned / scale - vec2<f32>(-3.5, 8.0) * lift) - vec2<f32>(16.0);
     let edge = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - 7.0;
-    let shade = (1.0 - smoothstep(-2.0, 3.0 + 10.0 * lift, edge)) * lift * smoothstep(0.0, 0.3, fall)
-        * mix(0.20, 0.42, dark);
+    let cast = (1.0 - smoothstep(-8.0 * lift, 3.0 + 12.0 * lift, edge)) * lift * smoothstep(0.0, 0.2, t)
+        * mix(0.17, 0.40, dark);
+    // The paper gives around it while it is leaned on.
+    let dent = (1.0 - smoothstep(0.0, 9.0, edge)) * lean_on * mix(0.15, 0.36, dark);
+    let shade = max(cast, dent);
 
     let out_a = alpha + shade * (1.0 - alpha);
     if (out_a <= 0.001) { return vec4<f32>(0.0); }
@@ -517,6 +539,36 @@ pub fn filter_menu(s: &State, cx: &Cx<State>, p: Paper) -> Option<El> {
     )
 }
 
+fn finished_in(s: &State, year: i32) -> usize {
+    let in_year = |at: &f64| {
+        DateTime::from_timestamp(*at as i64, 0).is_some_and(|day| day.with_timezone(&Local).year() == year)
+    };
+    s.notes.iter().filter(|note| s.finished.sealed.get(&name(note)).is_some_and(in_year)).count()
+}
+
+/// The quiet line on Home; pressing it lists the finished notes. Nothing before the first one.
+pub fn this_year(s: &State, p: Paper) -> Option<El> {
+    let count = finished_in(s, Local::now().year());
+    (count > 0).then(|| {
+        row()
+            .key("home-finished")
+            .center_y()
+            .gap(8.0)
+            .px(10.0)
+            .py(5.0)
+            .radius(999.0)
+            .hover(p.ink.alpha(0.05))
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .on_press(|s: &mut State, _tx: &mut Tx| {
+                s.sidebar_open = true;
+                s.finished.show(Filter::Finished);
+            })
+            .child(mark(p))
+            .child(text(format!("{count} finished this year")).font(ui_font(12.5, 400.0)).color(p.muted))
+    })
+}
+
 /// What the sidebar says when a filter leaves nothing to list.
 pub fn nothing_listed(s: &State, p: Paper) -> Option<El> {
     let words = match s.finished.filter {
@@ -543,6 +595,13 @@ pub fn scene(dark: bool, filter: Filter) -> State {
         s.finished.sealed.insert(draft, now - index as f64 * 86_400.0);
     }
     s.finished.filter = filter;
+    s
+}
+
+/// For pictures: Home, with the finished notes set aside.
+pub fn home_scene(dark: bool) -> State {
+    let mut s = scene(dark, Filter::All);
+    s.screen = Screen::Home;
     s
 }
 
@@ -609,7 +668,7 @@ mod tests {
         runtime.poll = Some(crate::model::poll_state);
         frames(&mut runtime, 10);
         runtime.update(toggle);
-        frames(&mut runtime, 80);
+        frames(&mut runtime, 120);
         let s = &runtime.state;
         assert_eq!(menu_title(s), REOPEN);
         assert!(s.finished.waiting.is_none());
@@ -701,6 +760,33 @@ mod tests {
         let s = &runtime.state;
         assert_eq!(s.sealed_draft(s.active), Some(s.active));
         assert_eq!(s.notes.iter().filter(|note| s.finished.is_sealed(note)).count(), 1);
+    }
+
+    #[test]
+    fn home_lays_out_what_is_in_progress_and_counts_the_rest() {
+        let (root, store) = folder();
+        let mut runtime = Runtime::new(opened(root.path(), store.path()), crate::view, (1240.0, 820.0), Env::new(true, 1.0));
+        frames(&mut runtime, 4);
+        let id = runtime.state.notes[runtime.state.active].id;
+        runtime.update(|s, _tx| s.go_home());
+        frames(&mut runtime, 40);
+        assert!(runtime.presented(&format!("card-{id}")).is_some());
+        assert!(runtime.presented("home-finished").is_none(), "nothing to count yet");
+
+        let essay = runtime.state.notes.iter().position(|note| note.id == id).unwrap();
+        runtime.update(move |s, tx| toggle_note(s, essay, tx));
+        frames(&mut runtime, 40);
+        assert!(runtime.presented(&format!("card-{id}")).is_none());
+        let year = Local::now().year();
+        assert_eq!((finished_in(&runtime.state, year), finished_in(&runtime.state, year + 1)), (1, 0));
+        let line = runtime.presented("home-finished").unwrap().0;
+        let (x, y) = (line[0] + line[2] / 2.0, line[1] + line[3] / 2.0);
+        runtime.pointer_move(x, y);
+        runtime.pointer_down(x, y);
+        frames(&mut runtime, 2);
+        runtime.pointer_up(x, y);
+        frames(&mut runtime, 4);
+        assert_eq!(titles(&runtime.state), ["Essay"]);
     }
 
     #[test]
