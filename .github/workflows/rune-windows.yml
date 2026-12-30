@@ -87,7 +87,7 @@ jobs:
           $env:MATILDE_STORE_DIRECTORY = "$env:RUNNER_TEMP\store"
           New-Item -ItemType Directory -Force $env:MATILDE_WORKSPACE, $env:MATILDE_STORE_DIRECTORY | Out-Null
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          Add-Type 'using System; using System.Runtime.InteropServices; public class Native { [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr target, uint flags); }'
+          Add-Type 'using System; using System.Runtime.InteropServices; public class Native { [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr target, uint flags); [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr which, IntPtr zero); }'
           $app = Start-Process "out/app/Matilde Beta.exe" -PassThru
           # These machines have no graphics card, so the first start is slow.
           Start-Sleep 40
@@ -105,7 +105,10 @@ jobs:
           $desktop = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
           [System.Drawing.Graphics]::FromImage($desktop).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
           $desktop.Save("$PWD\out\screenshots\desktop.png")
+          $icon = [Native]::SendMessage($app.MainWindowHandle, 0x7F, [IntPtr]1, [IntPtr]::Zero)
+          if ($icon -ne [IntPtr]::Zero) { [System.Drawing.Icon]::FromHandle($icon).ToBitmap().Save("$PWD\out\screenshots\icon.png") }
           Stop-Process $app
+          if ($icon -eq [IntPtr]::Zero) { throw "The window has no icon" }
           $colours = foreach ($x in 100, 400, 700, 1000) { foreach ($y in 60, 200, 260, 600) { $picture.GetPixel($x, $y).ToArgb() } }
           if (($colours | Sort-Object -Unique).Count -lt 2) { throw "The window stayed blank" }
       - name: Screenshots
