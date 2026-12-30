@@ -9,7 +9,8 @@ OUT="$PWD/build/releases/$VERSION"
 REPOSITORY=$(python3 -c 'import json;print(json.load(open("Config/release.json"))["repository"])')
 TAG=$(python3 -c 'import json;print(json.load(open("Config/release.json"))["releaseTag"])')
 # The update dialog shows this beta's own notes (changelog/<version>.md in apps/rune, same format
-# as the repo's changelog). The website and What's New keep listing full releases only.
+# as the repo's changelog). What's New in the Mac and iPhone apps keeps listing full
+# releases only; matilde.page/changelog lists beta notes beside them with a Beta label.
 python3 - "$OUT/MatildeBeta.html" "$VERSION" <<'PY'
 import sys
 sys.path.insert(0, "../macos/scripts")

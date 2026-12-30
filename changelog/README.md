@@ -38,6 +38,14 @@ One or two warm sentences about what this release means for the person writing.
 - `covers` (optional) groups several small releases into one entry, for example `covers: 0.1.4 to 0.1.7`
   in `0.1.7.md`. The older versions in the range don't get their own files.
 - `matilde` (optional) is a margin note in Matilde's voice.
+- `video` (optional) names one or more films, comma separated (`finished-seal, note-links`).
+  Each film sits in `apps/web/public/videos/<folder>/<name>/` as `film.mp4` and `poster.png`,
+  where `<folder>` is the version for a release and `beta-<version>` for a Matilde Beta note
+  (`apps/rune/changelog/`). The website shows them in entry order; see
+  [docs/changelog-videos.md](../docs/changelog-videos.md).
+- `video-alt` (optional; required with `video`) is one plain sentence per film, in the same
+  order, separated by `;` (a single sentence when there is one film). It describes what happens
+  for people who can't see the film. Keep semicolons out of the sentences themselves.
 - The body is short paragraphs and `- ` bullets, nothing else (no headings, images or code).
 
 ## Voice

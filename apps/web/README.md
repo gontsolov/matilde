@@ -25,10 +25,23 @@ pnpm run preview    # the built site through the Worker (wrangler dev, http://lo
 
 - Copy lives in `src/pages/index.astro` and `src/pages/privacy.astro`.
 - `/changelog` (`src/pages/changelog.astro`, `src/components/ChangelogEditor.astro`) renders the repo's
-  `changelog/*.md` through an Astro content collection (`src/content.config.ts`, helpers in `src/lib/changelog.ts`).
-  It reuses the editor mock-up: each release is a note in the sidebar and opens in the editor pane. Rows are
-  `#vX.Y.Z` links and the open release is picked with CSS `:target`, so it works without JavaScript; below
-  1024 px the releases stack. Edit the notes in `changelog/`, not here.
+  `changelog/*.md` (Mac releases) and `apps/rune/changelog/*.md` (Matilde Beta notes) through two Astro content
+  collections (`src/content.config.ts`, helpers in `src/lib/changelog.ts`). Each folder stays the single source
+  for its notes. The two lines are mixed newest first by date; on the same day Mac releases come before beta
+  notes, and newer versions first within each line. Beta notes carry a small quiet Beta label in the list and on
+  the open note. It reuses the editor mock-up: each entry is a note in the sidebar and opens in the editor pane.
+  Mac rows are `#vX.Y.Z` links (unchanged) and beta rows are `#beta-X.Y.Z` links; CSS `:target` picks the linked
+  entry without JavaScript, or the newest one. Below 1024 px the entries stack. Edit the notes in `changelog/` or
+  `apps/rune/changelog/`, not here.
+- An entry can carry one or more short films: set `video` to one name or a comma-separated list and
+  `video-alt` to one sentence per film, in the same order, separated by `;`. Commit each film's
+  `film.mp4` and `poster.png` under `public/videos/<folder>/<name>/`, where `<folder>` is the
+  version for a Mac release and `beta-<version>` for a beta note (for example `beta-0.1.4`).
+  `ChangelogVideo.astro` plays them square, muted, loop and playsinline with a poster and text
+  alternative; the entry's opening paragraph comes first, then the films, then the rest (without
+  an opening paragraph, the films follow the first section). Only the film in view plays, and
+  under `prefers-reduced-motion` only the poster shows. The house format and renderer are in
+  [docs/changelog-videos.md](../../docs/changelog-videos.md) and `apps/rune/scripts/changelog-videos.py`.
 - `/r` and `/r/<shareId>` (`src/pages/r.astro`, built as `dist/r.html` and served by the Worker for both paths) are the
   reader for shared notes ("Margin Links", [docs/margin-links.md](../../docs/margin-links.md)). The page decrypts the
   note in the browser with the key in the URL fragment (`src/lib/reader/crypto.ts`), renders it in the paper palette

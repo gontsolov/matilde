@@ -1,23 +1,29 @@
 ---
 // The changelog as the home page's editor mock-up (EditorMockup.astro): every release is a note in
-// the sidebar, newest first, and opens in the editor pane with Matilde's one-liner in the margin.
-// Entries come from changelog/*.md at the repo root, the same files the apps bundle.
+// the sidebar, newest first by date, and opens in the editor pane with Matilde's one-liner in the
+// margin. Mac releases come from changelog/*.md; Matilde Beta notes come from apps/rune/changelog
+// and carry a small, quiet Beta label. Same-day order: Mac releases first, then newer versions.
 //
-// Works without JavaScript: the sidebar rows are links to #v0.3.3 and CSS (:target) shows that
-// release, or the newest one. Below 1024 px there's no sidebar and every release is listed in turn.
-// The script only keeps the page from jumping and marks the current row.
+// Works without JavaScript: the sidebar rows are links to #v0.3.3 (Mac) or #beta-0.1.4 (beta) and
+// CSS (:target) shows that entry, or the newest one. Below 1024 px there's no sidebar and every
+// entry is listed in turn. The script only keeps the page from jumping, marks the current row and
+// lets only the video in view play.
 import { render } from "astro:content";
-import { anchor, longDate, releases, shortDate, versionLabel } from "../lib/changelog";
+import ChangelogVideo from "./ChangelogVideo.astro";
+import { anchor, changelogEntries, entryVideos, isBeta, longDate, shortDate, versionLabel, videoFolder } from "../lib/changelog";
+import { blockHtml, parseChangelogBody, splitBody } from "../lib/changelog-body";
+import { noScriptStyles } from "../lib/changelog-order";
 
-const all = await releases();
-const pages = await Promise.all(all.map(async (release) => ({ release, Content: (await render(release)).Content })));
-// Without the script, the sidebar row of the linked release (:target) is the selected one.
-const targetStyles = all
-  .map((release) => {
-    const scope = `[data-changelog]:not([data-live]):has([id="${anchor(release)}"]:target)`;
-    return `${scope} .cl-row[aria-current="true"]{background:transparent}${scope} .cl-row[aria-current="true"] .cl-row-title{font-weight:500}${scope} [data-release-link="${anchor(release)}"]{background:color-mix(in srgb,var(--ink) 7.5%,transparent)}${scope} [data-release-link="${anchor(release)}"] .cl-row-title{font-weight:600}`;
-  })
-  .join("");
+const all = await changelogEntries();
+const pages = await Promise.all(
+  all.map(async (release) => {
+    const videos = entryVideos(release);
+    const body = videos.length ? splitBody(parseChangelogBody(release.body ?? "")) : null;
+    return { release, Content: (await render(release)).Content, videos, body };
+  }),
+);
+// Without the script, the sidebar row of the linked entry (:target) is the selected one.
+const targetStyles = noScriptStyles(all.map((release) => anchor(release)));
 const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans shadow-[0_2px_6px_rgb(0_0_0/0.04)]";
 ---
 
@@ -49,7 +55,10 @@ const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans s
             >
               <span class="cl-row-title block truncate text-[13px] font-medium leading-4 text-ink">{release.data.title}</span>
               <span class="mt-[5px] flex h-[14px] items-center gap-2 text-[12px] leading-[14px] text-muted">
-                <span class="min-w-0 flex-1 truncate">{versionLabel(release)}</span>
+                <span class="min-w-0 flex-1 truncate">
+                  {isBeta(release) && (<><span class="cl-beta">Beta</span>{" "}</>)}
+                  {versionLabel(release)}
+                </span>
                 <span class="shrink-0">{shortDate(release.data.date)}</span>
               </span>
             </a>
@@ -61,7 +70,7 @@ const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans s
 
   <div class="cl-pages min-w-0 flex-1 lg:min-h-[47rem]">
     {
-      pages.map(({ release, Content }) => (
+      pages.map(({ release, Content, videos, body }) => (
         <article
           id={anchor(release)}
           class="cl-page grid scroll-mt-6 gap-6 px-7 pb-12 pt-11 sm:px-10 md:grid-cols-[minmax(0,1fr)_17rem] md:gap-10 lg:pl-12 lg:pt-14"
@@ -72,13 +81,31 @@ const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans s
             <p class="mt-2 flex items-center gap-1.5 text-[16px] text-muted">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 7.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0" /><path d="M3 6v5.172a2 2 0 0 0 .586 1.414l7.71 7.71a2.41 2.41 0 0 0 3.408 0l5.592 -5.592a2.41 2.41 0 0 0 0 -3.408l-7.71 -7.71a2 2 0 0 0 -1.414 -.586h-5.172a3 3 0 0 0 -3 3z" /></svg>
               <span>
+                {isBeta(release) && (<><span class="cl-beta">Beta</span>{" "}</>)}
                 {release.data.covers ? `Versions ${release.data.covers}` : `Version ${release.data.version}`} ·{" "}
                 <time datetime={release.data.date.toISOString().slice(0, 10)}>{longDate(release.data.date)}</time>
               </span>
             </p>
-            <div class="cl-body mt-6 text-[17px] leading-[1.6] sm:text-[18px]">
-              <Content />
-            </div>
+            {videos.length ? (
+              <>
+                {body?.opening && (
+                  <div class="cl-body mt-6 text-[17px] leading-[1.6] sm:text-[18px]" set:html={blockHtml(body.opening)} />
+                )}
+                {videos.map((video) => (
+                  <ChangelogVideo folder={videoFolder(release)} name={video.name} alt={video.alt} autoplay={videos.length === 1} />
+                ))}
+                {body && body.rest.length > 0 && (
+                  <div
+                    class="cl-body cl-body-rest mt-4 text-[17px] leading-[1.6] sm:text-[18px]"
+                    set:html={body.rest.map(blockHtml).join("")}
+                  />
+                )}
+              </>
+            ) : (
+              <div class="cl-body mt-6 text-[17px] leading-[1.6] sm:text-[18px]">
+                <Content />
+              </div>
+            )}
           </div>
           {release.data.matilde && (
             <aside class="md:pt-[7.2rem]" aria-label="Matilde's comment" data-md-skip>
@@ -117,8 +144,33 @@ const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans s
     border-radius: 5px;
   }
 
+  /* A small, quiet Beta label in the sidebar and on the open note; plain text for screen readers. */
+  .cl-beta {
+    display: inline-flex;
+    align-items: center;
+    height: 15px;
+    margin-right: 1px;
+    padding: 0 4px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 9.5px;
+    font-weight: 500;
+    letter-spacing: 0.055em;
+    line-height: 1;
+    text-transform: uppercase;
+    vertical-align: 1px;
+  }
+
   /* The release text: paragraphs and plain bullets in the editor's Newsreader. */
   .cl-body > * + * {
+    margin-top: 1rem;
+  }
+  .cl-body + .cl-video {
+    margin-top: 1.1rem;
+  }
+  .cl-body + .cl-video + .cl-video {
     margin-top: 1rem;
   }
   .cl-body ul {
@@ -164,6 +216,8 @@ const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans s
 </style>
 
 <script>
+  import { pickRelease } from "../lib/changelog-order";
+
   const root = document.querySelector<HTMLElement>("[data-changelog]");
   if (root) setUp(root);
 
@@ -173,7 +227,8 @@ const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans s
     if (!pages.length) return;
 
     function select(id: string) {
-      const page = pages.find((p) => p.dataset.release === id) ?? pages[0];
+      const wanted = pickRelease(id, pages.map((p) => p.dataset.release ?? ""));
+      const page = pages.find((p) => p.dataset.release === wanted) ?? pages[0];
       for (const p of pages) p.toggleAttribute("data-current", p === page);
       for (const link of links) {
         if (link.dataset.releaseLink === page.dataset.release) link.setAttribute("aria-current", "true");
@@ -194,6 +249,52 @@ const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans s
       });
     }
     window.addEventListener("hashchange", () => select(location.hash.slice(1)));
+
+    // Only the film in view plays, and under Reduce Motion the poster stands still.
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const players = [...root.querySelectorAll<HTMLVideoElement>("[data-changelog-video] video")];
+    const ratios = new Map<HTMLVideoElement, number>();
+    function settlePlayback() {
+      if (still.matches) {
+        for (const video of players) video.pause();
+        return;
+      }
+      let playing: HTMLVideoElement | undefined;
+      let best = 0;
+      for (const video of players) {
+        const ratio = ratios.get(video) ?? 0;
+        if (ratio > best) {
+          best = ratio;
+          playing = video;
+        }
+      }
+      for (const video of players) {
+        if (video === playing && best >= 0.25) {
+          if (video.paused) void video.play().catch(() => {});
+        } else if (!video.paused) {
+          video.pause();
+        }
+      }
+    }
+    if ("IntersectionObserver" in window) {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) ratios.set(entry.target as HTMLVideoElement, entry.isIntersecting ? entry.intersectionRatio : 0);
+          settlePlayback();
+        },
+        { threshold: [0, 0.25, 0.5, 0.75, 1] },
+      );
+      for (const video of players) {
+        ratios.set(video, 0);
+        observer.observe(video);
+        // Even a browser's own autoplay never keeps two films running at once.
+        video.addEventListener("play", () => {
+          for (const other of players) if (other !== video && !other.paused) other.pause();
+        });
+      }
+    }
+    still.addEventListener("change", settlePlayback);
+    settlePlayback();
 
     // Arrow keys walk the releases, like the app's sidebar.
     root.querySelector(".cl-sidebar")?.addEventListener("keydown", (event) => {

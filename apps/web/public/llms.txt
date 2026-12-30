@@ -19,7 +19,7 @@ Key facts:
 
 ## What's new
 
-- [What's new](https://matilde.page/changelog.md): what changed in each version, newest first, in plain words ([HTML](https://matilde.page/changelog)).
+- [What's new](https://matilde.page/changelog.md): what changed in each Matilde version and each Matilde Beta note, newest first, in plain words; beta entries are labelled Beta ([HTML](https://matilde.page/changelog)).
 
 ## Privacy and encryption
 

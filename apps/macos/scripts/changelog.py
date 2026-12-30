@@ -29,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3] / "changelog"
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 REQUIRED = ("version", "date", "title")
-OPTIONAL = ("covers", "matilde")
+OPTIONAL = ("covers", "matilde", "video", "video-alt")
 # Copy rules for every user-facing string (AGENTS.md, "User-facing wording"), plus the things that
 # make release notes technical: PR numbers, code, file paths.
 FORBIDDEN = [
@@ -84,6 +84,17 @@ def parse(path):
         datetime.date.fromisoformat(fields["date"])
     except ValueError:
         raise ChangelogError(f"{path.name}: date must be YYYY-MM-DD") from None
+    if fields.get("video"):
+        names = [name.strip() for name in fields["video"].split(",")]
+        if any(not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) for name in names) or len(set(names)) != len(names):
+            raise ChangelogError(f"{path.name}: video names folders, like finished-seal or finished-seal, note-links")
+        if not fields.get("video-alt"):
+            raise ChangelogError(f"{path.name}: video-alt describes each video for people who can't see it")
+        alts = [alt.strip() for alt in fields["video-alt"].split(";")]
+        if any(not alt for alt in alts) or len(alts) != len(names):
+            raise ChangelogError(f"{path.name}: video-alt needs one sentence per video, separated by ;")
+    elif fields.get("video-alt"):
+        raise ChangelogError(f"{path.name}: video-alt needs a video")
     body = match[2].strip()
     if not body:
         raise ChangelogError(f"{path.name}: needs a short intro and a few bullets")

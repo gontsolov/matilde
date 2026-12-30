@@ -1,0 +1,73 @@
+---
+// One changelog film: a square, silent house-format film with its poster. Under
+// prefers-reduced-motion only the poster shows. When an entry has several films, the page's
+// IntersectionObserver plays only the one in view; a single film keeps the autoplay attribute.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { videoAssets, videoFiles } from "../lib/changelog-video";
+
+interface Props {
+  folder: string;
+  name: string;
+  alt: string;
+  autoplay?: boolean;
+}
+
+const { folder, name, alt, autoplay = false } = Astro.props;
+const assets = videoAssets(folder, name);
+const publicDir = join(process.cwd(), "public");
+for (const file of videoFiles(folder, name)) {
+  if (!existsSync(join(publicDir, file))) {
+    throw new Error(
+      `Changelog video "${name}" for ${folder} is missing public/${file}. Render it with: python3 apps/rune/scripts/changelog-videos.py --version ${folder.replace(/^beta-/, "")}`,
+    );
+  }
+}
+---
+
+<figure class="cl-video" data-changelog-video data-film={assets.film} data-md-skip>
+  <video
+    class="cl-video-player"
+    autoplay={autoplay || undefined}
+    muted
+    loop
+    playsinline
+    preload="metadata"
+    poster={assets.poster}
+    aria-label={alt}
+  >
+    <source src={assets.film} type="video/mp4" />
+  </video>
+  <img class="cl-video-poster" src={assets.poster} alt={alt} width="1080" height="1080" loading="lazy" decoding="async" />
+</figure>
+
+<style is:global>
+  .cl-video {
+    margin-top: 1.4rem;
+  }
+  .cl-video + .cl-video {
+    margin-top: 1rem;
+  }
+  .cl-video-player,
+  .cl-video-poster {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1 / 1;
+    border-radius: 10px;
+    border: 1px solid var(--rule);
+    background: var(--card);
+    box-shadow: 0 1px 4px rgb(60 50 40 / 0.05);
+  }
+  .cl-video-poster {
+    display: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .cl-video-player {
+      display: none;
+    }
+    .cl-video-poster {
+      display: block;
+    }
+  }
+</style>

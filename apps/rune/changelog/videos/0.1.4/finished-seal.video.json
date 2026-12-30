@@ -1,0 +1,51 @@
+{
+  "title": "Finished, with a seal",
+  "description": "A finished note receives a red seal below its last line.",
+  "caption": "Finished, with a red seal below the last line.",
+  "poster_at": 3.0,
+  "now": "2026-12-30T12:00:00Z",
+  "scene": {
+    "screen": "editor",
+    "active": 0,
+    "notes": [
+      {
+        "title": "Winter in Berlin",
+        "goal": "What the city is like once summer leaves",
+        "edited": "Just now",
+        "body": "Nobody moves to Berlin for the winter. You arrive in June, when the canals are full of swimmers and the light refuses to leave.\n\nThen the first cold morning comes, and the city shows you its other face."
+      },
+      {
+        "title": "Letter to Mira",
+        "goal": "A letter about the flat in winter",
+        "edited": "2 hours ago",
+        "body": "You asked what the flat smells like. Mostly coffee, a little rain."
+      },
+      {
+        "title": "On walking slowly",
+        "goal": "An essay on taking the long way home",
+        "edited": "Yesterday",
+        "body": "Nobody overtakes you on purpose. It only feels that way."
+      },
+      {
+        "title": "Things my father repaired",
+        "goal": "Small repairs and what they taught me",
+        "edited": "Tuesday",
+        "body": "The radio twice, the gate once, the same chair every winter."
+      },
+      {
+        "title": "Sunday soup",
+        "goal": "A recipe and a short history",
+        "edited": "Last week",
+        "body": "Start with the onions and be patient with them."
+      }
+    ],
+    "lead": 2
+  },
+  "actions": [
+    {
+      "at": 1.1,
+      "type": "menu",
+      "menu": "file-finish"
+    }
+  ]
+}

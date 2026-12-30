@@ -336,7 +336,7 @@ pub fn below(s: &State, note: &Note, p: Paper) -> Option<El> {
         if let Some((seen, _)) = &s.finished.waiting {
             seen.set(true);
         }
-        let when = finished_on(*at, Local::now());
+        let when = finished_on(*at, crate::film::local_now());
         let line = row()
             .w_full()
             .h(LINE)

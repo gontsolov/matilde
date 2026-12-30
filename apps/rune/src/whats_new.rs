@@ -552,7 +552,7 @@ fn matilde_card(entry: &Entry, line: &str, p: Paper) -> El {
 mod tests {
     use super::*;
 
-    const SAMPLE: &str = "---\nversion: 9.9.9\ncovers: 9.9.0 to 9.9.9\ndate: 2026-11-22\ntitle: A quiet release\nmatilde: Share it with someone you trust.\n---\n\nA warm opening paragraph that\ncontinues on the next line.\n\n- One **bold** bullet.\n- A second bullet\n  that wraps.\n\nA closing paragraph.\n";
+    const SAMPLE: &str = "---\nversion: 9.9.9\ncovers: 9.9.0 to 9.9.9\ndate: 2026-11-22\ntitle: A quiet release\nmatilde: Share it with someone you trust.\nvideo: finished-seal\nvideo-alt: A note is finished and sealed.\n---\n\nA warm opening paragraph that\ncontinues on the next line.\n\n- One **bold** bullet.\n- A second bullet\n  that wraps.\n\nA closing paragraph.\n";
 
     #[test]
     fn parses_front_matter_and_blocks_like_the_mac_app() {
@@ -587,6 +587,18 @@ mod tests {
             inline_plain("collected at [matilde.page/changelog](https://matilde.page/changelog)."),
             "collected at matilde.page/changelog."
         );
+    }
+
+    #[test]
+    fn beta_notes_accept_video_fields_without_showing_them() {
+        let entry = parse(include_str!("../changelog/0.1.4.md")).expect("beta 0.1.4 parses");
+        assert_eq!(entry.version, "0.1.4");
+        assert_eq!(entry.title, "Signed, sealed, linked");
+        let shown = format!("{:?}", entry.blocks);
+        assert!(!shown.contains("finished-seal"), "video field leaked into the text");
+        assert!(!shown.contains("video"), "video-alt field leaked into the text");
+        assert!(!shown.contains("red seal below the last line, and pressing"), "alt text leaked into the text");
+        assert!(shown.contains("A little ceremony"), "the entry itself is shown: {shown}");
     }
 
     #[test]

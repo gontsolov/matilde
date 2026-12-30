@@ -9,6 +9,8 @@ final class ChangelogTests: XCTestCase {
     date: 2026-12-01
     title: A small thing
     matilde: Hello there.
+    video: finished-seal
+    video-alt: A note is finished and sealed.
     ---
 
     A short intro

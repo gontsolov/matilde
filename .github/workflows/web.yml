@@ -4,12 +4,14 @@ on:
     paths:
       - "apps/web/**"
       - "changelog/**"
+      - "apps/rune/changelog/**"
       - ".github/workflows/web.yml"
   push:
     branches: [main]
     paths:
       - "apps/web/**"
       - "changelog/**"
+      - "apps/rune/changelog/**"
       - ".github/workflows/web.yml"
   workflow_dispatch:
 permissions:

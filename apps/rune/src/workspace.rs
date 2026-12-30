@@ -221,6 +221,9 @@ pub fn unix_seconds(time: SystemTime) -> f64 {
 }
 
 pub fn now_seconds() -> f64 {
+    if let Some(seconds) = crate::film::fixed_now() {
+        return seconds as f64;
+    }
     unix_seconds(SystemTime::now())
 }
 
