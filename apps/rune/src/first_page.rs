@@ -119,6 +119,11 @@ impl Arrival {
 }
 
 impl FirstPage {
+    /// For pictures, which draw the paper straight away.
+    pub fn start_now(&mut self) {
+        self.arrival.ready.set(true);
+    }
+
     /// Someone who has written here before: no opening, and a way to their folder.
     pub fn look_for_folder(&mut self) {
         self.needs_folder = true;
@@ -278,7 +283,7 @@ fn arrive(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 pub fn unfold(s: &State, cx: &Cx<State>, content: El, p: Paper, dark: bool) -> El {
     let arrival = &s.first_page.arrival;
     arrival.drawn.set(true);
-    arrival.ready.set(!cx.shader_status(&paper_motion::UNFOLD).is_pending());
+    arrival.ready.set(arrival.ready.get() || !cx.shader_status(&paper_motion::UNFOLD).is_pending());
     let sheet = el().key("welcome-sheet").w_full().h_full().absolute(0.0, 0.0).child(content);
     if arrival.landed {
         sheet

@@ -235,6 +235,7 @@ pub fn welcome_view(s: &State, cx: &Cx<State>, p: Paper, dark: bool) -> El {
 pub fn scene(dark: bool) -> State {
     let mut state = welcome_state();
     state.theme_override = Some(dark);
+    state.first_page.start_now();
     state
 }
 
