@@ -33,6 +33,7 @@ mod place;
 mod sessions;
 mod keychain;
 mod model;
+mod note_links;
 mod outline;
 mod paper_motion;
 mod proof;
@@ -192,6 +193,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
     }
+    if ev.is_command('[') && !ev.mods.shift && !ev.mods.alt && !modal_open(s) && s.can_go_back() {
+        note_links::go_back(s, tx);
+        return true;
+    }
     if ev.is_command('k') && !ev.mods.shift {
         // As on the Mac: ⌘K opens the palette everywhere except over selected writing, where it
         // adds or edits a link.
@@ -251,6 +256,13 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('s') {
         s.flush_active();
         return true;
+    }
+    // A menu at the caret goes first; otherwise Escape would leave the page underneath it.
+    if ev.key == Key::Escape && s.screen == Screen::Editor && !modal_open(s) && !s.notes.is_empty() {
+        let active = s.active;
+        if note_links::handle_key(s, ev, tx) || slash::handle_key(&mut s.slash, &mut s.notes[active].body, ev) {
+            return true;
+        }
     }
     if ev.key == Key::Escape {
         if s.library.dialog.is_some() {
@@ -344,8 +356,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         if let Some(pill) = assist::selection_pill(s, cx, p) {
             root = root.child(pill);
         }
-        if let Some(menu) = slash::floating_menu(s, cx, p) {
+        if let Some(menu) = note_links::floating_menu(s, cx, p) {
             root = root.child(menu);
+        } else if let Some(menu) = slash::floating_menu(s, cx, p) {
+            root = root.child(menu);
+        }
+        if let Some(card) = note_links::card(s, cx, p) {
+            root = root.child(card);
         }
         if let Some(control) = versions::floating_control(s, cx, p) {
             root = root.child(control);
@@ -1499,6 +1516,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
 
     let body_caret = active_note.body.focused.then(|| active_note.body.range());
     let mut styled = style_markdown_with(&active_note.body.text, body_caret, p, s.prefs.scale());
+    note_links::style(s, &active_note.body.text, &active_note.folder, &mut styled, p);
+    note_links::style_query(s, &mut styled, p);
     comments::apply_highlights(&mut styled, s, active_idx, p);
     // A focus session can soften every paragraph but the one being written.
     let keep = (s.session.is_active() && s.prefs.soften_paragraphs)
@@ -1554,6 +1573,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .chain(outline::marker_highlights(&body_key, &styled.headings))
                 .chain(gaps::highlights(&body_key, &styled.gaps, p))
                 .chain(versions::marks(s, active_idx))
+                .chain(note_links::highlights(s, active_idx))
                 .chain(images::selection_markers(s, Pane::Main))
                 .chain(find::highlights(s, Pane::Main, p))
                 .chain(proof::reveal_highlights(s, active_note.id)),
@@ -1570,7 +1590,16 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             }
         })
         .on_edit(move |s: &mut State| &mut s.notes[active_idx].body)
+        .on_pointer_move_local({
+            let id = active_note.id;
+            move |_s: &mut State, at, tx| note_links::pointer_moved(id, at, tx)
+        })
+        .on_hover_change(|s: &mut State, over, tx| {
+            if over { tx.live_only() } else { note_links::pointer_left(s, tx) }
+        })
         .on_input_change(|s: &mut State, tx: &mut Tx| {
+            note_links::typed(s);
+            note_links::edited(s);
             find::refresh(s, tx);
             images::edited(s);
         })
@@ -1591,6 +1620,9 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .on_input_key(move |s: &mut State, ev, tx| {
             // "Keep going": earlier writing stays put; typing in it continues at the end.
             if keep_going::handle_key(s, active_idx, ev, tx) {
+                return true;
+            }
+            if note_links::handle_key(s, ev, tx) {
                 return true;
             }
             // The slash menu owns Up/Down/Return/Escape while it is open.
@@ -2285,6 +2317,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .wrap();
     let body_caret = comparison.body.focused.then(|| comparison.body.range());
     let mut styled = style_markdown_with(&comparison.body.text, body_caret, p, s.prefs.scale());
+    note_links::style(s, &comparison.body.text, &comparison.folder, &mut styled, p);
     let gaps = styled.gaps(s.prefs.comparison_body_size(), s.prefs.comparison_body_leading());
     styled
         .conceal
@@ -2458,6 +2491,8 @@ enum PaletteTarget {
     Find,
     Placeholder,
     NextPlaceholder,
+    LinkToNote,
+    BackToNote,
     Ribbon,
     Finish,
     ShowNotes(finished::Filter),
@@ -2545,6 +2580,7 @@ fn palette_groups(s: &State) -> PaletteGroups {
                 PaletteTarget::AnotherVersion => "sentence alternate wording",
                 PaletteTarget::Finish => "finished done complete seal",
                 PaletteTarget::ShowNotes(_) => "filter notes",
+                PaletteTarget::LinkToNote => "mention reference wiki",
                 _ => "",
             };
             let title_match = palette_match::find(&title, &query);
@@ -2699,6 +2735,7 @@ fn palette_groups(s: &State) -> PaletteGroups {
                 &icons::PENCIL,
             );
         }
+        push_action(PaletteTarget::LinkToNote, note_links::MENU_TITLE.to_string(), None, &icons::LINK);
         push_action(
             PaletteTarget::Ribbon,
             ribbon::menu_title(s).to_string(),
@@ -2708,6 +2745,9 @@ fn palette_groups(s: &State) -> PaletteGroups {
         if finished::can_finish(note) || s.finished.is_sealed(note) {
             push_action(PaletteTarget::Finish, finished::menu_title(s).to_string(), None, &icons::CHECK);
         }
+    }
+    if s.can_go_back() {
+        push_action(PaletteTarget::BackToNote, note_links::BACK.to_string(), Some("⌘["), &icons::FILE_TEXT);
     }
     for filter in finished::Filter::ALL.into_iter().filter(|filter| *filter != s.finished.filter) {
         push_action(PaletteTarget::ShowNotes(filter), filter.command().to_string(), None, &icons::FILTER);
@@ -2969,6 +3009,8 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
         PaletteTarget::Placeholder => gaps::insert_at_caret(s, tx),
         PaletteTarget::NextPlaceholder => gaps::next(s, tx),
         PaletteTarget::Ribbon => ribbon::leave(s, tx),
+        PaletteTarget::LinkToNote => note_links::begin(s, tx),
+        PaletteTarget::BackToNote => note_links::go_back(s, tx),
         PaletteTarget::Finish => finished::toggle(s, tx),
         PaletteTarget::ShowNotes(filter) => {
             s.palette_open = false;
@@ -3415,12 +3457,14 @@ pub(crate) fn open_window(s: &mut State, index: Option<usize>) {
 fn flush_on_exit(s: &mut State, _tx: &mut Tx) {
     proof::shutdown(s);
     s.close_margin();
+    s.leave_link_menu();
     s.flush_active();
     if s.stash.error.is_some() {
         s.stash_preserve_recovery();
     }
     s.assist_cancel_job(false);
     s.close_comparison();
+    s.settle_links(true);
 }
 
 fn folders_scene() -> State {
@@ -3789,6 +3833,22 @@ fn main() {
                 *s = ribbon_scene(true);
                 s.screen = Screen::Home;
             }),
+            ("note-links", |s| *s = note_links::scene(false, "")),
+            ("list-new-item", |s| {
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(false);
+                s.notes[0].private_comments.clear();
+                s.notes[0].reviews.clear();
+                s.notes[0].body = TextEdit::new("- test point here\n- another point\n- ").with_return_inserts_newline(true);
+                let end = s.notes[0].body.text.len();
+                s.notes[0].body.set_selection(end, end);
+            }),
+            ("note-links-dark", |s| *s = note_links::scene(true, "")),
+            ("note-links-menu", |s| *s = note_links::scene(false, "menu")),
+            ("note-links-new", |s| *s = note_links::scene(true, "new")),
+            ("note-links-card", |s| *s = note_links::scene(false, "card")),
+            ("note-links-card-dark", |s| *s = note_links::scene(true, "card")),
             ("finished", |s| *s = finished::scene(false, finished::Filter::All)),
             ("finished-dark", |s| *s = finished::scene(true, finished::Filter::All)),
             ("finished-only", |s| *s = finished::scene(false, finished::Filter::Finished)),
@@ -4384,6 +4444,67 @@ mod surface_tests {
         for letter in words.chars() {
             runtime.key(KeyEvent { key: Key::Text(letter.to_string()), mods: rune::Mods::NONE });
             runtime.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn a_new_list_item_opens_where_its_words_will_be() {
+        // Nothing else in these notes is concealed, which is when the space used to slip.
+        let long = "- item\n".repeat(12) + "- two";
+        for (body, marker) in [
+            ("- one\n- two", 2),
+            (long.as_str(), 2),
+            ("1. one\n2. two", 3),
+            ("- [ ] one\n- [ ] two", 6),
+            ("- one\n  - two", 4),
+            ("> one\n> two", 2),
+            ("[TK]\n[TK]\n[TK the storm]\n[TK]", 0),
+            ("one\n\n------\n\n[TK] two", 0),
+        ] {
+            let mut runtime = editor();
+            runtime.update(|s, _tx| {
+                s.notes[0].body = TextEdit::new(body).with_return_inserts_newline(true);
+            });
+            let end = body.len();
+            select(&mut runtime, end, end);
+            let field = format!("body-{}", runtime.state.notes[0].id);
+            let spaces = |runtime: &Runtime<State>| {
+                (0..20)
+                    .map_while(|i| runtime.presented(&format!("{field}-gap-{i}")))
+                    .map(|(rect, _)| rect[1])
+                    .collect::<Vec<_>>()
+            };
+            runtime.key(KeyEvent { key: Key::Enter, mods: rune::Mods::NONE });
+            settle(&mut runtime);
+            let opened = spaces(&runtime);
+            typed(&mut runtime, "words");
+            settle(&mut runtime);
+            let written = spaces(&runtime);
+            // A paragraph only gets its own space once it has words.
+            assert_eq!(opened, written[..opened.len()], "{body:?}");
+            assert!(written.windows(2).all(|pair| pair[1] - pair[0] >= 28.0), "{body:?}: {written:?}");
+            if marker > 0 {
+                assert_eq!(opened.len(), written.len(), "{body:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_caret_never_rests_inside_a_list_marker() {
+        for body in ["- one\n- two", "> one\n> two"] {
+            let mut runtime = editor();
+            runtime.update(|s, _tx| {
+                s.notes[0].body = TextEdit::new(body).with_return_inserts_newline(true);
+            });
+            select(&mut runtime, 8, 8);
+            let mut places = Vec::new();
+            for key in [Key::Left, Key::Left, Key::Right, Key::Right] {
+                runtime.key(KeyEvent { key, mods: rune::Mods::NONE });
+                runtime.frame(1.0 / 60.0);
+                places.push(runtime.state.notes[0].body.range().0);
+            }
+            eprintln!("{places:?}");
+            assert!(!places.contains(&7), "{places:?}");
         }
     }
 

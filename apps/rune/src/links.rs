@@ -466,7 +466,7 @@ pub fn press_open_link(s: &mut State, pane: Pane, press: &InputPress, tx: &mut T
     let Some(edit) = pane.edit(s) else { return false };
     let Some(span) = link_at(&edit.text, offset) else { return false };
     if destination(&span.url).is_none() {
-        return false;
+        return crate::note_links::open(s, pane, &span.url, tx);
     }
     tx.open_url(&span.url).is_ok()
 }

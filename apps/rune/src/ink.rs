@@ -109,7 +109,7 @@ impl SyncInk {
     }
 }
 
-fn srgb(color: Color) -> [f32; 4] {
+pub(crate) fn srgb(color: Color) -> [f32; 4] {
     let gamma = |v: f32| if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
     [gamma(color.r), gamma(color.g), gamma(color.b), color.a]
 }

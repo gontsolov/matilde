@@ -122,7 +122,7 @@ pub fn style(line: &str, line_start: usize, gap: &Gap, p: Paper, out: &mut Style
     let gap = gap.clone().moved(line_start);
     let empty = line[gap.hint.start - line_start..gap.hint.end - line_start].trim().is_empty();
     // A little room inside the pencilled patch, and a ghost of a word while there is none.
-    out.replacements.push((gap.range.start..gap.hint.start, "\u{202f}".into()));
+    crate::markdown::replace_marker(out, gap.range.start..gap.hint.start, "\u{202f}");
     out.replacements.push((
         gap.hint.end..gap.range.end,
         if empty { format!("{EMPTY}\u{202f}") } else { "\u{202f}".into() },

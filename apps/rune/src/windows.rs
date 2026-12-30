@@ -213,6 +213,22 @@ impl State {
         true
     }
 
+    /// Point the links of a note open in another window at the notes that moved, there where its
+    /// text is being written. True when another window has it.
+    pub fn relink_elsewhere(&self, draft_id: &str, moved: &[crate::note_links::Moved]) -> bool {
+        let Some(key) = holder(&self.window, draft_id) else { return false };
+        if let Some(handle) = handle(&key) {
+            let draft_id = draft_id.to_string();
+            let moved = moved.to_vec();
+            handle.update(move |s, _tx| {
+                if let Some(index) = s.notes.iter().position(|note| note.draft_id == draft_id) {
+                    s.relink_note(index, &moved);
+                }
+            });
+        }
+        true
+    }
+
     /// Take in what the other windows changed. Returns true when something visible changed.
     pub fn apply_window_changes(&mut self, now: f64) -> bool {
         let changes = take(&self.window);
