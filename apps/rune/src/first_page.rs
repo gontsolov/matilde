@@ -315,16 +315,13 @@ pub fn margin(s: &State, cx: &Cx<State>, note: &Note, p: Paper) -> El {
     ui::floating(el()).key("first-page-margin").w(width).min_w(width).h(top + 260.0).child(card.absolute(0.0, top))
 }
 
-/// Height of the guide at the foot of the page.
-const FOOT: f32 = 96.0;
+/// Height of the guide at the foot of the page. The writing stops above it, so the caret never
+/// goes behind the guide.
+pub const FOOT: f32 = 96.0;
 
 /// One quiet line at the foot of the page: what just happened, and the way on.
-pub fn guide(s: &State, cx: &Cx<State>, note: &Note, p: Paper) -> Option<El> {
+pub fn guide(s: &State, note: &Note, p: Paper) -> Option<El> {
     let step = s.first_page_step(note)?;
-    // Bare paper until the writing reaches this far down.
-    let reached = cx
-        .layout(&format!("body-{}", note.id))
-        .is_some_and(|body| body[1] + body[3] > cx.window_size().1 - FOOT);
     let (words, action) = match step {
         Step::Writing => (
             "Only you can read this.".to_string(),
@@ -339,13 +336,6 @@ pub fn guide(s: &State, cx: &Cx<State>, note: &Note, p: Paper) -> Option<El> {
             ui::primary_button("Look around", true, p, |s: &mut State, _tx| s.leave_first_page()),
         ),
     };
-    let backing = |line: El| {
-        if reached {
-            line.linear_gradient(std::f32::consts::PI, [(0.0, p.bg.alpha(0.0)), (0.35, p.bg), (1.0, p.bg)])
-        } else {
-            line
-        }
-    };
     Some(
         col()
             .key("first-page-foot")
@@ -354,7 +344,7 @@ pub fn guide(s: &State, cx: &Cx<State>, note: &Note, p: Paper) -> Option<El> {
             .absolute(0.0, 0.0)
             .justify_end()
             .child(
-                backing(row().key("first-page-guide").w_full().h(FOOT).pt(18.0).center())
+                row().key("first-page-guide").w_full().h(FOOT).center()
                     .child(
                         row()
                             .key(format!("first-page-{step:?}"))
@@ -534,6 +524,11 @@ mod tests {
         run(&mut runtime, 1.2);
         assert_eq!(step(&runtime), Some(Step::Answered));
         assert!(runtime.presented("first-page-comment").is_some());
+
+        // However much there is, the writing stops above the guide.
+        let guide = runtime.presented("first-page-guide").unwrap().0;
+        let page = runtime.presented(&crate::place::page_key(open_note(&runtime.state).id)).unwrap().0;
+        assert!(page[1] + page[3] <= guide[1] + 0.5);
 
         // The example is only drawn: nothing of it is kept with the note.
         let note = open_note(&runtime.state);

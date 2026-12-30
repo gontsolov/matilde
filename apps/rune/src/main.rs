@@ -1934,6 +1934,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                     p.preset,
                     false,
                 ))
+                .pb(if first { first_page::FOOT } else { 0.0 })
                 .child(scroll_canvas),
             p,
             ribbon::is_dark(p),
@@ -1961,7 +1962,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     if s.stash.is_open {
         stage = stage.child(stash::stash_panel(s, p));
     }
-    stage.children(first_page::guide(s, cx, active_note, p))
+    stage.children(first_page::guide(s, active_note, p))
 }
 
 /// Paper behind the top bar's title, so the writing dissolves before it reaches the words.
