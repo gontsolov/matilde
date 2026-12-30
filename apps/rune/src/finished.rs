@@ -314,10 +314,12 @@ fn finished_on(at: f64, now: DateTime<Local>) -> String {
 
 /// What stands below the last line: the seal, or what is still open before it can come down.
 pub fn below(s: &State, note: &Note, p: Paper) -> Option<El> {
+    let mentioned = crate::note_links::mentioned_in(s, note, p);
+    let has_mentions = mentioned.is_some();
     let id = note.id;
     let index = s.active;
     // The empty page below still puts the caret at the end of the writing.
-    let foot = |content: El| {
+    let foot = |content: Option<El>| {
         el().key(row_key(note))
             .w_full()
             .min_h(320.0)
@@ -329,7 +331,7 @@ pub fn below(s: &State, note: &Note, p: Paper) -> Option<El> {
                     tx.focus(format!("body-{id}"), false);
                 }
             })
-            .child(content)
+            .child(rune::col().w_full().children(content).children(mentioned))
     };
     if let Some(at) = s.finished.sealed.get(&name(note)) {
         if let Some((seen, _)) = &s.finished.waiting {
@@ -360,13 +362,11 @@ pub fn below(s: &State, note: &Note, p: Paper) -> Option<El> {
                             .on_press(move |s: &mut State, _tx: &mut Tx| reopen(s, index)),
                     ),
             );
-        return Some(foot(line));
+        return Some(foot(Some(line)));
     }
-    if s.finished.asking.as_ref() != Some(&name(note)) {
-        return None;
-    }
-    let open = gaps::reminder(&note.body.text)?;
-    Some(foot(
+    let open = (s.finished.asking.as_ref() == Some(&name(note))).then(|| gaps::reminder(&note.body.text)).flatten();
+    let Some(open) = open else { return has_mentions.then(|| foot(None)) };
+    Some(foot(Some(
         row()
             .key("finish-anyway")
             .w_full()
@@ -379,7 +379,7 @@ pub fn below(s: &State, note: &Note, p: Paper) -> Option<El> {
                 gaps::take(s, 0, tx);
             }))
             .child(ui::link_button("Finish anyway", p, move |s: &mut State, tx| seal(s, index, true, tx))),
-    ))
+    )))
 }
 
 /// The seal: an M cut into a red square, pressed a little unevenly.

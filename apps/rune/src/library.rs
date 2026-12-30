@@ -100,10 +100,13 @@ impl State {
             .draft(draft_id)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "That note is no longer in the folder.".to_string())?;
+        let before = self.note_paths();
         workspace.rename(&draft, name).map_err(|error| error.to_string())?;
         let _ = workspace.set_state(&format!("untitled:{draft_id}"), "false");
         self.refresh_library();
         self.post_change(Change::Library);
+        self.notes_moved(&before, true);
+        self.settle_links(true);
         Ok(())
     }
 
@@ -199,6 +202,7 @@ impl State {
             .workspace
             .as_ref()
             .ok_or_else(|| "The notes folder is unavailable.".to_string())?;
+        let before = self.note_paths();
         let renamed = workspace
             .rename_folder_native(folder, name)
             .map_err(|error| error.to_string())?;
@@ -212,6 +216,8 @@ impl State {
         }
         self.refresh_library();
         self.post_change(Change::Library);
+        self.notes_moved(&before, true);
+        self.settle_links(true);
         Ok(())
     }
 
