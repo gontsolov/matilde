@@ -547,6 +547,23 @@ mod tests {
     }
 
     #[test]
+    fn a_long_first_page_follows_the_caret_above_the_guide() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut runtime = launched(temp.path(), false);
+        begin(&mut runtime);
+        for line in 0..40 {
+            type_text(&mut runtime, &format!("Something small, number {line}."));
+            runtime.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+            runtime.frame(FRAME);
+        }
+        run(&mut runtime, 1.0);
+        let guide = runtime.presented("first-page-guide").unwrap().0;
+        let body = runtime.presented(&format!("body-{}", open_note(&runtime.state).id)).unwrap().0;
+        assert!(body[1] < 0.0, "the page scrolled");
+        assert!(body[1] + body[3] <= guide[1] + 40.0, "{body:?} {guide:?}");
+    }
+
+    #[test]
     fn it_can_be_skipped_or_left_and_is_offered_once() {
         let temp = tempfile::tempdir().unwrap();
         let mut runtime = launched(temp.path(), false);
