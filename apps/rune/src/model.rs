@@ -627,9 +627,7 @@ impl State {
         let prefs_path = crate::prefs::default_path();
         let prefs = crate::prefs::Preferences::load(&prefs_path);
         let store_base = crate::workspace::default_store_base();
-        let home = std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from);
+        let home = crate::platform::home_dir();
         let env_workspace = std::env::var_os("MATILDE_WORKSPACE");
         let root = crate::prefs::startup_workspace(
             env_workspace.as_deref(),
@@ -1169,22 +1167,16 @@ impl State {
         Some(path.to_string_lossy().into_owned())
     }
 
-    /// Reveal the note's Markdown file in the native file manager.
-    pub fn reveal_note_in_finder(&self, index: usize) {
+    /// Reveal the note's Markdown file in Finder or File Explorer.
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn reveal_note(&self, index: usize, _tx: &mut rune::Tx) {
         let Some(path) = self.note_full_path(index) else {
             return;
         };
         #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("open")
-                .arg("-R")
-                .arg(&path)
-                .spawn();
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = path;
-        }
+        let _ = std::process::Command::new("open").arg("-R").arg(&path).spawn();
+        #[cfg(windows)]
+        let _ = _tx.reveal_path(&path);
     }
 
     /// Synchronously write pending edits for the active note. Returns true when something

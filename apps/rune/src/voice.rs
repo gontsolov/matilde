@@ -906,6 +906,7 @@ mod tests {
         assert!(!folder.join(READY_FILE).exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_helper_only_gets_local_paths() {
         let config = config(Path::new("/Users/someone/Library/Application Support/Matilde"));

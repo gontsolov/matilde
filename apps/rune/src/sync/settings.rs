@@ -182,7 +182,7 @@ struct SessionTokens {
 }
 
 fn system_secrets() -> Option<&'static dyn SecretStore> {
-    let real = cfg!(all(target_os = "macos", not(test)))
+    let real = (keychain::AVAILABLE && cfg!(not(test)))
         && std::env::var_os("MATILDE_STORE_DIRECTORY").is_none_or(|value| value.is_empty());
     real.then_some(&LoginKeychain as &dyn SecretStore)
 }

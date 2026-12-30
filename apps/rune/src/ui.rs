@@ -428,7 +428,7 @@ pub fn menu_row_base(
         .child(label_row);
     if !hint.is_empty() {
         item = item.child(
-            text(hint.to_string())
+            text(crate::platform::keys(hint).into_owned())
                 .font(subtle_hint_font())
                 .color(p.muted.alpha(0.75)),
         );

@@ -26,6 +26,12 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.157"
 uuid = { version = "1.30.0", features = ["v4", "serde"] }
 
+[build-dependencies]
+winresource = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+
 [dev-dependencies]
 tempfile = "3.27.0"
 

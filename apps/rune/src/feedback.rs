@@ -143,6 +143,9 @@ fn command_output(program: &str, args: &[&str]) -> Option<String> {
 }
 
 fn mac_os_version() -> String {
+    if cfg!(windows) {
+        return "Windows".to_string();
+    }
     match command_output("sw_vers", &["-productVersion"]).and_then(|value| clean_os_version(&format!("macOS {value}"))) {
         Some(value) => value,
         None => "macOS".to_string(),
@@ -150,6 +153,9 @@ fn mac_os_version() -> String {
 }
 
 fn hardware_model() -> Option<String> {
+    if cfg!(windows) {
+        return clean_device_model(std::env::consts::ARCH);
+    }
     command_output("sysctl", &["-n", "hw.model"]).and_then(|value| clean_device_model(&value))
 }
 
@@ -800,7 +806,7 @@ mod tests {
         assert_eq!(current.app, "macos");
         assert_eq!(current.app_version, env!("CARGO_PKG_VERSION"));
         assert_eq!(current.build, BUILD_NUMBER);
-        assert!(current.os_version.starts_with("macOS"));
+        assert!(current.os_version.starts_with(if cfg!(windows) { "Windows" } else { "macOS" }));
         assert!(current.locale.is_none());
     }
 

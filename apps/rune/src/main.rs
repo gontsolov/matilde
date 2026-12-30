@@ -2,6 +2,7 @@
 //! Paper-first writing experience with fanned Home cards, smooth zero-bounce transitions,
 //! live concealed-syntax Markdown editing, margin comments, and ⌘K command palette.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
 mod assist;
@@ -28,6 +29,7 @@ mod markdown;
 mod menubar;
 mod palette_match;
 mod pane;
+mod platform;
 mod place;
 mod sessions;
 mod keychain;
@@ -126,7 +128,7 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if s.screen == Screen::Editor && !s.palette_open && !s.proof.open {
-        if ev.is_command('p') && ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !modal_open(s) {
+        if ev.is_command('p') && ev.mods.shift && !ev.mods.alt && !platform::extra_control(ev.mods) && !modal_open(s) {
             proof::open(s, tx);
             return true;
         }
@@ -171,11 +173,11 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if !modal_open(s) && s.notes.get(s.active).is_some_and(|note| note.body.focused) {
-            if ev.is_command('v') && ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl {
+            if ev.is_command('v') && ev.mods.alt && !ev.mods.shift && !platform::extra_control(ev.mods) {
                 versions::try_another_version(s, tx, None);
                 return true;
             }
-            if ev.mods.cmd && ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl {
+            if ev.mods.cmd && ev.mods.alt && !ev.mods.shift && !platform::extra_control(ev.mods) {
                 match ev.key {
                     Key::Left => {
                         versions::flip_at_caret(s, tx, -1);
@@ -230,7 +232,7 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
     }
-    if ev.is_command(',') && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
+    if ev.is_command(',') && !ev.mods.shift && !ev.mods.alt && !platform::extra_control(ev.mods) {
         s.open_settings();
         return true;
     }
@@ -305,6 +307,7 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.theme_override.unwrap_or_else(|| cx.system_dark());
     let p = Paper::of(dark);
+    platform::look(cx.chrome_insets().trailing);
     if s.slip_scene.is_some() {
         return crate::slip::scene_view(s, cx);
     }
@@ -493,7 +496,7 @@ fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> E
             .key("home-top-controls")
             .w_full()
             .h(42.0)
-            .pl(78.0)
+            .pl(platform::leading_room(78.0))
             .pr(16.0)
             .center_y()
             .absolute(0.0, 0.0)
@@ -830,7 +833,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
     let sidebar_top = row()
         .w_full()
         .h(42.0)
-        .pl(86.0)
+        .pl(platform::leading_room(86.0))
         .pr(10.0)
         .center_y()
         .justify_between()
@@ -1260,16 +1263,16 @@ fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -
     }
 
     card = card.child(ui::menu_divider(p));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if full_path.is_some() {
         card = card.child(ui::menu_row(
-            "Show in Finder",
+            platform::REVEAL,
             "",
             false,
             p,
-            move |s, _tx| {
+            move |s, tx| {
                 s.sidebar_context_menu = None;
-                s.reveal_note_in_finder(target);
+                s.reveal_note(target, tx);
             },
         ));
     }
@@ -1301,7 +1304,7 @@ fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -
     }
 
     card = card.child(ui::menu_divider(p)).child(ui::menu_row(
-        "Move to Trash",
+        platform::TRASH,
         if selected { "⌘⌫" } else { "" },
         true,
         p,
@@ -1805,8 +1808,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
             row()
                 .w_full()
                 .h(48.0)
-                .pl(if s.sidebar_open { 16.0 } else { 78.0 })
-                .pr(16.0)
+                .pl(if s.sidebar_open { 16.0 } else { platform::leading_room(78.0) })
+                .pr(16.0 + if split { 0.0 } else { platform::trailing_room() })
                 .center_y()
                 .justify_between()
                 .window_drag()
@@ -1875,7 +1878,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         stage = stage.child(assist_menu_popover(s, p));
     }
     if s.session.menu_open && s.session.is_active() {
-        stage = stage.child(top_menu_shell("session-menu-shell", 118.0, session_menu(s, p)));
+        stage = stage.child(top_menu_shell("session-menu-shell", 118.0 + caption_room(s), session_menu(s, p)));
     }
     if s.more_menu_open {
         stage = stage.child(more_menu_popover(s, compare_label, p));
@@ -1981,7 +1984,7 @@ fn sidebar_nav_row(
         );
     if !shortcut.is_empty() {
         nav = nav.child(
-            text(shortcut)
+            text(platform::keys(shortcut).into_owned())
                 .font(ui_font(11.0, 400.0))
                 .color(p.muted.alpha(0.6)),
         );
@@ -2006,7 +2009,7 @@ fn icon_button(
         .motion(BUTTON_MOTION)
         .cursor(Cursor::Pointer)
         .label(label)
-        .help(label)
+        .help(platform::keys(label).into_owned())
         .on_press(on_press)
         .child(icon(glyph, glyph_size).color(p.muted))
 }
@@ -2033,7 +2036,7 @@ fn quiet_icon_button(
         .motion(BUTTON_MOTION)
         .cursor(Cursor::Pointer)
         .label(label)
-        .help(label)
+        .help(platform::keys(label).into_owned())
         .on_press(on_press)
         .child(icon(glyph, 17.0).color(tint))
 }
@@ -2041,6 +2044,12 @@ fn quiet_icon_button(
 /// Room the session's status needs right of the writing: its longest label, the three
 /// controls beside it and their inset.
 const SESSION_STATUS_ROOM: f32 = 276.0;
+
+/// Room for the window's own buttons in the editor's top bar. Beside a second page they sit over
+/// that page's bar instead.
+fn caption_room(s: &State) -> f32 {
+    if s.comparison.is_some() { 0.0 } else { platform::trailing_room() }
+}
 
 fn top_menu_shell(key: &str, right_inset: f32, menu: El) -> El {
     ui::floating(el())
@@ -2136,7 +2145,7 @@ fn assist_menu_popover(s: &State, p: Paper) -> El {
         .child(ui::menu_row("Ask Matilde Settings", "", false, p, |s, _tx| {
             s.open_ask_matilde_settings();
         }));
-    top_menu_shell("assist-menu-shell", 84.0, card)
+    top_menu_shell("assist-menu-shell", 84.0 + caption_room(s), card)
 }
 
 fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
@@ -2198,10 +2207,10 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
     }
     card = card
         .child(ui::menu_divider(p))
-        .child(ui::menu_row("Move to Trash", "", true, p, |s, _tx| {
+        .child(ui::menu_row(platform::TRASH, "", true, p, |s, _tx| {
             s.trash_active();
         }));
-    top_menu_shell("more-menu-shell", 16.0, card)
+    top_menu_shell("more-menu-shell", 16.0 + caption_room(s), card)
 }
 
 fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
@@ -2212,7 +2221,8 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .key("comparison-header")
         .w_full()
         .h(48.0)
-        .px(18.0)
+        .pl(18.0)
+        .pr(18.0 + platform::trailing_room())
         .center_y()
         .justify_between()
         .window_drag()
@@ -2622,7 +2632,7 @@ fn palette_groups(s: &State) -> PaletteGroups {
     }
     push_action(
         PaletteTarget::MoveToTrash,
-        "Move to Trash".to_string(),
+        platform::TRASH.to_string(),
         Some("⌘⌫ in sidebar"),
         &icons::FILE_TEXT,
     );
@@ -3229,7 +3239,7 @@ fn palette_row(item: &PaletteItem, index: usize, selected: bool, p: Paper) -> El
 
     if let Some(trailing) = item.trailing.clone() {
         row = row.child(
-            text(trailing)
+            text(platform::keys(&trailing).into_owned())
                 .font(ui_font(12.0, 400.0))
                 .color(p.muted),
         );
@@ -3250,7 +3260,7 @@ fn icon_pill(label: &str, p: Paper, on_press: impl Fn(&mut State, &mut Tx) + 'st
         .motion(BUTTON_MOTION)
         .cursor(Cursor::Pointer)
         .label(label)
-        .help(label)
+        .help(platform::keys(label).into_owned())
         .on_press(on_press)
         .child(text(label).font(ui_font(12.0, 500.0)).color(p.muted))
 }

@@ -255,13 +255,13 @@ fn clamp_step(value: f32, range: (f32, f32), default: f32) -> f32 {
 /// A short, readable folder label: the home folder becomes ~, deeper folders keep their tail.
 pub fn display_path(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
-        let home = PathBuf::from(home);
+    if let Some(home) = crate::platform::home_dir() {
         if let Ok(rest) = path.strip_prefix(&home) {
             if rest.as_os_str().is_empty() {
                 return "~".into();
             }
-            return format!("~/{}", rest.to_string_lossy());
+            let rest = rest.to_string_lossy();
+            return if cfg!(windows) { rest.into_owned() } else { format!("~/{rest}") };
         }
     }
     raw.into_owned()
@@ -506,7 +506,7 @@ mod tests {
         let recorded = tempdir().unwrap();
         let id = store.path().join("ABC");
         fs::create_dir_all(&id).unwrap();
-        fs::write(id.join(crate::workspace::STORE_RECORD), format!("{{\"root\":\"{}\"}}", recorded.path().display())).unwrap();
+        fs::write(id.join(crate::workspace::STORE_RECORD), serde_json::json!({ "root": recorded.path() }).to_string()).unwrap();
         assert_eq!(
             startup_workspace(None, None, Some(home.path()), store.path()),
             Some(recorded.path().to_path_buf())

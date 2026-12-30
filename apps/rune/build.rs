@@ -6,7 +6,22 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+/// The icon and name Windows shows for the exe, in Explorer and on the taskbar.
+fn windows_resources() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    println!("cargo:rerun-if-changed=assets/Matilde.ico");
+    let mut resources = winresource::WindowsResource::new();
+    resources
+        .set_icon("assets/Matilde.ico")
+        .set("ProductName", "Matilde Beta")
+        .set("FileDescription", "Matilde Beta");
+    resources.compile().expect("Windows resources");
+}
+
 fn main() {
+    windows_resources();
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let changelog = manifest.join("../../changelog");
     println!("cargo:rerun-if-changed=build.rs");

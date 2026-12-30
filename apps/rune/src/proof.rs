@@ -1442,7 +1442,7 @@ pub fn set_look(s: &mut State, look: Look, tx: &mut Tx) {
 
 /// Keys while the proofreading page is open. Unmodified keys never reach the writing behind it.
 pub fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.is_command('p') && ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
+    if ev.is_command('p') && ev.mods.shift && !ev.mods.alt && !crate::platform::extra_control(ev.mods) {
         close(s, tx);
         return true;
     }
@@ -1917,8 +1917,8 @@ fn header(s: &State, paper: &ProofPaper) -> El {
         .w_full()
         .h(48.0)
         .absolute(0.0, 0.0)
-        .pl(86.0)
-        .pr(14.0)
+        .pl(crate::platform::leading_room(86.0))
+        .pr(14.0 + crate::platform::trailing_room())
         .center_y()
         .justify_between()
         .window_drag()

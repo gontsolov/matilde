@@ -70,11 +70,52 @@ impl Workspace {
     }
 }
 
+/// The Windows Recycle Bin, through the shell so the file can be restored from there.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn recycle(path: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+        FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+
+    // The shell takes a list of names, each ended by a zero, and an empty one to finish.
+    let mut names: Vec<u16> = path.as_os_str().encode_wide().collect();
+    names.extend([0, 0]);
+    // Its own thread: the shell runs a message loop, which must not re-enter the app's.
+    let moved = std::thread::spawn(move || {
+        // SAFETY: names is double-zero-terminated and outlives the call, the other pointers are
+        // null as the documentation allows, and COM is balanced on this thread.
+        unsafe {
+            let started = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+            let mut operation: SHFILEOPSTRUCTW = std::mem::zeroed();
+            operation.wFunc = FO_DELETE;
+            operation.pFrom = names.as_ptr();
+            // Never delete for good silently: where there is no Recycle Bin, Windows asks first.
+            operation.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT
+                | FOF_WANTNUKEWARNING) as u16;
+            let code = SHFileOperationW(&mut operation);
+            if started {
+                CoUninitialize();
+            }
+            code == 0 && operation.fAnyOperationsAborted == 0
+        }
+    })
+    .join()
+    .unwrap_or(false);
+    if moved && fs::symlink_metadata(path).is_err() {
+        Ok(())
+    } else {
+        Err(message("Windows could not move this to the Recycle Bin."))
+    }
+}
+
 /// The user's native Trash directory.
+#[cfg(not(windows))]
 pub fn native_trash_directory() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    let home = crate::platform::home_dir()
         .ok_or_else(|| message("The home folder is unavailable."))?;
     #[cfg(target_os = "macos")]
     {
@@ -95,30 +136,36 @@ pub fn native_trash_move_directory(path: &Path) -> Result<()> {
     if fs::symlink_metadata(path).is_err() {
         return Err(message("The folder is no longer on disk."));
     }
-    let directory = native_trash_directory()?;
-    fs::create_dir_all(&directory)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| message("The folder has no usable name."))?;
-    let target = unique_trash_destination(&directory, file_name);
-    match fs::rename(path, &target) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            if let Err(copy_error) = copy_tree(path, &target) {
-                let _ = fs::remove_dir_all(&target);
-                return Err(copy_error);
+    #[cfg(windows)]
+    return recycle(path);
+    #[cfg(not(windows))]
+    {
+        let directory = native_trash_directory()?;
+        fs::create_dir_all(&directory)?;
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| message("The folder has no usable name."))?;
+        let target = unique_trash_destination(&directory, file_name);
+        match fs::rename(path, &target) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if let Err(copy_error) = copy_tree(path, &target) {
+                    let _ = fs::remove_dir_all(&target);
+                    return Err(copy_error);
+                }
+                if let Err(remove_error) = fs::remove_dir_all(path) {
+                    let _ = fs::remove_dir_all(&target);
+                    return Err(remove_error.into());
+                }
+                let _ = error;
+                Ok(())
             }
-            if let Err(remove_error) = fs::remove_dir_all(path) {
-                let _ = fs::remove_dir_all(&target);
-                return Err(remove_error.into());
-            }
-            let _ = error;
-            Ok(())
         }
     }
 }
 
+#[cfg(not(windows))]
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
@@ -164,35 +211,40 @@ pub fn native_trash_move(path: &Path) -> Result<()> {
     if fs::symlink_metadata(path).is_err() {
         return Err(message("The file is no longer on disk."));
     }
-    let directory = native_trash_directory()?;
-    fs::create_dir_all(&directory)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| message("The file has no usable name."))?;
-    let target = unique_trash_destination(&directory, file_name);
+    #[cfg(windows)]
+    return recycle(path);
+    #[cfg(not(windows))]
+    {
+        let directory = native_trash_directory()?;
+        fs::create_dir_all(&directory)?;
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| message("The file has no usable name."))?;
+        let target = unique_trash_destination(&directory, file_name);
 
-    #[cfg(target_os = "linux")]
-    let info_target = write_trash_info(&directory, &target, path);
+        #[cfg(target_os = "linux")]
+        let info_target = write_trash_info(&directory, &target, path);
 
-    match fs::rename(path, &target) {
-        Ok(()) => {}
-        Err(error) => {
-            if fs::copy(path, &target).is_err() {
-                let _ = fs::remove_file(&target);
-                #[cfg(target_os = "linux")]
-                if let Some(info) = &info_target {
-                    let _ = fs::remove_file(info);
+        match fs::rename(path, &target) {
+            Ok(()) => {}
+            Err(error) => {
+                if fs::copy(path, &target).is_err() {
+                    let _ = fs::remove_file(&target);
+                    #[cfg(target_os = "linux")]
+                    if let Some(info) = &info_target {
+                        let _ = fs::remove_file(info);
+                    }
+                    return Err(error.into());
                 }
-                return Err(error.into());
-            }
-            if let Err(remove_error) = fs::remove_file(path) {
-                let _ = fs::remove_file(&target);
-                return Err(remove_error.into());
+                if let Err(remove_error) = fs::remove_file(path) {
+                    let _ = fs::remove_file(&target);
+                    return Err(remove_error.into());
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -245,6 +297,24 @@ mod tests {
             fs::rename(file, folder.join(name))?;
             Ok(())
         }
+    }
+
+    /// Puts a real file in the Recycle Bin: `cargo test recycle_bin -- --ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn files_and_folders_go_to_the_recycle_bin() {
+        let root = tempdir().unwrap();
+        let file = root.path().join("Matilde recycle test.md");
+        fs::write(&file, "words").unwrap();
+        native_trash_move(&file).unwrap();
+        assert!(!file.exists());
+        let folder = root.path().join("Matilde recycle folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("One.md"), "words").unwrap();
+        native_trash_move_directory(&folder).unwrap();
+        assert!(!folder.exists());
+        assert!(native_trash_move(&file).is_err());
     }
 
     #[test]

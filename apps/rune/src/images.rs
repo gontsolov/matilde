@@ -174,7 +174,7 @@ pub fn store_png(root: &Path, folder: &str, png: &[u8]) -> std::io::Result<Strin
     let directory = if folder.is_empty() {
         root.join(".assets")
     } else {
-        root.join(folder).join(".assets")
+        crate::platform::disk_path(root, folder).join(".assets")
     };
     fs::create_dir_all(&directory)?;
     let path = directory.join(&name);
