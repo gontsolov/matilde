@@ -3405,6 +3405,7 @@ fn window_app(key: &str, spec: AppSpec<State>) -> App<State> {
     let app = App::new(spec)
         .titlebar(Titlebar::new(42.0).traffic_lights(16.0, 14.0))
         .on_window(move |native| windows::attach(&created, native))
+        .on_window_pointer(assist::pointer_event)
         .on_close(window_closed)
         .on_quit(flush_on_exit)
         .add_static_font_with(NEWSREADER_ROMAN, FontFace::new())
@@ -4383,12 +4384,67 @@ mod surface_tests {
     }
 
     fn select(runtime: &mut Runtime<State>, start: usize, end: usize) {
+        runtime.poll = Some(poll_state);
         runtime.update(|s, tx| {
             tx.focus(format!("body-{}", s.notes[0].id), false);
         });
         runtime.frame(1.0 / 60.0);
         runtime.update(|s, _tx| s.notes[0].body.set_selection(start, end));
         settle(runtime);
+    }
+
+    #[test]
+    fn the_selection_pill_waits_until_the_selecting_is_done() {
+        let mut runtime = editor();
+        runtime.poll = Some(poll_state);
+        let body = format!("body-{}", runtime.state.notes[0].id);
+        let from = runtime.text_range_rects(&body, 8..9)[0];
+        let to = runtime.text_range_rects(&body, 40..41)[0];
+        let y = from[1] + from[3] / 2.0;
+        runtime.pointer_down(from[0], y);
+        assist::pointer_held(true);
+        for step in 1..=10 {
+            runtime.pointer_move(from[0] + (to[0] - from[0]) * step as f32 / 10.0, y);
+            runtime.frame(1.0 / 60.0);
+            assert!(runtime.presented("selection-pill").is_none(), "still dragging");
+        }
+        // Holding still with the button down is not done either.
+        settle(&mut runtime);
+        let (start, end) = runtime.state.notes[0].body.range();
+        assert!(start != end, "the drag selects");
+        assert!(runtime.presented("selection-pill").is_none(), "still held");
+        runtime.pointer_up(to[0], y);
+        assist::pointer_held(false);
+        for _ in 0..5 {
+            runtime.frame(1.0 / 60.0);
+        }
+        assert!(runtime.presented("selection-pill").is_none(), "a moment first");
+        let mut entrance = Vec::new();
+        for _ in 0..30 {
+            runtime.frame(1.0 / 60.0);
+            entrance.extend(runtime.presented("selection-pill"));
+        }
+        assert!(entrance.iter().any(|(_, opacity)| *opacity > 0.05 && *opacity < 0.95), "it fades in");
+        assert!(entrance.last().unwrap().1 > 0.99);
+        assert!(runtime.presented("selection-pill").is_some());
+
+        // Selecting further with the keyboard puts it away until the next pause.
+        runtime.key(KeyEvent { key: Key::Right, mods: rune::Mods::SHIFT });
+        settle(&mut runtime);
+        assert_ne!(runtime.state.notes[0].body.range(), (start, end));
+        assert!(runtime.presented("selection-pill").is_some());
+
+        // A new press puts it away at once.
+        runtime.pointer_down(from[0], y);
+        assist::pointer_held(true);
+        for _ in 0..12 {
+            runtime.frame(1.0 / 60.0);
+        }
+        assert!(runtime.presented("selection-pill").is_none());
+        runtime.pointer_up(from[0], y);
+        assist::pointer_held(false);
+        settle(&mut runtime);
+        assert!(runtime.presented("selection-pill").is_none(), "nothing is selected");
     }
 
     #[test]

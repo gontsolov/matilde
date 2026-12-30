@@ -3113,12 +3113,83 @@ pub fn history_modal(s: &State, p: Paper, dark: bool) -> El {
         .build(p, dark, |s: &mut State| s.assist.history_open = false)
 }
 
+/// How long a selection rests before the pill offers its actions. Long enough that a triple click
+/// or a run of Shift-arrows never flashes it.
+const PILL_REST: f64 = 0.18;
+const PILL_WAKE: rune::WakeKey = rune::WakeKey::new(30);
+
+thread_local! {
+    /// The writing field takes a press for itself, so the window tells whether a button is down.
+    static POINTER_DOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn pointer_held(down: bool) {
+    POINTER_DOWN.set(down);
+}
+
+/// Every window reports its pointer here.
+pub fn pointer_event(event: &rune::WindowPointerEvent) {
+    match event.kind() {
+        rune::WindowPointerKind::Down => pointer_held(true),
+        rune::WindowPointerKind::Up => pointer_held(false),
+        _ => {}
+    }
+}
+
+/// Keeps the selection pill away until the writer is done selecting.
+#[derive(Default)]
+pub struct PillTiming {
+    /// The note and range at rest, and since when.
+    resting: Option<(usize, (usize, usize), f64)>,
+    shown: bool,
+}
+
+/// Show the pill once the selection has rested, and put it away when it changes. True when either
+/// just happened.
+pub fn tick_pill(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let selection = s
+        .notes
+        .get(s.active)
+        .filter(|note| note.body.focused)
+        .map(|note| (note.id, note.body.range()))
+        .filter(|(_, (start, end))| start != end);
+    let was = s.pill.shown;
+    match (selection, s.pill.resting) {
+        (None, _) => {
+            s.pill.resting = None;
+            s.pill.shown = false;
+        }
+        (Some((note, range)), Some((at, resting, since))) if note == at && range == resting => {
+            // A press on the pill itself leaves the selection alone, and so leaves the pill.
+            if !s.pill.shown {
+                if POINTER_DOWN.get() {
+                    // Still selecting, even while the pointer holds still.
+                    s.pill.resting = Some((note, range, now));
+                    tx.wake_at_key(PILL_WAKE, now + 0.05);
+                } else if now >= since + PILL_REST {
+                    s.pill.shown = true;
+                    // Time brings it, not a key or a click, so its entrance has to be asked for.
+                    tx.animated();
+                } else {
+                    tx.wake_at_key(PILL_WAKE, since + PILL_REST);
+                }
+            }
+        }
+        (Some((note, range)), _) => {
+            s.pill.resting = Some((note, range, now));
+            s.pill.shown = false;
+            tx.wake_at_key(PILL_WAKE, now + PILL_REST);
+        }
+    }
+    s.pill.shown != was
+}
+
 /// One compact floating pill ("Ask Matilde | Comment") anchored just above the selected text.
 /// Attach it at the root: it is positioned from the selection's window rectangle, never
 /// inserted into the writing column, so the text never shifts.
 pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
     let note = s.notes.get(s.active)?;
-    if !note.body.focused {
+    if !note.body.focused || !s.pill.shown {
         return None;
     }
     let (anchor, focus) = note.body.range();
@@ -3188,8 +3259,12 @@ pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
         .child(icon(&icons::COPY, 15.0).color(p.muted.alpha(0.85)));
 
     Some(
-        ui::floating(row())
+        // Not a ui::floating layer: those are there at once, and this one comes in.
+        row()
             .key("selection-pill")
+            .instant_changes()
+            .transition(rune::Transition::opacity().combined(rune::Transition::scale(0.96)).combined(rune::Transition::offset(0.0, 4.0)))
+            .transition_motion(rune::Curve::tween(0.13, rune::Easing::EASE_OUT), rune::Curve::tween(0.07, rune::Easing::EASE_OUT))
             // The pill belongs to the focused selection: a press must not take focus away, or the
             // pill would be gone before the click lands.
             .preserve_focus_on_press(true)
