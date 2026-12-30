@@ -604,8 +604,8 @@ fn parse_inline(
             if let Some(end) = crate::links::bare_url_end(line, i) {
                 out.spans.push(
                     Span::new(line_start + i, line_start + end)
-                        .color(paper.accent)
-                        .underline(paper.accent.alpha(0.45)),
+                        .color(paper.link)
+                        .underline(paper.link.alpha(0.45)),
                 );
                 i = end;
                 continue;
@@ -626,8 +626,8 @@ fn parse_inline(
                         .push((line_start + close_bracket)..(line_start + close_paren + 1));
                     out.spans.push(
                         Span::new(line_start + i + 1, line_start + close_bracket)
-                            .color(paper.accent)
-                            .underline(paper.accent.alpha(0.45)),
+                            .color(paper.link)
+                            .underline(paper.link.alpha(0.45)),
                     );
                     i = close_paren + 1;
                     continue;

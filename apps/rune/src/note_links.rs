@@ -1,6 +1,6 @@
 //! Links between notes. Typing [[ offers the other notes; choosing one writes its title as an
 //! ordinary relative Markdown link, [Title](Folder/Title.md), so the file stays readable in any
-//! other app. The page shows only the words, underlined in the paper's brown.
+//! other app. The page shows only the words, in the paper's link colour.
 //!
 //! Links follow a note when it is renamed or moved. Those that cannot be rewritten (a note changed
 //! elsewhere) still find it through the old path, which is remembered on this device. A note in the
@@ -847,8 +847,7 @@ fn mix(a: Color, b: Color, amount: f32) -> Color {
     a.mix(b, amount)
 }
 
-/// Links to notes read as words of the page, unlike a web link: in ink, over a quiet
-/// brown line. One whose note is gone fades.
+/// Links to notes share the link colour with web links. One whose note is gone fades.
 pub fn style(s: &State, text: &str, folder: &str, styled: &mut StyledMarkdown, p: Paper) {
     for link in note_links_in(text) {
         let range = link.clickable;
@@ -856,7 +855,7 @@ pub fn style(s: &State, text: &str, folder: &str, styled: &mut StyledMarkdown, p
         styled.spans.retain(|span| !(span.start as usize == range.start && span.end as usize == range.end && span.underline.is_some()));
         let span = Span::new(range.start, range.end);
         styled.spans.push(if s.linked_note(&link.url, folder).is_some() {
-            span.color(p.ink).underline(p.accent.alpha(0.55))
+            span.color(p.link).underline(p.link.alpha(0.45))
         } else {
             span.color(p.muted.alpha(0.70))
         });
