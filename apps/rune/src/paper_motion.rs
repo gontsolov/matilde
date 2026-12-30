@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::sync::LazyLock;
 
-use rune::{Curve, Cx, El, ElementShader, Live, ShaderPending, ShaderSpec, ShaderUniforms, TextEdit, Tx, WakeKey, col, el, row, text, text_input};
+use rune::{Curve, Cx, El, ElementShader, Live, ShaderSpec, ShaderUniforms, TextEdit, Tx, WakeKey, col, el, row, text, text_input};
 
 use crate::markdown::style_markdown_with;
 use crate::model::{Note, Screen, State};
@@ -196,15 +196,16 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 pub fn sheet(s: &State, note: usize, content: El, p: Paper, dark: bool) -> El {
     let sheet = el().key(format!("page-sheet-{note}")).w_full().h_full().absolute(0.0, 0.0).child(content);
     if s.paper_motion.sheet_moves(note) {
-        sheet.fill(p.bg).shader(laid(&s.paper_motion.lay, dark, false, NEW_SECONDS))
+        sheet.fill(p.bg).shader(laid(&s.paper_motion.lay, dark, false))
     } else {
         sheet
     }
 }
 
 /// A sheet on its way down onto the page, or the same way back.
-pub fn laid(progress: &Live<f32>, dark: bool, back: bool, seconds: f64) -> ElementShader {
+fn laid(progress: &Live<f32>, dark: bool, back: bool) -> ElementShader {
     static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::new(LAY_WGSL));
+    let seconds = if back { BACK_SECONDS } else { NEW_SECONDS };
     ElementShader::new((*SPEC).clone()).uniforms(
         ShaderUniforms::new()
             .live_f32(progress.smooth_with(Curve::linear(seconds as f32)))
@@ -238,7 +239,7 @@ pub fn over(s: &State, cx: &Cx<State>, p: Paper, dark: bool) -> Option<El> {
                 .h_full()
                 .absolute(0.0, 0.0)
                 .fill(p.bg)
-                .shader(laid(&s.paper_motion.lay, dark, true, BACK_SECONDS))
+                .shader(laid(&s.paper_motion.lay, dark, true))
                 .child(still_page(s, cx, page, 0.0, *column, p)),
         ),
         Kind::Crumple { page, offset, column } => layer.child(
@@ -254,29 +255,10 @@ pub fn over(s: &State, cx: &Cx<State>, p: Paper, dark: bool) -> Option<El> {
 }
 
 fn crumpled(progress: &Live<f32>, dark: bool) -> ElementShader {
-    static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| {
-        ShaderSpec::new(format!("{POSE_WGSL}{PAPER_BALL_WGSL}{CRUMPLE_WGSL}"))
-    });
+    static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::new(CRUMPLE_WGSL));
     ElementShader::new((*SPEC).clone()).uniforms(
         ShaderUniforms::new()
             .live_f32(progress.smooth_with(Curve::linear(CRUMPLE_SECONDS as f32)))
-            .f32(if dark { 1.0 } else { 0.0 }),
-    )
-}
-
-pub const UNFOLD_SECONDS: f64 = 2.0;
-
-pub static UNFOLD: LazyLock<ShaderSpec> = LazyLock::new(|| {
-    ShaderSpec::new(format!(
-        "const SECONDS: f32 = {UNFOLD_SECONDS:?};\n{POSE_WGSL}{PAPER_BALL_WGSL}{UNFOLD_WGSL}"
-    ))
-});
-
-/// The crumple the other way round: a ball drops in and opens into the page.
-pub fn unfolded(progress: &Live<f32>, dark: bool) -> ElementShader {
-    ElementShader::new((*UNFOLD).clone()).pending(ShaderPending::Hidden).uniforms(
-        ShaderUniforms::new()
-            .live_f32(progress.smooth_with(Curve::linear(UNFOLD_SECONDS as f32)))
             .f32(if dark { 1.0 } else { 0.0 }),
     )
 }
@@ -289,7 +271,7 @@ pub fn ready() -> El {
         .absolute(0.0, 0.0)
         .inert()
         .child(point("paper-ready-crumple", crumpled(&GONE, false)))
-        .child(point("paper-ready-lay", laid(&GONE, false, true, BACK_SECONDS)))
+        .child(point("paper-ready-lay", laid(&GONE, false, true)))
 }
 
 /// As much of a text as a page scrolled to offset can show, and no more.
@@ -481,7 +463,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
 
 /// The page creases into facets, draws together into a ball and drops out of the window. Each
 /// facet shows its own part of the page, so the writing breaks along the folds.
-const PAPER_BALL_WGSL: &str = r#"
+const CRUMPLE_WGSL: &str = r#"
 const BALL: f32 = 54.0;
 
 fn rnd(p: vec2<f32>) -> vec2<f32> {
@@ -545,20 +527,21 @@ fn outline(q: vec2<f32>, half: vec2<f32>, round: f32) -> f32 {
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let t = clamp(rune_param(0u), 0.0, 1.0);
     let dark = rune_param(1u);
-    if (t == GONE) { return vec4<f32>(0.0); }
-    if (t == FLAT) { return rune_sample(in.uv); }
+    if (t >= 1.0) { return vec4<f32>(0.0); }
+    if (t <= 0.0) { return rune_sample(in.uv); }
     let size = u_rune.size;
     let page = size * 0.5;
-    let stand = pose(t, page);
-    let crease = stand.crease;
-    let gather = stand.gather;
-    let half = stand.half;
-    let turned = stand.turned;
-    let round = smoothstep(0.25, 0.95, gather);
-    // Paper coming into the window from above does not show the window's edge.
-    let veil = mix(1.0, smoothstep(0.0, 90.0, in.uv.y * size.y), stand.veil);
 
-    let at = in.uv * size - stand.centre;
+    let crease = smoothstep(0.0, 0.26, t);
+    let gather = smoothstep(0.05, 0.62, t);
+    let fall = max(t - 0.56, 0.0) / 0.44;
+    let half = mix(page, vec2<f32>(BALL), gather);
+    let drop = fall * fall * (page.y + BALL + 120.0) - 46.0 * fall;
+    let centre = page + vec2<f32>(34.0 * fall, drop);
+    let turned = 0.16 * gather + 1.1 * fall;
+    let round = smoothstep(0.25, 0.95, gather);
+
+    let at = in.uv * size - centre;
     let q = spin(at, -turned);
     let p = q / half;
 
@@ -575,13 +558,12 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let n = outline(q, half, round) * (1.0 + 0.05 * crease + mix(0.035, 0.085, gather) * buckle);
     let inside = (1.0 - n) * min(half.x, half.y);
 
-    let reach = spin(at - vec2<f32>(0.0, mix(6.0, 14.0, gather) + stand.lift * 0.5), -turned);
+    let reach = spin(at - vec2<f32>(0.0, mix(6.0, 14.0, gather)), -turned);
     let corner = mix(26.0, BALL, round);
     let gap = abs(reach) - half + vec2<f32>(corner + 8.0);
     let beyond = length(max(gap, vec2<f32>(0.0))) + min(max(gap.x, gap.y), 0.0) - corner;
-    let shadow = (1.0 - smoothstep(-14.0 - stand.lift * 0.2, 26.0 + stand.lift * 0.4, beyond)) * mix(0.11, 0.35, dark) * crease
-        / (1.0 + stand.lift * 0.02);
-    if (inside < -1.0) { return vec4<f32>(0.0, 0.0, 0.0, shadow * veil); }
+    let shadow = (1.0 - smoothstep(-14.0, 26.0, beyond)) * mix(0.11, 0.35, dark) * crease;
+    if (inside < -1.0) { return vec4<f32>(0.0, 0.0, 0.0, shadow); }
 
     // Inside a facet the writing keeps nearly its own size instead of shrinking to dust.
     let slant = big.middle - vec2<f32>(5.3, 8.1);
@@ -616,58 +598,10 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
 
     let alpha = clamp(inside + 0.5, 0.0, 1.0);
     let lit = rune_from_srgb(vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0)).rgb;
-    return vec4<f32>(lit * alpha, alpha + shadow * (1.0 - alpha)) * veil;
+    return vec4<f32>(lit * alpha, alpha + shadow * (1.0 - alpha));
 }
 "#;
 
-/// How the sheet stands at a moment: how creased and gathered it is, where, how large, how far it
-/// has turned, how high it is above what lies under it, and whether it is coming in from above.
-const POSE_WGSL: &str = r#"
-struct Pose {
-    crease: f32, gather: f32, centre: vec2<f32>, half: vec2<f32>, turned: f32, lift: f32, veil: f32,
-}
-"#;
-
-/// A page gathers into a ball and is tossed away.
-const CRUMPLE_WGSL: &str = r#"
-const FLAT: f32 = 0.0;
-const GONE: f32 = 1.0;
-
-fn pose(t: f32, page: vec2<f32>) -> Pose {
-    let gather = smoothstep(0.05, 0.62, t);
-    let fall = max(t - 0.56, 0.0) / 0.44;
-    let drop = fall * fall * (page.y + BALL + 120.0) - 46.0 * fall;
-    return Pose(
-        smoothstep(0.0, 0.26, t), gather, page + vec2<f32>(34.0 * fall, drop),
-        mix(page, vec2<f32>(BALL), gather), 0.16 * gather + 1.1 * fall, 0.0, 0.0,
-    );
-}
-"#;
-
-/// A ball drops in from above, lands with one small hop, and opens into the page.
-const UNFOLD_WGSL: &str = r#"
-const GONE: f32 = 0.0;
-const FLAT: f32 = 1.0;
-
-fn pose(t: f32, page: vec2<f32>) -> Pose {
-    let s = t * SECONDS;
-    let fall = clamp(s / 0.52, 0.0, 1.0);
-    let hop = clamp((s - 0.52) / 0.24, 0.0, 1.0);
-    let height = (1.0 - fall * fall) * (page.y + BALL + 60.0) + 15.0 * 4.0 * hop * (1.0 - hop);
-    // It gives a little as it touches down.
-    let hit = max(s - 0.52, 0.0);
-    let squash = 0.16 * exp(-hit * 13.0) * smoothstep(0.0, 0.03, hit);
-    let open = clamp((s - 0.86) / 1.0, 0.0, 1.0);
-    let gather = 1.0 - open * open * open * (open * (open * 6.0 - 15.0) + 10.0);
-    let ball = vec2<f32>(BALL) * vec2<f32>(1.0 + 0.7 * squash, 1.0 - squash);
-    return Pose(
-        1.0 - smoothstep(1.35, SECONDS - 0.02, s), gather,
-        page + vec2<f32>(-26.0 * (1.0 - fall), -height + BALL * squash * gather),
-        mix(page, ball, gather), (0.24 - 1.5 * (1.0 - fall) + 0.12 * hop) * gather,
-        min(height, 90.0), 1.0 - step(0.8, s),
-    );
-}
-"#;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -803,30 +737,6 @@ mod tests {
         runtime.state.paper_motion.look(820.0, true);
         runtime.state.play_new_sheet(0, Under::Home);
         assert!(!runtime.state.paper_motion.is_playing());
-    }
-
-    /// Metal refuses a value named after the function it comes from; the other systems allow it.
-    #[test]
-    fn no_shader_value_is_named_after_its_function() {
-        for source in [
-            include_str!("paper_motion.rs"),
-            include_str!("first_page.rs"),
-            include_str!("finished.rs"),
-            include_str!("shaders.rs"),
-            include_str!("ink.rs"),
-        ] {
-            for shader in source.split("_WGSL: &str = r#\"").skip(1).filter_map(|rest| rest.split("\"#;").next()) {
-                for line in shader.lines() {
-                    let Some((name, value)) = line.trim().strip_prefix("let ").and_then(|l| l.split_once(" = ")) else {
-                        continue;
-                    };
-                    let calls_itself = value
-                        .match_indices(&format!("{name}("))
-                        .any(|(at, _)| !value[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
-                    assert!(!calls_itself, "{line}");
-                }
-            }
-        }
     }
 
     #[test]

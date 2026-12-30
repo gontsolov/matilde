@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use rune::{Color, Cursor, Cx, El, FileDialogOptions, Tx, col, el, text};
+use rune::{Color, Cursor, El, FileDialogOptions, Tx, col, el, text};
 
 use crate::model::{Screen, State};
 use crate::prefs;
@@ -173,7 +173,7 @@ impl State {
 
 /// The calm first-launch screen: a sheet of paper with the name written on it and Start
 /// writing. Another folder is offered only when the one in use can't be opened.
-pub fn welcome_view(s: &State, cx: &Cx<State>, p: Paper, dark: bool) -> El {
+pub fn welcome_view(s: &State, p: Paper, dark: bool) -> El {
     let drag_bar = el().key("welcome-drag").w_full().h(42.0).window_drag().absolute(0.0, 0.0);
     let line = text("The writing is yours.")
         .font(serif(21.0, 400.0, 29.0).italic())
@@ -212,22 +212,13 @@ pub fn welcome_view(s: &State, cx: &Cx<State>, p: Paper, dark: bool) -> El {
         .child(first_page::start_appears(s, begin));
 
     let desk = if dark { Color::srgb_u8(22, 22, 23) } else { Color::srgb_u8(231, 226, 215) };
-    let sheet = el()
-        .w_full()
-        .h_full()
-        .child(crate::shaders::paper_surface(
-            "welcome-paper",
-            p.bg,
-            p.preset,
-            false,
-        ))
-        .child(body);
+    let surface = crate::shaders::paper_surface("welcome-paper", p.bg, p.preset, false);
     el()
         .key("welcome-stage")
         .w_full()
         .h_full()
         .fill(if s.is_see_through() { Color::TRANSPARENT } else { desk })
-        .child(first_page::unfold(s, cx, sheet, p, dark))
+        .child(first_page::unfold(s, surface, body, p))
         .child(drag_bar)
 }
 
@@ -235,7 +226,6 @@ pub fn welcome_view(s: &State, cx: &Cx<State>, p: Paper, dark: bool) -> El {
 pub fn scene(dark: bool) -> State {
     let mut state = welcome_state();
     state.theme_override = Some(dark);
-    state.first_page.start_now();
     state
 }
 

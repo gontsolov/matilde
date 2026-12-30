@@ -39,6 +39,7 @@ mod model;
 mod note_links;
 mod outline;
 mod paper_motion;
+mod paper_sheet;
 mod proof;
 mod prefs;
 mod ribbon;
@@ -334,7 +335,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     s.paper_motion.look(cx.window_size().1, cx.is_reduced_motion());
     let content = match s.screen {
-        Screen::Welcome => welcome::welcome_view(s, cx, p, dark),
+        Screen::Welcome => welcome::welcome_view(s, p, dark),
         Screen::Home => home_view(s, cx, p),
         Screen::Editor if !s.notes.is_empty() => editor_view(s, cx, p),
         Screen::Editor => home_view(s, cx, p),
@@ -4261,6 +4262,9 @@ fn main() {
     if !is_tooling_run() {
         slip::install_live();
         let mut state = State::launch();
+        if state.screen == Screen::Welcome {
+            app = app.compositor(paper_sheet::Stage::default());
+        }
         if state.begin_see_through() {
             app = app.transparent(true).on_window(|native| {
                 windows::attach(windows::MAIN, native);
@@ -4268,6 +4272,8 @@ fn main() {
             });
         }
         LAUNCHED.set(Some(state));
+    } else {
+        app = app.compositor(paper_sheet::Stage::default());
     }
     app.run();
 }

@@ -1,4 +1,4 @@
-//! The first minutes with Matilde: a ball of paper drops in and opens into a sheet, the name is
+//! The first minutes with Matilde: a ball of paper appears and opens into a sheet, the name is
 //! written on it, and the first page asks one question. The answer is a real note. Once there is something to read, one
 //! prepared comment shows how Matilde replies, and the page is finished with the seal.
 //!
@@ -18,7 +18,7 @@ use crate::comments::{self, MarginKey};
 use crate::keep_going;
 use crate::markdown::StyledMarkdown;
 use crate::model::{Note, Screen, State};
-use crate::paper_motion::{self, UNFOLD_SECONDS};
+use crate::paper_sheet;
 use crate::theme::{Paper, serif, ui_font};
 use crate::ui;
 use crate::windows;
@@ -37,10 +37,10 @@ const OFFERED: &str = "firstPage";
 // When each part of the welcome begins, in seconds after the window is first drawn.
 /// How long the opening waits for the graphics card to be ready for the paper.
 const PATIENCE: f64 = 2.0;
-const NAME_AT: f64 = 1.8;
+const NAME_AT: f64 = 1.75;
 const NAME_SECONDS: f32 = 1.5;
-const LINE_AT: f64 = 3.0;
-const START_AT: f64 = 3.4;
+const LINE_AT: f64 = 2.85;
+const START_AT: f64 = 3.25;
 
 /// Matilde answers once there is something to read and the writer has stopped for a moment.
 const ENOUGH_WORDS: usize = 5;
@@ -64,7 +64,6 @@ struct Arrival {
     landed: bool,
     /// The window shows what is behind it until the sheet lies flat.
     see_through: bool,
-    sheet: Live<f32>,
     name: Live<f32>,
     line: Live<f32>,
     start: Live<f32>,
@@ -97,7 +96,6 @@ impl Default for FirstPage {
                 started: None,
                 landed: false,
                 see_through: false,
-                sheet: Live::new(0.0),
                 name: Live::new(0.0),
                 line: Live::new(0.0),
                 start: Live::new(0.0),
@@ -111,7 +109,7 @@ impl Default for FirstPage {
 impl Arrival {
     /// Everything in place at once.
     fn stand(&mut self) {
-        for part in [&self.sheet, &self.name, &self.line, &self.start] {
+        for part in [&self.name, &self.line, &self.start] {
             part.snap(1.0);
         }
         self.landed = true;
@@ -119,9 +117,14 @@ impl Arrival {
 }
 
 impl FirstPage {
-    /// For pictures, which draw the paper straight away.
-    pub fn start_now(&mut self) {
+    /// The graphics card has everything it needs for the paper.
+    pub fn paper_is_ready(&self) {
         self.arrival.ready.set(true);
+    }
+
+    /// Seconds since the ball appeared, while there is paper to draw.
+    pub fn paper_time(&self, now: f64) -> Option<f64> {
+        self.arrival.started.map(|started| now - started)
     }
 
     /// Someone who has written here before: no opening, and a way to their folder.
@@ -238,7 +241,13 @@ fn arrive(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at_key(WAKE, now + 0.008);
         return false;
     }
+    let smooth = arrival.started.is_none_or(|started| paper_sheet::is_over(now - started));
     if arrival.landed && arrival.start.get() == 1.0 {
+        if !smooth {
+            tx.wake_at_key(WAKE, now + 0.2);
+        } else if arrival.started.take().is_some() {
+            return true;
+        }
         return false;
     }
     if still {
@@ -246,14 +255,19 @@ fn arrive(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return true;
     }
     let waiting = *arrival.waiting.get_or_insert(now);
-    if arrival.started.is_none() && !arrival.ready.get() && now < waiting + PATIENCE {
-        tx.wake_at_key(WAKE, now + 0.016);
-        return false;
+    if arrival.started.is_none() && !arrival.ready.get() {
+        if now < waiting + PATIENCE {
+            tx.wake_at_key(WAKE, now + 0.016);
+            return false;
+        }
+        // Without the paper there is nothing to wait for.
+        arrival.stand();
+        return true;
     }
     let started = *arrival.started.get_or_insert(now);
     let mut next = None;
     for (at, part) in
-        [(0.0, &arrival.sheet), (NAME_AT, &arrival.name), (LINE_AT, &arrival.line), (START_AT, &arrival.start)]
+        [(NAME_AT, &arrival.name), (LINE_AT, &arrival.line), (START_AT, &arrival.start)]
     {
         if now >= started + at {
             if part.get() != 1.0 {
@@ -263,7 +277,7 @@ fn arrive(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             next = Some(started + at);
         }
     }
-    let land = started + UNFOLD_SECONDS;
+    let land = started + paper_sheet::FLAT;
     let mut redraw = false;
     if !arrival.landed {
         if now >= land {
@@ -279,17 +293,26 @@ fn arrive(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     redraw
 }
 
-/// The welcome screen's paper, dropping in as a ball and opening with everything on it.
-pub fn unfold(s: &State, cx: &Cx<State>, content: El, p: Paper, dark: bool) -> El {
+/// The welcome screen's paper, appearing as a ball and opening under the words written on it.
+pub fn unfold(s: &State, surface: El, words: El, p: Paper) -> El {
     let arrival = &s.first_page.arrival;
     arrival.drawn.set(true);
-    arrival.ready.set(arrival.ready.get() || !cx.shader_status(&paper_motion::UNFOLD).is_pending());
-    let sheet = el().key("welcome-sheet").w_full().h_full().absolute(0.0, 0.0).child(content);
+    let mut sheet = el().key("welcome-sheet").w_full().h_full().absolute(0.0, 0.0);
     if arrival.landed {
-        sheet
-    } else {
-        sheet.fill(p.bg).shader(paper_motion::unfolded(&arrival.sheet, dark))
+        sheet = sheet.child(surface);
     }
+    if !arrival.landed || arrival.started.is_some() {
+        sheet = sheet.child(
+            rune::effect(paper_sheet::SLOT)
+                .key("welcome-paper-ball")
+                .effect_data([p.bg.r, p.bg.g, p.bg.b, 1.0])
+                .w_full()
+                .h_full()
+                .absolute(0.0, 0.0)
+                .inert(),
+        );
+    }
+    sheet.child(words)
 }
 
 /// The name, written in ink that spreads into the paper and dries.
@@ -512,7 +535,7 @@ pub fn note_scene(dark: bool) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Key, KeyEvent, Mods, Runtime, ShaderStatus};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
     use std::path::Path;
 
     const FRAME: f64 = 1.0 / 60.0;
@@ -526,7 +549,7 @@ mod tests {
         let mut runtime = Runtime::new(state, crate::view, (1240.0, 820.0), env);
         runtime.set_system_reduced_motion(still);
         runtime.poll = Some(crate::model::poll_state);
-        runtime.set_shader_status(&paper_motion::UNFOLD, ShaderStatus::Ready);
+        runtime.state.first_page.paper_is_ready();
         runtime.frame(0.0);
         runtime
     }
@@ -538,7 +561,7 @@ mod tests {
     }
 
     fn begin(runtime: &mut Runtime<State>) {
-        run(runtime, 4.5);
+        run(runtime, 5.0);
         press(runtime, "welcome-body", "Start writing");
         run(runtime, 0.6);
     }
@@ -667,13 +690,15 @@ mod tests {
     fn the_welcome_comes_together_once_and_stands_at_once_under_reduce_motion() {
         let temp = tempfile::tempdir().unwrap();
         let mut runtime = launched(temp.path(), false);
-        assert!(runtime.state.first_page.arrival.sheet.get() < 1.0);
         run(&mut runtime, 1.5);
         assert!(!runtime.state.first_page.arrival.landed);
         assert_eq!(runtime.state.first_page.arrival.start.get(), 0.0);
-        run(&mut runtime, 2.5);
+        run(&mut runtime, 2.4);
         assert!(runtime.state.first_page.arrival.landed);
         assert_eq!(runtime.state.first_page.arrival.start.get(), 1.0);
+        assert!(runtime.presented("welcome-paper-ball").is_some(), "the last creases ease out under the words");
+        run(&mut runtime, 1.6);
+        assert!(runtime.presented("welcome-paper-ball").is_none());
         let mut runtime = launched(temp.path(), true);
         run(&mut runtime, 0.05);
         assert!(runtime.state.first_page.arrival.landed);
@@ -692,7 +717,7 @@ mod tests {
         let (_temp, mut runtime) = opening(false);
         run(&mut runtime, 1.0);
         assert!(runtime.state.is_see_through());
-        run(&mut runtime, 1.5);
+        run(&mut runtime, 2.2);
         assert!(!runtime.state.first_page.arrival.see_through);
 
         // Return starts writing at once, and the page is never see-through.
@@ -712,12 +737,13 @@ mod tests {
     fn the_ball_waits_until_it_can_be_drawn_but_not_forever() {
         let temp = tempfile::tempdir().unwrap();
         let mut runtime = launched(temp.path(), false);
-        runtime.set_shader_status(&paper_motion::UNFOLD, ShaderStatus::Pending);
         runtime.state.first_page.arrival.ready.set(false);
         run(&mut runtime, 1.0);
         assert!(runtime.state.first_page.arrival.started.is_none());
+        assert_eq!(runtime.state.first_page.arrival.start.get(), 0.0);
         run(&mut runtime, 1.2);
-        assert!(runtime.state.first_page.arrival.started.is_some());
+        assert!(runtime.state.first_page.arrival.landed);
+        assert_eq!(runtime.state.first_page.arrival.start.get(), 1.0);
     }
 
     #[test]
