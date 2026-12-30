@@ -19,6 +19,8 @@ struct Film {
     theme: Option<String>,
     /// Seeds the focus that a scene opens with: "body-end", "body-start" or "title".
     focus: Option<String>,
+    /// Blank lines above the writing, so a short note sits in the film's house margins.
+    lead: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -45,19 +47,26 @@ pub(crate) fn scene() -> State {
         _ => Screen::Editor,
     };
     s.theme_override = Some(film.theme.as_deref() == Some("dark"));
+    let active = film.active.min(film.notes.len().saturating_sub(1));
+    let lead = film.lead.unwrap_or(0).min(6) as usize;
     s.notes = film
         .notes
         .into_iter()
         .enumerate()
         .map(|(id, note)| {
-            let mut made = film_note(id, &note.title, &note.goal, &note.body, &note.folder);
+            let body = if id == active && lead > 0 {
+                format!("{}{}", "\n".repeat(lead * 2), note.body)
+            } else {
+                note.body
+            };
+            let mut made = film_note(id, &note.title, &note.goal, &body, &note.folder);
             if let Some(edited) = note.edited {
                 made.edited = edited;
             }
             made
         })
         .collect();
-    s.active = film.active.min(s.notes.len().saturating_sub(1));
+    s.active = active;
     s.next_id = s.notes.len();
     s.folders = vec![String::new()];
     for folder in s.notes.iter().map(|note| note.folder.clone()) {

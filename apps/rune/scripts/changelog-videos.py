@@ -69,6 +69,9 @@ RAW_SCALE = 2  # film the app at 2x, then crop and sample down to 1080 for crisp
 VIEW = (390, 90, 720, 720)  # x, y, side, side in window points: the writing page, no chrome
 OPENING_MIN = 0.9   # the first action can start after about a second of still opening beat
 ACTION_MAX = 6.2    # everything settles by here, leaving about two seconds of calm hold
+LOOP_DISSOLVE = 0.4  # final soft dissolve back to the opening frame for a quiet loop
+MIN_SIDE_MARGIN = 54  # px: the writing page's left margin in the 1080 square
+SPACE_ABOVE_CAPTION = 862  # px: the area the subject is centred in, above the caption
 
 # Matilde's light Paper palette (apps/rune/src/theme.rs: Paper::of(false)).
 PAPER = (249, 246, 239)
@@ -85,7 +88,7 @@ WORDMARK_TRACK = 1.7  # extra letter spacing, quiet and small
 WORDMARK = "Matilde"
 
 SCRIPT_KEYS = {"title", "description", "caption", "now", "poster_at", "scene", "pointer", "actions"}
-SCENE_KEYS = {"screen", "active", "notes"}
+SCENE_KEYS = {"screen", "active", "notes", "lead"}
 NOTE_KEYS = {"title", "goal", "body", "folder", "edited"}
 POINTER_KEYS = {"start"}
 ACTION_KEYS = {
@@ -206,6 +209,8 @@ def validate(video: Video, script: dict) -> None:
             fail(video, f"note {index} has {', '.join(sorted(extra))}")
     if "active" in scene and (not isinstance(scene["active"], int) or not 0 <= scene["active"] < len(notes)):
         fail(video, "scene.active must point at one of the notes")
+    if "lead" in scene and (not isinstance(scene["lead"], int) or not 0 <= scene["lead"] <= 6):
+        fail(video, "scene.lead must be the number of blank lines above the writing (0 to 6)")
 
     pointer = script.get("pointer")
     if pointer is not None:
@@ -495,13 +500,8 @@ def window_to_film(x: float, y: float) -> tuple[float, float]:
     return ((x - vx) * SIZE / side, (y - vy) * SIZE / side)
 
 
-def compose_frame(
-    raw_frame: Path,
-    timeline: Timeline,
-    t: float,
-    pointer: dict,
-    static_overlay: Image.Image,
-) -> Image.Image:
+def base_frame(raw_frame: Path, timeline: Timeline, t: float, pointer: dict) -> Image.Image:
+    """The app page cropped to the house square, with the quiet pointer; no caption or wordmark."""
     vx, vy, side, _ = VIEW
     raw = Image.open(raw_frame).convert("RGB")
     left, top, span = vx * RAW_SCALE, vy * RAW_SCALE, side * RAW_SCALE
@@ -512,8 +512,83 @@ def compose_frame(
     pad = pointer["pad"]
     # Off the paper (outside the crop) the sprite simply falls outside the frame.
     frame.alpha_composite(sprite, (int(round(px - pad)), int(round(py - pad))))
+    return frame
+
+
+def finish_frame(base: Image.Image, static_overlay: Image.Image) -> Image.Image:
+    frame = base.copy()
     frame.alpha_composite(static_overlay)
     return frame.convert("RGB")
+
+
+def compose_frame(
+    raw_frame: Path,
+    timeline: Timeline,
+    t: float,
+    pointer: dict,
+    static_overlay: Image.Image,
+) -> Image.Image:
+    return finish_frame(base_frame(raw_frame, timeline, t, pointer), static_overlay)
+
+
+def ink_bounds(frame: Image.Image) -> tuple[int, int, int, int]:
+    """The box of writing, seal, links and menus on the paper; the paper itself and the pointer are light."""
+    gray = frame.convert("L").point(lambda v: 255 if v < 210 else 0)
+    box = gray.getbbox()
+    if box is None:
+        raise SystemExit("changelog-videos: the film frame has no visible subject")
+    return box
+
+
+def check_composition(frames: list[Path], timeline: Timeline, pointer: dict) -> None:
+    """Enforce the house composition: a still page, a generous top margin and a centred subject."""
+    dissolve_frame = int(round((DURATION - LOOP_DISSOLVE) * FPS))
+    hold_index = max(0, dissolve_frame - 1)
+    samples = sorted(set([0, hold_index] + list(range(0, dissolve_frame, 8))))
+    tops: list[tuple[int, int]] = []
+    for index in samples:
+        frame = base_frame(frames[index], timeline, index / FPS, pointer)
+        _, y0, _, _ = ink_bounds(frame)
+        tops.append((index, y0))
+    low = min(y for _, y in tops)
+    high = max(y for _, y in tops)
+    if low < MIN_SIDE_MARGIN:
+        raise SystemExit(
+            f"changelog-videos: frame {tops[0][0]} has its first ink {low}px from the top, inside the "
+            f"{MIN_SIDE_MARGIN}px side margin; the house format wants a top margin at least that large"
+        )
+    if high - low > 2:
+        raise SystemExit(
+            f"changelog-videos: the page moves during the film (first ink from {low}px to {high}px); "
+            "keep the page still (shorten the sample or reduce the action)"
+        )
+    # Side margins are measured on the settled opening and hold frames; a seal held above the page
+    # may lean a few pixels wider for a moment while it falls.
+    hold = base_frame(frames[hold_index], timeline, hold_index / FPS, pointer)
+    opening = base_frame(frames[0], timeline, 0.0, pointer)
+    for label, frame in (("opening", opening), ("hold", hold)):
+        x0, _, x1, _ = ink_bounds(frame)
+        if x0 < MIN_SIDE_MARGIN - 2:
+            raise SystemExit(
+                f"changelog-videos: the {label} writing reaches {x0}px from the left, inside the {MIN_SIDE_MARGIN}px side margin"
+            )
+        if x1 > SIZE - MIN_SIDE_MARGIN + 2:
+            raise SystemExit(
+                f"changelog-videos: the {label} writing reaches {SIZE - x1}px from the right, inside the {MIN_SIDE_MARGIN}px side margin"
+            )
+    _, y0, _, y1 = ink_bounds(hold)
+    if y1 > SPACE_ABOVE_CAPTION:
+        raise SystemExit(
+            f"changelog-videos: the subject ends at {y1}px, under the caption area (keep it above {SPACE_ABOVE_CAPTION}px)"
+        )
+    centre = (y0 + y1) / 2
+    middle = SPACE_ABOVE_CAPTION / 2
+    if abs(centre - middle) > 0.18 * SPACE_ABOVE_CAPTION:
+        side = "high" if centre < middle else "low"
+        raise SystemExit(
+            f"changelog-videos: the subject sits too {side} above the caption "
+            f"(its centre is {centre:.0f}px; aim near {middle:.0f}px using scene.lead or a shorter sample)"
+        )
 
 
 def render_run(binary: Path, video: Video, script: dict, timeline: Timeline, frames_dir: Path) -> list[Path]:
@@ -558,9 +633,12 @@ def render_run(binary: Path, video: Video, script: dict, timeline: Timeline, fra
 def encode(frames: list[Path], video: Video, script: dict, timeline: Timeline, destination: Path) -> None:
     pointer = make_pointer()
     static = overlay_static(caption_overlay(script["caption"]), wordmark_overlay())
+    check_composition(frames, timeline, pointer)
     destination.parent.mkdir(parents=True, exist_ok=True)
     poster_path = destination.with_name("poster.png")
     poster_index = min(FRAMES - 1, max(0, int(round(float(script.get("poster_at", 7.0)) * FPS))))
+    dissolve_start = DURATION - LOOP_DISSOLVE
+    opening = None
     tmp_video = destination.with_suffix(".tmp.mp4")
     command = [
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
@@ -574,7 +652,14 @@ def encode(frames: list[Path], video: Video, script: dict, timeline: Timeline, d
     ffmpeg = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         for index, frame_path in enumerate(frames):
-            frame = compose_frame(frame_path, timeline, index / FPS, pointer, static)
+            t = index / FPS
+            base = base_frame(frame_path, timeline, t, pointer)
+            if t >= dissolve_start - 1e-9:
+                if opening is None:
+                    opening = base_frame(frames[0], timeline, 0.0, pointer)
+                p = smoothstep((t - dissolve_start) / max(LOOP_DISSOLVE - 1 / FPS, 1e-9))
+                base = Image.blend(base, opening, min(1.0, max(0.0, p)))
+            frame = finish_frame(base, static)
             ffmpeg.stdin.write(frame.tobytes())
             if index == poster_index:
                 # A palette PNG keeps the poster small without touching its quiet colours.
@@ -639,9 +724,15 @@ def render_stills(
         produced = sorted(frames_dir.glob("frame_*.png"))
         pointer = make_pointer()
         static = overlay_static(caption_overlay(script["caption"]), wordmark_overlay())
+        dissolve_start = DURATION - LOOP_DISSOLVE
         for t in times:
             index = min(len(produced) - 1, max(0, int(round(t * FPS))))
-            frame = compose_frame(produced[index], timeline, t, pointer, static)
+            base = base_frame(produced[index], timeline, t, pointer)
+            if t >= dissolve_start - 1e-9:
+                opening = base_frame(produced[0], timeline, 0.0, pointer)
+                p = smoothstep((t - dissolve_start) / max(LOOP_DISSOLVE - 1 / FPS, 1e-9))
+                base = Image.blend(base, opening, min(1.0, max(0.0, p)))
+            frame = finish_frame(base, static)
             path = out_dir / f"{video.version}-{video.name}-{t:.2f}.png"
             frame.save(path)
             print(f"  still {path}")

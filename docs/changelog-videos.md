@@ -18,8 +18,12 @@ options):
 - **The writing page only**: a fixed 720-point square crop of the 1240 × 820 window (x 390, y 90),
   shown at 1080 × 1080. No sidebar, toolbar, traffic lights or window frame unless that is the
   feature.
-- **The same three beats**: a still opening beat (about 1 s), the one action (about 5 s), and a
-  calm hold (about 2 s) that settles close to the opening for a quiet loop. Actions start no
+- **A still, generous page**: the page never scrolls during a film; the top margin is at least the
+  54 px side margin, the writing never enters the side margin, and the subject sits near the middle
+  of the space above the caption (its centre within 18% of that space's centre). The pipeline
+  measures the rendered frames and rejects a film that breaks any of these.
+- **The same beats**: a still opening beat (about 1 s), the one action (about 5 s), a calm hold,
+  and a final 0.4 s soft dissolve back to the opening frame for a quiet loop. Actions start no
   earlier than 0.9 s and finish by 6.2 s.
 - **The same text, always visible from the first frame**: one short Newsreader Italic caption at
   y 906 and a very small, quiet "Matilde" wordmark at y 1030. No other text, no version numbers.
@@ -89,13 +93,15 @@ A film is a small JSON file. The reference films are
 | `description` | One sentence about what happens; kept for notes and review. |
 | `caption` | Required. One short line (at most 70 characters, no numbers, no version numbers) shown under the action in Newsreader. |
 | `now` | Fixed date (ISO 8601) so the seal's date and relative labels never change the output from one day to the next. |
-| `poster_at` | Which second of the film becomes `poster.png` (default 7.0, during the hold). |
-| `scene` | The sample state: `screen` must be `editor`, `active` note index, and `notes` with `title`, `goal`, `body`, optional `folder` and `edited`. |
+| `poster_at` | Which second of the film becomes `poster.png` (default 7.0, during the hold). Pick a frame that shows the feature at rest. |
+| `scene` | The sample state: `screen` must be `editor`, `active` note index, and `notes` with `title`, `goal`, `body`, optional `folder` and `edited`. Optional `lead` (0 to 6 blank lines above the writing) places a short sample in the house margins; the composition check still enforces the measure. |
 | `pointer.start` | Where the quiet pointer begins, in window points. Put it outside the crop to keep it out of the opening beat; omit `pointer` for no pointer. |
 | `actions` | Timed actions in window points: `move` (`to`, `dur`), `click` (`hold`), `type` (`text`, `every`, `jitter`), `key` (such as `Enter` or `cmd+k`), `menu` (a menu id such as `file-finish`, which runs the real menu action with no menu on screen) and `pause` (`dur`). Every action has an `at` in seconds. |
 
 Unknown keys, a caption or action that breaks the house format, actions inside the opening beat
-or past 6.2 s, and timings that overlap typing all fail the pipeline before rendering. Typing is
+or past 6.2 s, timings that overlap typing, and a rendered film whose page moves, whose top or side
+margin is too small, or whose subject sits too far from the middle all fail the pipeline before
+they are written. Typing is
 deterministic but human: `every` is the average gap, `jitter` varies each key by a fixed seeded
 fraction, with small breaths after punctuation. Pointer movement eases with a smooth curve.
 
@@ -107,14 +113,18 @@ releases come before beta notes, and newer versions first within each line. Beta
 small, quiet **Beta** label in the list and on the open note. Mac anchors stay `#v0.3.6`; beta
 anchors are `#beta-0.1.4`.
 
-An entry's films sit one below the other in entry order. They autoplay muted, loop and play
-inline with a poster and their `video-alt` sentence, but only the one in view plays; with
-`prefers-reduced-motion` only the poster shows. Beta notes stay out of the Mac and iPhone apps'
-What's New, Sparkle's update dialog and the GitHub release notes, which read `changelog/` only.
+An entry's opening paragraph comes first, then its films one below the other in entry order, then
+the rest of the text. An entry without an opening paragraph puts the films after its first
+section. They autoplay muted, loop and play inline with a poster and their `video-alt` sentence,
+but only the one in view plays; with `prefers-reduced-motion` only the poster shows. Beta notes
+stay out of the Mac and iPhone apps' What's New, Sparkle's update dialog and the GitHub release
+notes, which read `changelog/` only.
 
 ## Why the real app
 
 The window is Matilde Beta itself (`--scene film`, `--script`), so text shaping, spacing, hover
-cards, the seal press and its pen line are the real ones. The `film` scene and the fixed clock
+cards, the seal press and its pen line are the real ones. The finished-seal film lets the seal
+land below the last line and stay there; the final dissolve returns the page to its opening state,
+so the loop never cuts from a seal to a bare page. The `film` scene and the fixed clock
 (`apps/rune/src/film.rs`) exist only for headless tooling: normal launches never read the film
 script and behave exactly as before.

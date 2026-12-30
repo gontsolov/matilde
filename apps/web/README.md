@@ -38,9 +38,10 @@ pnpm run preview    # the built site through the Worker (wrangler dev, http://lo
   `film.mp4` and `poster.png` under `public/videos/<folder>/<name>/`, where `<folder>` is the
   version for a Mac release and `beta-<version>` for a beta note (for example `beta-0.1.4`).
   `ChangelogVideo.astro` plays them square, muted, loop and playsinline with a poster and text
-  alternative; only the film in view plays, and under `prefers-reduced-motion` only the poster
-  shows. The house format and renderer are in [docs/changelog-videos.md](../../docs/changelog-videos.md)
-  and `apps/rune/scripts/changelog-videos.py`.
+  alternative; the entry's opening paragraph comes first, then the films, then the rest (without
+  an opening paragraph, the films follow the first section). Only the film in view plays, and
+  under `prefers-reduced-motion` only the poster shows. The house format and renderer are in
+  [docs/changelog-videos.md](../../docs/changelog-videos.md) and `apps/rune/scripts/changelog-videos.py`.
 - `/r` and `/r/<shareId>` (`src/pages/r.astro`, built as `dist/r.html` and served by the Worker for both paths) are the
   reader for shared notes ("Margin Links", [docs/margin-links.md](../../docs/margin-links.md)). The page decrypts the
   note in the browser with the key in the URL fragment (`src/lib/reader/crypto.ts`), renders it in the paper palette

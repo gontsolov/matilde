@@ -11,10 +11,17 @@
 import { render } from "astro:content";
 import ChangelogVideo from "./ChangelogVideo.astro";
 import { anchor, changelogEntries, entryVideos, isBeta, longDate, shortDate, versionLabel, videoFolder } from "../lib/changelog";
+import { blockHtml, parseChangelogBody, splitBody } from "../lib/changelog-body";
 import { noScriptStyles } from "../lib/changelog-order";
 
 const all = await changelogEntries();
-const pages = await Promise.all(all.map(async (release) => ({ release, Content: (await render(release)).Content })));
+const pages = await Promise.all(
+  all.map(async (release) => {
+    const videos = entryVideos(release);
+    const body = videos.length ? splitBody(parseChangelogBody(release.body ?? "")) : null;
+    return { release, Content: (await render(release)).Content, videos, body };
+  }),
+);
 // Without the script, the sidebar row of the linked entry (:target) is the selected one.
 const targetStyles = noScriptStyles(all.map((release) => anchor(release)));
 const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans shadow-[0_2px_6px_rgb(0_0_0/0.04)]";
@@ -63,7 +70,7 @@ const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans s
 
   <div class="cl-pages min-w-0 flex-1 lg:min-h-[47rem]">
     {
-      pages.map(({ release, Content }) => (
+      pages.map(({ release, Content, videos, body }) => (
         <article
           id={anchor(release)}
           class="cl-page grid scroll-mt-6 gap-6 px-7 pb-12 pt-11 sm:px-10 md:grid-cols-[minmax(0,1fr)_17rem] md:gap-10 lg:pl-12 lg:pt-14"
@@ -79,12 +86,26 @@ const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans s
                 <time datetime={release.data.date.toISOString().slice(0, 10)}>{longDate(release.data.date)}</time>
               </span>
             </p>
-            {entryVideos(release).map((video, _index, videos) => (
-              <ChangelogVideo folder={videoFolder(release)} name={video.name} alt={video.alt} autoplay={videos.length === 1} />
-            ))}
-            <div class="cl-body mt-6 text-[17px] leading-[1.6] sm:text-[18px]">
-              <Content />
-            </div>
+            {videos.length ? (
+              <>
+                {body?.opening && (
+                  <div class="cl-body mt-6 text-[17px] leading-[1.6] sm:text-[18px]" set:html={blockHtml(body.opening)} />
+                )}
+                {videos.map((video) => (
+                  <ChangelogVideo folder={videoFolder(release)} name={video.name} alt={video.alt} autoplay={videos.length === 1} />
+                ))}
+                {body && body.rest.length > 0 && (
+                  <div
+                    class="cl-body cl-body-rest mt-4 text-[17px] leading-[1.6] sm:text-[18px]"
+                    set:html={body.rest.map(blockHtml).join("")}
+                  />
+                )}
+              </>
+            ) : (
+              <div class="cl-body mt-6 text-[17px] leading-[1.6] sm:text-[18px]">
+                <Content />
+              </div>
+            )}
           </div>
           {release.data.matilde && (
             <aside class="md:pt-[7.2rem]" aria-label="Matilde's comment" data-md-skip>
@@ -144,6 +165,12 @@ const card = "relative rounded-[10px] border border-rule bg-card p-4 font-sans s
 
   /* The release text: paragraphs and plain bullets in the editor's Newsreader. */
   .cl-body > * + * {
+    margin-top: 1rem;
+  }
+  .cl-body + .cl-video {
+    margin-top: 1.1rem;
+  }
+  .cl-body + .cl-video + .cl-video {
     margin-top: 1rem;
   }
   .cl-body ul {

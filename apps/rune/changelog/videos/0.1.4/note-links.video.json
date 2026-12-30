@@ -38,17 +38,67 @@
         "edited": "Last week",
         "body": "Start with the onions and be patient with them."
       }
+    ],
+    "lead": 1
+  },
+  "pointer": {
+    "start": [
+      1180,
+      760
     ]
   },
-  "pointer": { "start": [1180, 760] },
   "actions": [
-    { "at": 0.9, "type": "move", "to": [700, 480], "dur": 0.8 },
-    { "at": 1.8, "type": "click" },
-    { "at": 2.1, "type": "type", "text": " The rest is in [[The", "every": 0.06, "jitter": 0.2 },
-    { "at": 4.0, "type": "move", "to": [920, 373], "dur": 0.45 },
-    { "at": 4.6, "type": "click" },
-    { "at": 4.85, "type": "type", "text": "." },
-    { "at": 5.0, "type": "move", "to": [795, 335], "dur": 0.6 },
-    { "at": 6.1, "type": "pause", "dur": 1.9 }
+    {
+      "at": 0.9,
+      "type": "move",
+      "to": [
+        700,
+        560
+      ],
+      "dur": 0.8
+    },
+    {
+      "at": 1.8,
+      "type": "click"
+    },
+    {
+      "at": 2.1,
+      "type": "type",
+      "text": " The rest is in [[The",
+      "every": 0.06,
+      "jitter": 0.2
+    },
+    {
+      "at": 4.0,
+      "type": "move",
+      "to": [
+        920,
+        429
+      ],
+      "dur": 0.45
+    },
+    {
+      "at": 4.6,
+      "type": "click"
+    },
+    {
+      "at": 4.85,
+      "type": "type",
+      "text": "."
+    },
+    {
+      "at": 5.0,
+      "type": "move",
+      "to": [
+        795,
+        391
+      ],
+      "dur": 0.6
+    },
+    {
+      "at": 6.1,
+      "type": "pause",
+      "dur": 1.9
+    }
   ]
 }
