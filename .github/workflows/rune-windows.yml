@@ -81,27 +81,33 @@ jobs:
           name: MatildeBeta-windows-${{ matrix.arch }}
           path: apps/rune/out/app
           if-no-files-found: error
-      - name: Open the app and photograph the desktop
+      - name: Open the app and photograph its window
         run: |
           $env:MATILDE_WORKSPACE = "$env:RUNNER_TEMP\notes"
           $env:MATILDE_STORE_DIRECTORY = "$env:RUNNER_TEMP\store"
           New-Item -ItemType Directory -Force $env:MATILDE_WORKSPACE, $env:MATILDE_STORE_DIRECTORY | Out-Null
-          # A bigger desktop where that is possible, without the first-run privacy page over it.
-          try { Set-DisplayResolution 1600 1000 -Force } catch { "display size unchanged" }
-          Stop-Process -Name WWAHost, UserOOBEBroker, CloudExperienceHostBroker -Force -ErrorAction SilentlyContinue
-          $app = Start-Process "out/app/Matilde Beta.exe" -PassThru
-          Start-Sleep 15
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $picture = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
-          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-          $picture.Save("$PWD\out\screenshots\desktop.png")
+          Add-Type 'using System; using System.Runtime.InteropServices; public class Native { [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr target, uint flags); }'
+          $app = Start-Process "out/app/Matilde Beta.exe" -PassThru
+          # These machines have no graphics card, so the first start is slow.
+          Start-Sleep 40
           $app.Refresh()
           if ($app.HasExited) { throw "The app closed by itself with code $($app.ExitCode)" }
-          "window: '$($app.MainWindowTitle)' $($app.MainWindowHandle)"
           if ($app.MainWindowHandle -eq 0) { throw "The app opened no window" }
+          # The window itself: Windows' own first-run pages may cover it on the desktop.
+          $picture = New-Object System.Drawing.Bitmap 1240, 820
+          $graphics = [System.Drawing.Graphics]::FromImage($picture)
+          $target = $graphics.GetHdc()
+          [Native]::PrintWindow($app.MainWindowHandle, $target, 2) | Out-Null
+          $graphics.ReleaseHdc($target)
+          $picture.Save("$PWD\out\screenshots\window.png")
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $desktop = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          [System.Drawing.Graphics]::FromImage($desktop).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $desktop.Save("$PWD\out\screenshots\desktop.png")
           Stop-Process $app
-          Get-ChildItem -Recurse $env:MATILDE_WORKSPACE | Select-Object -ExpandProperty FullName
+          $colours = foreach ($x in 100, 400, 700, 1000) { foreach ($y in 60, 200, 260, 600) { $picture.GetPixel($x, $y).ToArgb() } }
+          if (($colours | Sort-Object -Unique).Count -lt 2) { throw "The window stayed blank" }
       - name: Screenshots
         run: |
           cargo build --locked

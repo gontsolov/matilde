@@ -3330,6 +3330,7 @@ fn window_closed(s: &mut State, tx: &mut Tx) {
 /// Everything a Matilde window needs, whichever one it is.
 fn window_app(key: &str, spec: AppSpec<State>) -> App<State> {
     let created = key.to_string();
+    platform::use_app_icon();
     let app = App::new(spec)
         .titlebar(Titlebar::new(42.0).traffic_lights(16.0, 14.0))
         .on_window(move |native| windows::attach(&created, native))

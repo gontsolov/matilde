@@ -51,7 +51,6 @@ pub fn register(key: &str, handle: Option<AppHandle<State>>) {
 }
 
 pub fn attach(key: &str, native: &WindowHandle) {
-    crate::platform::dress_window(native);
     WINDOWS.with_borrow_mut(|windows| {
         if let Some(window) = windows.iter_mut().find(|window| window.key == key) {
             window.native = Some(native.clone());

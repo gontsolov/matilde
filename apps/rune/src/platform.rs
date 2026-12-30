@@ -15,6 +15,7 @@ const WINDOWS: bool = cfg!(windows);
 pub const VAULT: &str = if WINDOWS { "Credential Manager" } else { "Keychain" };
 pub const YOUR_DEVICE: &str = if WINDOWS { "your PC" } else { "your Mac" };
 pub const TRASH: &str = if WINDOWS { "Move to Recycle Bin" } else { "Move to Trash" };
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub const REVEAL: &str = if WINDOWS { "Show in File Explorer" } else { "Show in Finder" };
 
 pub fn home_dir() -> Option<PathBuf> {
@@ -213,38 +214,12 @@ pub fn trailing_room() -> f32 {
     TRAILING.get()
 }
 
-/// Give a new window the app's icon, for the taskbar and Alt+Tab. The Mac takes it from the bundle.
-#[cfg(windows)]
-#[allow(unsafe_code)]
-pub fn dress_window(native: &rune::WindowHandle) {
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON, SM_CXSMICON,
-        SendMessageW, WM_SETICON,
-    };
-    /// The icon build.rs puts in the exe.
-    const ICON: *const u16 = std::ptr::without_provenance(1);
-
-    let Ok(Some(window)) = native.with_raw_handle(|handle| match handle.as_raw() {
-        rune::raw_window_handle::RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
-        _ => None,
-    }) else {
-        return;
-    };
-    for (slot, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
-        // SAFETY: the window is alive on this thread; the shared icon belongs to the system.
-        unsafe {
-            let size = GetSystemMetrics(metric);
-            let icon = LoadImageW(GetModuleHandleW(std::ptr::null()), ICON, IMAGE_ICON, size, size, LR_SHARED);
-            if !icon.is_null() {
-                SendMessageW(window as _, WM_SETICON, slot as usize, icon as isize);
-            }
-        }
-    }
+/// Give the windows the icon build.rs puts in the exe, for the taskbar and Alt+Tab. The Mac takes
+/// it from the bundle.
+pub fn use_app_icon() {
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
 }
-
-#[cfg(not(windows))]
-pub fn dress_window(_native: &rune::WindowHandle) {}
 
 /// The friendly welcome note, in this system's words.
 pub fn welcome_text(text: &str) -> String {
