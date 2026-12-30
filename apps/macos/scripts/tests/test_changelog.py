@@ -58,6 +58,27 @@ class ChangelogTests(unittest.TestCase):
         self.assertNotIn("<body", fragment)
         self.assertIn('<strong>One</strong> thing, with a <a href="https://matilde.page">link</a>.', fragment)
 
+    def test_a_video_list_and_its_alt_texts_are_optional_front_matter(self):
+        with tempfile.TemporaryDirectory() as folder:
+            text = GOOD.replace(
+                "matilde: Hello there.\n",
+                "matilde: Hello there.\nvideo: finished-seal, note-links\nvideo-alt: A note is finished and sealed; Type two brackets to link a note.\n",
+            )
+            fields, _ = changelog.parse(self.write(folder, "1.2.3.md", text))
+        self.assertEqual(fields["video"], "finished-seal, note-links")
+        self.assertEqual(fields["video-alt"], "A note is finished and sealed; Type two brackets to link a note.")
+        bad = {
+            "1.2.3.md": GOOD.replace("matilde: Hello there.\n", "video: finished-seal\n"),
+            "1.2.4.md": GOOD.replace("version: 1.2.3", "version: 1.2.4").replace("matilde: Hello there.\n", "video: Finished Seal\nvideo-alt: A seal.\n"),
+            "1.2.5.md": GOOD.replace("version: 1.2.3", "version: 1.2.5").replace("matilde: Hello there.\n", "video-alt: A seal with no video.\n"),
+            "1.2.6.md": GOOD.replace("version: 1.2.3", "version: 1.2.6").replace("matilde: Hello there.\n", "video: finished-seal, note-links\nvideo-alt: Only one description.\n"),
+            "1.2.7.md": GOOD.replace("version: 1.2.3", "version: 1.2.7").replace("matilde: Hello there.\n", "video: finished-seal, finished-seal\nvideo-alt: One. ; Two.\n"),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in bad.items():
+                with self.subTest(name=name), self.assertRaises(changelog.ChangelogError):
+                    changelog.parse(self.write(folder, name, text))
+
     def test_rejects_bad_entries(self):
         cases = {
             "1.2.3.md": GOOD.replace("title: A small thing\n", ""),

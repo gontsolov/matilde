@@ -1,0 +1,51 @@
+{
+  "title": "Finished, with a seal",
+  "description": "A finished note receives a red seal below its last line; pressing the seal opens the note again.",
+  "caption": "Finished, with a red seal below the last line.",
+  "poster_at": 3.2,
+  "now": "2026-12-30T12:00:00Z",
+  "scene": {
+    "screen": "editor",
+    "active": 0,
+    "notes": [
+      {
+        "title": "Winter in Berlin",
+        "goal": "What the city is like once summer leaves",
+        "edited": "Just now",
+        "body": "Nobody moves to Berlin for the winter. You arrive in June, when the canals are full of swimmers and the light refuses to leave, and you assume this is what it will always be like.\n\nThen the first cold morning comes, and the city shows you its other face. The light goes at four, the trams glow, and nobody is performing summer for you.\n\nI know how this one ends: with the windows open, and the whole house listening to the same song."
+      },
+      {
+        "title": "Letter to Mira",
+        "goal": "A letter about the flat in winter",
+        "edited": "2 hours ago",
+        "body": "You asked what the flat smells like. Mostly coffee, a little rain."
+      },
+      {
+        "title": "On walking slowly",
+        "goal": "An essay on taking the long way home",
+        "edited": "Yesterday",
+        "body": "Nobody overtakes you on purpose. It only feels that way."
+      },
+      {
+        "title": "Things my father repaired",
+        "goal": "Small repairs and what they taught me",
+        "edited": "Tuesday",
+        "body": "The radio twice, the gate once, the same chair every winter."
+      },
+      {
+        "title": "Sunday soup",
+        "goal": "A recipe and a short history",
+        "edited": "Last week",
+        "body": "Start with the onions and be patient with them."
+      }
+    ]
+  },
+  "pointer": { "start": [1180, 760] },
+  "actions": [
+    { "at": 1.1, "type": "menu", "menu": "file-finish" },
+    { "at": 4.1, "type": "move", "to": [1037, 421], "dur": 0.85 },
+    { "at": 5.0, "type": "click" },
+    { "at": 5.2, "type": "move", "to": [1180, 760], "dur": 0.7 },
+    { "at": 5.9, "type": "pause", "dur": 2.1 }
+  ]
+}

@@ -58,6 +58,12 @@ MATILDE_UPDATE_SELFTEST=1 "build/Matilde Beta.app/Contents/MacOS/Matilde Beta"
 
 It loads Sparkle, starts the updater, prints the feed URL, user agent and `canCheck`, then exits.
 
+## Changelog films
+
+The short films on matilde.page/changelog are rendered from the real beta window by
+`scripts/changelog-videos.py`; the scripts live in `changelog/videos/<version>/` and the fixed house
+format and fields are in [docs/changelog-videos.md](../../docs/changelog-videos.md).
+
 ## Beta release
 
 Before each beta, raise `version` in `Config/release.json` and add `changelog/<version>.md` here: a short, friendly entry in the format of the repo's `changelog/README.md`. The update dialog shows it, and signing fails without it.

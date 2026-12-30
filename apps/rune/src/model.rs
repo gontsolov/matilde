@@ -2085,6 +2085,13 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     redraw
 }
 
+/// A note from a film script: sample writing for headless video renders, never a workspace file.
+pub fn film_note(id: usize, title: &str, goal: &str, body: &str, folder: &str) -> Note {
+    let mut note = sample_note(id, title, goal, body, "Just now", Vec::new());
+    note.folder = folder.to_string();
+    note
+}
+
 fn sample_note(
     id: usize,
     title: &str,

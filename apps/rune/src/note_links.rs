@@ -28,7 +28,7 @@ use crate::workspace::Workspace;
 pub const MENU_TITLE: &str = "Link to Note\u{2026}";
 pub const BACK: &str = "Back to Previous Note";
 pub const GONE: &str = "That note isn\u{2019}t here anymore.";
-const OPEN_HINT: &str = if cfg!(target_os = "macos") { "⌘ click to open" } else { "Ctrl click to open" };
+const OPEN_HINT: &str = if cfg!(windows) { "Ctrl click to open" } else { "⌘ click to open" };
 const STORED: &str = "was:";
 const WAKE: WakeKey = WakeKey::new(29);
 /// The pointer rests on a link this long before its card shows.

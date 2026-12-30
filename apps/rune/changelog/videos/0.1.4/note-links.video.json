@@ -1,0 +1,54 @@
+{
+  "title": "Links between notes",
+  "description": "Typing two brackets in the last line offers the other notes; choosing one writes a link, and resting on the link shows how that note begins.",
+  "caption": "Type [[ to link to another note.",
+  "poster_at": 7.0,
+  "now": "2026-12-30T12:00:00Z",
+  "scene": {
+    "screen": "editor",
+    "active": 0,
+    "notes": [
+      {
+        "title": "Winter in Berlin",
+        "goal": "What the city is like once summer leaves",
+        "edited": "Just now",
+        "body": "Nobody moves to Berlin for the winter. You arrive in June, when the canals are full of swimmers and the light refuses to leave.\n\nThen the first cold morning comes, and the city shows you its other face. What happens after that belongs to [the second year](The%20second%20year.md), and to the friends who stayed; I told Mira most of it in [a long letter](Letter%20to%20Mira.md).\n\nI know how this one ends."
+      },
+      {
+        "title": "The second year",
+        "goal": "Notes on the winter after the first",
+        "edited": "2 hours ago",
+        "body": "The first winter is a story you tell other people. The second is yours: you know which bakery opens early, and which bridge to cross for the light.\n\nI kept a list of both."
+      },
+      {
+        "title": "Letter to Mira",
+        "goal": "A letter about the flat in winter",
+        "edited": "Yesterday",
+        "body": "Dear Mira,\n\nThe flat is cold in the mornings and warm by noon. You asked about the winter; I wrote down most of it in Postcards home."
+      },
+      {
+        "title": "On walking slowly",
+        "goal": "An essay on taking the long way home",
+        "edited": "Tuesday",
+        "body": "Nobody overtakes you on purpose. It only feels that way."
+      },
+      {
+        "title": "Sunday soup",
+        "goal": "A recipe and a short history",
+        "edited": "Last week",
+        "body": "Start with the onions and be patient with them."
+      }
+    ]
+  },
+  "pointer": { "start": [1180, 760] },
+  "actions": [
+    { "at": 0.9, "type": "move", "to": [700, 480], "dur": 0.8 },
+    { "at": 1.8, "type": "click" },
+    { "at": 2.1, "type": "type", "text": " The rest is in [[The", "every": 0.06, "jitter": 0.2 },
+    { "at": 4.0, "type": "move", "to": [920, 373], "dur": 0.45 },
+    { "at": 4.6, "type": "click" },
+    { "at": 4.85, "type": "type", "text": "." },
+    { "at": 5.0, "type": "move", "to": [795, 335], "dur": 0.6 },
+    { "at": 6.1, "type": "pause", "dur": 1.9 }
+  ]
+}

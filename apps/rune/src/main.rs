@@ -14,6 +14,7 @@ mod divider;
 mod editor_rules;
 mod exchange;
 mod feedback;
+mod film;
 mod find;
 mod finished;
 mod folders;
@@ -3824,6 +3825,7 @@ fn main() {
     let spec = AppSpec::<State> {
         init: init_state,
         scenes: &[
+            ("film", |s| *s = crate::film::scene()),
             ("home", |s| {
                 *s = State::default();
                 s.screen = Screen::Home;
