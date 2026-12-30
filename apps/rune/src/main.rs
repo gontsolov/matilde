@@ -652,6 +652,7 @@ fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> E
 
     let mut stage = col()
         .key("home-stage")
+        .transition(Transition::none())
         .grow(1.0)
         .min_w(0.0)
         .h_full()
@@ -1915,6 +1916,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .flatten();
     s.paper_motion.look_at(cx, active_note.id);
     let mut stage = el().key(stage_key)
+        .transition(Transition::none())
         .matched(format!("note-surface-{}", active_note.id))
         .grow(1.0)
         .min_w(0.0)
@@ -3441,6 +3443,7 @@ fn window_app(key: &str, spec: AppSpec<State>) -> App<State> {
         .titlebar(Titlebar::new(42.0).traffic_lights(16.0, 14.0))
         .on_window(move |native| windows::attach(&created, native))
         .on_window_pointer(assist::pointer_event)
+        .compositor(paper_sheet::Stage::default())
         .on_close(window_closed)
         .on_quit(flush_on_exit)
         .add_static_font_with(NEWSREADER_ROMAN, FontFace::new())
@@ -3838,6 +3841,7 @@ fn main() {
         let voice = args.next().unwrap_or_default();
         std::process::exit(i32::from(!voice::self_test(&voice)));
     }
+    paper_sheet::prepare();
     rune::gpu::register_wgsl_compiler();
     let spec = AppSpec::<State> {
         init: init_state,
@@ -4263,7 +4267,7 @@ fn main() {
         slip::install_live();
         let mut state = State::launch();
         if state.screen == Screen::Welcome {
-            app = app.compositor(paper_sheet::Stage::default());
+            app = app.compositor(paper_sheet::Stage::opening());
         }
         if state.begin_see_through() {
             app = app.transparent(true).on_window(|native| {
@@ -4272,8 +4276,6 @@ fn main() {
             });
         }
         LAUNCHED.set(Some(state));
-    } else {
-        app = app.compositor(paper_sheet::Stage::default());
     }
     app.run();
 }

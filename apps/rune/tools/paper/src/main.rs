@@ -37,7 +37,7 @@ fn main() {
     };
     let look = arg("--look");
     let mut s = Sheet::new(11);
-    eprintln!("{} points, {} faces", s.x.len(), s.faces.len());
+    eprintln!("{} points, {} drawn, {} faces", s.x.len(), s.drawn.len(), s.faces.len());
 
     // Two hands close around the sheet, pressing now from one side, now another, and then squeeze.
     let steps = 330;
@@ -54,6 +54,8 @@ fn main() {
             light::picture(&s, Path::new(dir).join(format!("a{f:03}.png")).as_path());
         }
     }
+    let wide = s.x.iter().map(|p| p.length()).fold(0.0, f32::max);
+    eprintln!("ball {wide:.3}, stretch {:?}", s.stretch());
     s.still();
     for _ in 0..360 {
         s.step(&Hold::Free);

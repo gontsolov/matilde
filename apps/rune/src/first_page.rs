@@ -37,10 +37,11 @@ const OFFERED: &str = "firstPage";
 // When each part of the welcome begins, in seconds after the window is first drawn.
 /// How long the opening waits for the graphics card to be ready for the paper.
 const PATIENCE: f64 = 2.0;
-const NAME_AT: f64 = 1.75;
+/// Nothing is written before the sheet lies flat.
+const NAME_AT: f64 = paper_sheet::FLAT + 0.1;
 const NAME_SECONDS: f32 = 1.5;
-const LINE_AT: f64 = 2.85;
-const START_AT: f64 = 3.25;
+const LINE_AT: f64 = NAME_AT + 1.0;
+const START_AT: f64 = NAME_AT + 1.35;
 
 /// Matilde answers once there is something to read and the writer has stopped for a moment.
 const ENOUGH_WORDS: usize = 5;

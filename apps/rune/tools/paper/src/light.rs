@@ -82,9 +82,13 @@ pub fn desk(b: &Bvh, p: Vec3, seed: &mut u32) -> f32 {
 }
 
 pub fn picture(s: &Sheet, to: &Path) {
+    // As close as the paper allows.
+    let near = s.x.iter().map(|p| (p.x.abs() / HALF[0]).max(p.y.abs())).fold(0.0, f32::max).min(1.0) * 1.1;
     let (w, h) = (620usize, 410usize);
-    let b = Bvh::new(&s.x, &s.faces);
-    let ns = normals(&s.x, &s.faces);
+    let x = s.shown(&s.x);
+    let b = Bvh::new(&x, &s.faces);
+    let ns = normals(&x, &s.faces);
+    let at_x = x;
     let px: Vec<u8> = (0..h * w)
         .into_par_iter()
         .flat_map_iter(|i| {
@@ -94,7 +98,7 @@ pub fn picture(s: &Sheet, to: &Path) {
                 let x = ((i % w) as f32 + dice(&mut seed)) / w as f32 * 2.0 - 1.0;
                 let y = 1.0 - ((i / w) as f32 + dice(&mut seed)) / h as f32 * 2.0;
                 let eye = Vec3::new(0.0, 0.0, 6.0);
-                let to = Vec3::new(x * HALF[0], y, 0.0);
+                let to = Vec3::new(x * HALF[0], y, 0.0) * near;
                 let d = (to - eye).normalize();
                 c += match b.hit(eye, d, 20.0, false) {
                     Some(hit) => {
@@ -103,7 +107,7 @@ pub fn picture(s: &Sheet, to: &Path) {
                         if n.dot(d) > 0.0 {
                             n = -n;
                         }
-                        let (seen, sky) = at(&b, &s.x, &s.faces, eye + d * hit.t, n, 8, &mut seed);
+                        let (seen, sky) = at(&b, &at_x, &s.faces, eye + d * hit.t, n, 8, &mut seed);
                         0.62 * (seen * n.dot(LAMP.normalize()).max(0.0) / LAMP.normalize().z * 0.62 + sky * 0.62 / 1.0) / 0.78
                     }
                     None => 0.16,

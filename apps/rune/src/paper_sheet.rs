@@ -1,28 +1,40 @@
-//! The sheet Matilde opens with: a ball of real paper that grows from the middle of the window and
-//! opens until it lies flat.
+//! A real sheet of paper. Matilde opens with it: a ball grows from the middle of the window and
+//! opens until it lies flat. A note moved to Trash goes the other way: its page, with the writing
+//! on it, is crumpled into a ball that shrinks away.
 //!
 //! The paper was crumpled and opened in a simulation, and its light was traced, by
-//! tools/paper; assets/paper.bin holds the key frames. This draws the sheet between them, as
-//! triangles with depth, at the effect slot the welcome puts behind its words.
+//! tools/paper; assets/paper.bin holds its poses. Each is held for a moment, like stop motion. This
+//! draws them as triangles with depth, at the effect slot the welcome and the page leave for it.
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::wgpu;
 
 use crate::model::State;
 
-/// The welcome's effect slot. Its data is the paper's colour.
+/// The paper's effect slot. Its data is the paper's colour.
 pub const SLOT: u32 = 1;
 
 /// When the sheet lies flat over the whole window, in seconds from the start.
-pub const FLAT: f64 = 2.1;
+pub const FLAT: f64 = 1.6;
 /// How long the ball takes to reach its size.
-const GROW: f64 = 0.36;
+const GROW: f64 = 0.3;
+/// New poses each second: few enough to see each one.
+const POSES: f64 = 10.0;
 /// The last creases ease out while the name is written.
-const SMOOTH: f64 = 2.6;
+const SMOOTH: f64 = 2.2;
+
+/// How long a deleted page takes to become a ball.
+const CRUSH: f64 = 0.6;
+/// The ball starts to shrink just before it is finished, so the hand never stops.
+const LEAVE: f64 = 0.5;
+/// When a deleted page is gone.
+pub const CRUMPLED: f64 = 0.8;
+/// The recorded moment at which the ball is tightest.
+const BALL: f64 = 0.16;
 
 /// Half the sheet's width; its half height is 1.
 const HALF: f32 = 1.512;
@@ -30,7 +42,12 @@ const SAMPLES: u32 = 4;
 const TARGET: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-static PAPER: &[u8] = include_bytes!("../assets/paper.bin");
+static PAPER: LazyLock<Option<Paper>> = LazyLock::new(|| Paper::read(include_bytes!("../assets/paper.bin")));
+
+/// Unpack the paper on a thread of its own while the window is still being made.
+pub fn prepare() {
+    std::thread::spawn(|| LazyLock::force(&PAPER));
+}
 
 type V3 = [f32; 3];
 
@@ -51,13 +68,15 @@ struct Key {
     pose: usize,
     turn: [f32; 4],
     place: V3,
-    /// Lamp and sky from above, then lamp and sky from below, for every point.
+    /// Lamp and sky from above, then lamp and sky from below, for every corner.
     light: Vec<[u8; 4]>,
     desk: Vec<u8>,
 }
 
 /// The recorded opening.
 struct Paper {
+    /// Which point every corner is at. Pieces of paper share no corners, so creases stay sharp.
+    corners: Vec<u16>,
     faces: Vec<[u16; 3]>,
     poses: Vec<Vec<V3>>,
     keys: Vec<Key>,
@@ -90,20 +109,18 @@ impl Paper {
         flate2::read::ZlibDecoder::new(file).read_to_end(&mut bytes).ok()?;
         let mut from = Reader(&bytes);
         let mut count = || from.word().map(|word| u32::from_le_bytes(word) as usize);
-        let (points, faces, poses, keys, desk) = (count()?, count()?, count()?, count()?, [count()?, count()?]);
-        let corners: Vec<u16> = from.pairs(faces * 3)?.collect();
-        let faces = corners.as_chunks::<3>().0.to_vec();
+        let (points, drawn, faces, poses, keys, desk) = (count()?, count()?, count()?, count()?, count()?, [count()?, count()?]);
+        let corners: Vec<u16> = from.pairs(drawn)?.collect();
+        let faces: Vec<u16> = from.pairs(faces * 3)?.collect();
+        let faces = faces.as_chunks::<3>().0.to_vec();
         let mut whole: Vec<Vec<i16>> = Vec::with_capacity(poses);
         for at in 0..poses {
             let mut pose: Vec<i16> =
                 from.pairs(points * 3)?.map(|v| (v >> 1) as i16 ^ -((v & 1) as i16)).collect();
             for (j, value) in pose.iter_mut().enumerate() {
-                let guess = match at {
-                    0 => 0,
-                    1 => whole[0][j],
-                    _ => whole[at - 1][j].wrapping_mul(2).wrapping_sub(whole[at - 2][j]),
-                };
-                *value = value.wrapping_add(guess);
+                if at > 0 {
+                    *value = value.wrapping_add(whole[at - 1][j]);
+                }
             }
             whole.push(pose);
         }
@@ -118,9 +135,9 @@ impl Paper {
             let turn = [value()?, value()?, value()?, value()?];
             let place = [value()?, value()?, value()?];
             let (mut light, mut dark) =
-                read.last().map_or_else(|| (vec![[0; 4]; points], vec![0; desk[0] * desk[1]]), |key| (key.light.clone(), key.desk.clone()));
+                read.last().map_or_else(|| (vec![[0; 4]; drawn], vec![0; desk[0] * desk[1]]), |key| (key.light.clone(), key.desk.clone()));
             for side in 0..4 {
-                for (light, change) in light.iter_mut().zip(from.take(points)?) {
+                for (light, change) in light.iter_mut().zip(from.take(drawn)?) {
                     light[side] = light[side].wrapping_add(*change);
                 }
             }
@@ -129,37 +146,23 @@ impl Paper {
             }
             read.push(Key { time, pose, turn, place, light, desk: dark });
         }
-        Some(Self { faces, poses, keys: read, desk })
+        Some(Self { corners, faces, poses, keys: read, desk })
     }
 
-    /// The points at a moment, each with its normal and light, and the shade on the desk.
+    /// The corners as they are held at a moment, each with its normal and light, and the shade on
+    /// the desk.
     fn at(&self, time: f32, points: &mut Vec<Point>, desk: &mut Vec<u8>) {
-        let next = self.keys.partition_point(|key| key.time <= time).clamp(1, self.keys.len() - 1);
-        let (a, b) = (&self.keys[next - 1], &self.keys[next]);
-        let t = ((time - a.time) / (b.time - a.time)).clamp(0.0, 1.0);
-        let mix = |a: f32, b: f32| a + (b - a) * t;
-        // Through the poses on either side too, so the paper never changes pace at a key.
-        let last = self.poses.len() - 1;
-        let around = [a.pose.saturating_sub(1), a.pose, b.pose, (b.pose + 1).min(last)].map(|pose| &self.poses[pose]);
-        let (t2, t3) = (t * t, t * t * t);
-        let share = if a.pose == b.pose {
-            [0.0, 1.0, 0.0, 0.0]
-        } else {
-            [-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2]
-        };
-        let near = if (0..4).map(|i| a.turn[i] * b.turn[i]).sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
-        let turn: [f32; 4] = std::array::from_fn(|i| mix(a.turn[i], b.turn[i] * near));
-        let length = turn.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let [x, y, z, w] = turn.map(|v| v / length);
-        let place: V3 = std::array::from_fn(|i| mix(a.place[i], b.place[i]));
+        let next = self.keys.partition_point(|key| key.time <= time + 1e-3).max(1);
+        let key = &self.keys[next - 1];
+        let pose = &self.poses[key.pose];
+        let [x, y, z, w] = key.turn;
         points.clear();
-        points.extend((0..a.light.len()).map(|i| {
-            let p: V3 = std::array::from_fn(|axis| (0..4).map(|k| around[k][i][axis] * share[k]).sum());
+        points.extend(self.corners.iter().zip(&key.light).map(|(i, light)| {
+            let p = pose[usize::from(*i)];
             let q = [x, y, z];
             let twice = cross(q, p).map(|v| v * 2.0);
             let turned = add(add(p, twice.map(|v| v * w)), cross(q, twice));
-            let light = std::array::from_fn(|k| mix(f32::from(a.light[i][k]), f32::from(b.light[i][k])) / 255.0);
-            Point { at: add(turned, place), normal: [0.0; 3], light }
+            Point { at: add(turned, key.place), normal: [0.0; 3], light: light.map(|v| f32::from(v) / 255.0) }
         }));
         for face in &self.faces {
             let [a, b, c] = face.map(usize::from);
@@ -169,7 +172,7 @@ impl Paper {
             }
         }
         desk.clear();
-        desk.extend(a.desk.iter().zip(&b.desk).map(|(a, b)| mix(f32::from(*a), f32::from(*b)).round() as u8));
+        desk.extend(&key.desk);
     }
 }
 
@@ -190,9 +193,45 @@ fn smooth(from: f64, to: f64, at: f64) -> f32 {
     (t * t * (3.0 - 2.0 * t)) as f32
 }
 
+/// How the paper looks at one moment.
+#[derive(Clone, Copy, PartialEq)]
+struct Moment {
+    /// Where in the recorded opening it is.
+    time: f64,
+    /// Its size, from nothing to the whole slot.
+    size: f64,
+    /// How much of it shows over what lies there instead.
+    shown: f32,
+    /// How much of its creases shows.
+    creased: f32,
+}
+
+impl Moment {
+    /// The welcome, some seconds after the ball appeared.
+    fn opening(at: f64) -> Self {
+        // The first pose is already there to see; the next ones are quickly at its size.
+        let grown = ((held(at) + 1.0 / POSES) / GROW).min(1.0);
+        Self { time: held(at), size: 1.0 - (1.0 - grown).powi(2), shown: 1.0 - smooth(FLAT - 0.2, FLAT + SMOOTH, at), creased: 1.0 }
+    }
+
+    /// A deleted page, some seconds after the hand closed on it.
+    fn crumpling(at: f64) -> Self {
+        // The first pose is already creased, so the hand is felt at once.
+        let at = (held(at) + 1.0 / POSES).min(CRUMPLED);
+        let crushed = 1.0 - (1.0 - (at / CRUSH).clamp(0.0, 1.0)).powf(1.15);
+        let left = ((at - LEAVE) / (CRUMPLED - LEAVE)).clamp(0.0, 1.0);
+        Self { time: FLAT - (FLAT - BALL) * crushed, size: 1.0 - left.powi(3), shown: 1.0, creased: 1.0 }
+    }
+}
+
+/// When the pose of a moment began.
+fn held(at: f64) -> f64 {
+    (at * POSES + 1e-6).floor() / POSES
+}
+
 /// Everything made on one graphics device.
 struct Engine {
-    paper: Paper,
+    paper: &'static Paper,
     points: wgpu::Buffer,
     rest: wgpu::Buffer,
     corners: wgpu::Buffer,
@@ -206,7 +245,12 @@ struct Engine {
     sampler: wgpu::Sampler,
     paint: HashMap<(wgpu::TextureFormat, bool), wgpu::RenderPipeline>,
     canvas: Option<Canvas>,
+    /// Blank paper, and the page that is being crumpled.
+    blank: wgpu::BindGroup,
+    page: Option<Page>,
     drawn: (Vec<Point>, Vec<u8>),
+    /// What the canvas holds, so a held pose is drawn once.
+    held: Option<(Moment, [f32; 4])>,
 }
 
 struct Canvas {
@@ -215,6 +259,11 @@ struct Canvas {
     depth: wgpu::TextureView,
     image: wgpu::TextureView,
     group: wgpu::BindGroup,
+}
+
+struct Page {
+    group: wgpu::BindGroup,
+    encoded: bool,
 }
 
 fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -240,20 +289,43 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl Engine {
+    fn picture(&self, device: &wgpu::Device, image: &wgpu::TextureView) -> wgpu::BindGroup {
+        picture(device, &self.paint_layout, &self.sampler, image)
+    }
+
+    /// Keep a picture of the page before it is crumpled.
+    fn catch_page(&mut self, f: &mut Frame<'_, State>, key: &str, scale: f32) -> Option<()> {
+        let paint = f.paint_subtree_at_scale(key, scale).ok()?;
+        let format = if paint.srgb_blend { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb };
+        let view = image(f.device, [paint.size.0, paint.size.1], 1, format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let all = paint.instance_range();
+        f.draw_scaled_range_with(&paint, &view, format, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), all, &mut |_, _| {});
+        self.held = None;
+        self.page = Some(Page { group: self.picture(f.device, &view), encoded: paint.srgb_blend });
+        Some(())
+    }
+
+    /// Let go of everything as large as the window.
+    fn rest(&mut self) {
+        self.canvas = None;
+        self.page = None;
+    }
+
     fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
         use wgpu::{BufferUsages as Use, TextureUsages};
-        let paper = Paper::read(PAPER)?;
+        let paper = PAPER.as_ref()?;
         let buffer = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | Use::COPY_DST, mapped_at_creation: false })
         };
         let count = paper.keys[0].light.len();
         let points = buffer("paper points", count as u64 * POINT, Use::VERTEX);
         let rest = buffer("paper fibres", count as u64 * 8, Use::VERTEX);
-        let corners = buffer("paper faces", paper.faces.len() as u64 * 6, Use::INDEX);
+        let corners = buffer("paper faces", (paper.faces.len() as u64 * 6).next_multiple_of(4), Use::INDEX);
         let values = buffer("paper values", 48, Use::UNIFORM);
         let flat = paper.poses.last()?;
-        queue.write_buffer(&rest, 0, &bytes(flat.iter().flat_map(|p| [p[0], p[1]])));
-        let faces: Vec<u8> = paper.faces.iter().flatten().flat_map(|i| i.to_le_bytes()).collect();
+        queue.write_buffer(&rest, 0, &bytes(paper.corners.iter().flat_map(|i| [flat[usize::from(*i)][0], flat[usize::from(*i)][1]])));
+        let mut faces: Vec<u8> = paper.faces.iter().flatten().flat_map(|i| i.to_le_bytes()).collect();
+        faces.resize(faces.len().next_multiple_of(4), 0);
         queue.write_buffer(&corners, 0, &faces);
         let desk = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("paper shade"),
@@ -296,9 +368,13 @@ impl Engine {
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.to_string().into()) })
         };
         let sheet_module = module("paper sheet", SHEET_WGSL);
+        let paint_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("paper paint"),
+            entries: &[texture_entry(0), sampler_entry(1)],
+        });
         let place = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("paper"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(&paint_layout)],
             immediate_size: 0,
         });
         let point = wgpu::VertexBufferLayout {
@@ -337,10 +413,7 @@ impl Engine {
         };
         let sheet = pipeline(["sheet_vs", "sheet_fs"], &[Some(point), Some(fibre)], true);
         let shade = pipeline(["shade_vs", "shade_fs"], &[], false);
-        let paint_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("paper paint"),
-            entries: &[texture_entry(0), sampler_entry(1)],
-        });
+        let blank = image(device, [1, 1], 1, TARGET, TextureUsages::TEXTURE_BINDING);
         let mut engine = Self {
             paper,
             points,
@@ -352,11 +425,14 @@ impl Engine {
             sheet,
             shade,
             paint_module: module("paper paint", PAINT_WGSL),
+            blank: picture(device, &paint_layout, &sampler, &blank),
+            page: None,
             paint_layout,
             sampler,
             paint: HashMap::new(),
             canvas: None,
             drawn: Default::default(),
+            held: None,
         };
         // What a window draws into, ahead of the first frame.
         engine.paint_for(device, wgpu::TextureFormat::Bgra8Unorm, true);
@@ -399,55 +475,39 @@ impl Engine {
         if self.canvas.as_ref().is_some_and(|canvas| canvas.size == size) {
             return;
         }
-        let view = |format, sample_count, usage| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("paper canvas"),
-                    size: extent(size),
-                    mip_level_count: 1,
-                    sample_count,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
         let draws = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let image = view(TARGET, 1, draws | wgpu::TextureUsages::TEXTURE_BINDING);
+        self.held = None;
+        let shown = image(device, size, 1, TARGET, draws | wgpu::TextureUsages::TEXTURE_BINDING);
         self.canvas = Some(Canvas {
             size,
-            samples: view(TARGET, SAMPLES, draws),
-            depth: view(DEPTH, SAMPLES, draws),
-            group: device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("paper paint"),
-                layout: &self.paint_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&image) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                ],
-            }),
-            image,
+            samples: image(device, size, SAMPLES, TARGET, draws),
+            depth: image(device, size, SAMPLES, DEPTH, draws),
+            group: self.picture(device, &shown),
+            image: shown,
         });
     }
 
     /// Draw the sheet as it is at a moment, into the canvas.
-    fn draw(&mut self, f: &mut Frame<'_, State>, size: [u32; 2], time: f64, color: [f32; 4]) {
+    fn draw(&mut self, f: &mut Frame<'_, State>, size: [u32; 2], moment: &Moment, color: [f32; 4]) {
         self.canvas_for(f.device, size);
+        if self.held == Some((*moment, color)) {
+            return;
+        }
+        self.held = Some((*moment, color));
         let (mut points, mut desk) = std::mem::take(&mut self.drawn);
-        self.paper.at(time as f32, &mut points, &mut desk);
+        self.paper.at(moment.time as f32, &mut points, &mut desk);
         let data = bytes(points.iter().flat_map(|p| p.at.into_iter().chain(p.normal).chain(p.light)));
         f.write_buffer(&self.points, 0, &data);
         // The sheet covers the window whatever its shape, and comes a little closer as it opens,
         // so no edge shows once it is flat.
         let wide = size[0] as f32 / size[1] as f32;
-        // Quickly up to its size, slowing as it gets there.
-        let grown = 1.0 - (1.0 - (time / GROW).clamp(0.0, 1.0)).powi(3);
-        let cover = (wide / HALF).max(1.0) * (grown as f32).max(0.001) * (1.0 + 0.07 * smooth(FLAT - 1.4, FLAT, time));
-        let left = 1.0 - smooth(FLAT - 0.2, FLAT + SMOOTH, time);
+        let whole = (wide / HALF).max(1.0);
+        let closer = |near: f32| whole * (1.0 + 0.07 * near);
+        let cover = closer(smooth(FLAT - 1.4, FLAT, moment.time)) * (moment.size as f32).max(0.001);
         let [r, g, b, _] = color;
-        let dark = if r + g + b < 1.2 { 1.0 } else { 0.0 };
-        f.write_buffer(&self.values, 0, &bytes([r, g, b, 1.0, cover / wide, cover, left, dark, size[1] as f32, 0.0, 0.0, 0.0]));
+        let written = self.page.as_ref().map_or(0.0, |page| if page.encoded { 2.0 } else { 1.0 });
+        let values = [r, g, b, moment.creased, cover / wide, cover, moment.shown, written, closer(1.0) / wide, closer(1.0), 0.0, 0.0];
+        f.write_buffer(&self.values, 0, &bytes(values));
         f.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.desk, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             &desk,
@@ -472,6 +532,7 @@ impl Engine {
             ..Default::default()
         });
         pass.set_bind_group(0, &self.group, &[]);
+        pass.set_bind_group(1, self.page.as_ref().map_or(&self.blank, |page| &page.group), &[]);
         pass.set_pipeline(&self.shade);
         pass.draw(0..3, 0..1);
         pass.set_pipeline(&self.sheet);
@@ -486,14 +547,50 @@ fn extent(size: [u32; 2]) -> wgpu::Extent3d {
     wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 }
 }
 
-/// Paints the paper at its slot while the welcome has one. Rune draws everything else.
+fn image(device: &wgpu::Device, size: [u32; 2], sample_count: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("paper picture"),
+            size: extent(size),
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+fn picture(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, image: &wgpu::TextureView) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("paper picture"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(image) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
+/// Paints the paper at its slot while there is one. Rune draws everything else. What it needs is
+/// made once, on a thread of its own, so it is there before the first note is deleted.
 #[derive(Default)]
 pub struct Stage {
+    /// The window opens with the paper, so it has to wait for the graphics card.
+    opens: bool,
     key: Option<DeviceKey>,
     /// Where the worker leaves what it made.
     built: Arc<Mutex<Option<Engine>>>,
     engine: Option<Engine>,
     moving: bool,
+    drew: bool,
+}
+
+impl Stage {
+    pub fn opening() -> Self {
+        Self { opens: true, ..Self::default() }
+    }
 }
 
 /// Whether the sheet has nothing left to show.
@@ -503,14 +600,7 @@ pub fn is_over(time: f64) -> bool {
 
 impl Compositor<State> for Stage {
     fn render(&mut self, f: &mut Frame<'_, State>) {
-        self.moving = false;
-        let Some(slot) = f.effect_slot(SLOT) else {
-            if self.key.is_some() {
-                self.release_gpu();
-            }
-            return f.draw_ui();
-        };
-        let (rect, color) = (slot.rect, slot.data);
+        (self.moving, self.drew) = (false, false);
         if self.key != Some(f.device_key()) {
             self.release_gpu();
             self.key = Some(f.device_key());
@@ -531,11 +621,32 @@ impl Compositor<State> for Stage {
             self.engine = Some(engine);
         }
         let Some(engine) = self.engine.as_mut() else { return f.draw_ui() };
-        f.rt.state.first_page.paper_is_ready();
-        let Some(time) = f.rt.state.first_page.paper_time(f.rt.t) else { return f.draw_ui() };
-        self.moving = !is_over(time);
+        let Some(slot) = f.effect_slot(SLOT) else {
+            engine.rest();
+            return f.draw_ui();
+        };
+        let (rect, scale, color) = (slot.rect, slot.scale, slot.data);
+        let now = f.rt.t;
+        let moment = if f.rt.state.paper_motion.is_crumpling() {
+            if engine.page.is_none() {
+                if engine.catch_page(f, crate::paper_motion::PAGE, scale).is_none() {
+                    return f.draw_ui();
+                }
+                f.rt.state.paper_motion.page_is_caught();
+            }
+            let Some(at) = f.rt.state.paper_motion.crumpled_for(now) else { return f.draw_ui() };
+            self.moving = at < CRUMPLED;
+            Moment::crumpling(at)
+        } else {
+            engine.page = None;
+            f.rt.state.first_page.paper_is_ready();
+            let Some(at) = f.rt.state.first_page.paper_time(now) else { return f.draw_ui() };
+            self.moving = !is_over(at);
+            Moment::opening(at)
+        };
+        self.drew = true;
         let size = [rect[2].round().max(1.0) as u32, rect[3].round().max(1.0) as u32];
-        engine.draw(f, size, time, color);
+        engine.draw(f, size, &moment, color);
         let (device, clear) = (f.device, f.rt.clear_color());
         f.prepare_ui();
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
@@ -553,6 +664,10 @@ impl Compositor<State> for Stage {
         });
     }
 
+    fn supports_cpu(&self) -> bool {
+        !self.opens
+    }
+
     fn release_gpu(&mut self) {
         self.engine = None;
         self.key = None;
@@ -565,20 +680,25 @@ impl Compositor<State> for Stage {
     }
 
     fn draws_own(&self) -> bool {
-        self.key.is_some()
+        self.drew
     }
 }
 
 const SHEET_WGSL: &str = r#"
 struct Values {
+    // Its colour, and how much of its creases shows.
     paper: vec4<f32>,
-    // Across, up, how much of the creases is left, and whether the paper is dark.
+    // Across, up, how much of the paper shows, and whether there is writing on it: 2 if the
+    // picture of the page still has to be decoded.
     view: vec4<f32>,
-    size: vec4<f32>,
+    // How far the flat sheet reaches past the page, across and up.
+    page: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> values: Values;
 @group(0) @binding(1) var desk: texture_2d<f32>;
 @group(0) @binding(2) var soft: sampler;
+@group(1) @binding(0) var written: texture_2d<f32>;
+@group(1) @binding(1) var fine: sampler;
 
 const EYE: f32 = 4.4;
 const LAMP: vec3<f32> = vec3<f32>(-0.5009, 0.5811, 0.6412);
@@ -618,17 +738,24 @@ fn cloud(at: vec2<f32>) -> f32 {
     return mix(low, high, ease.y);
 }
 
+// The page's writing on one side of the sheet; from behind only a trace of it shows through.
+fn sheet_color(fibre: vec2<f32>, front: bool) -> vec3<f32> {
+    let at = fibre * values.page.xy * vec2<f32>(0.5, -0.5) + 0.5;
+    let got = textureSample(written, fine, at).rgb;
+    let low = got / 12.92;
+    let high = pow((got + 0.055) / 1.055, vec3<f32>(2.4));
+    let ink = select(got, select(high, low, got <= vec3<f32>(0.04045)), values.view.w > 1.5);
+    let past = max(abs(at.x - 0.5), abs(at.y - 0.5)) > 0.5;
+    let seen = select(select(0.12, 1.0, front), 0.0, past || values.view.w < 0.5);
+    return mix(values.paper.rgb, ink, seen);
+}
+
 @fragment
 fn sheet_fs(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    // Paper breaks into small flat faces with soft edges: partly the face, partly the bend.
-    var face = cross(dpdx(in.place), dpdy(in.place));
-    face = face / max(length(face), 1e-12);
-    let bend = normalize(in.normal);
-    face = select(-face, face, dot(face, bend) > 0.0);
-    var normal = normalize(mix(bend, face, 0.18));
+    var normal = normalize(in.normal);
     // Its fibres, too small to see one by one.
     let tooth = vec2<f32>(cloud(in.fibre * 310.0) - 0.5, cloud(in.fibre * 310.0 + 71.7) - 0.5);
-    normal = normalize(normal + vec3<f32>(tooth * 0.045, 0.0));
+    normal = normalize(normal + vec3<f32>(tooth * 0.02, 0.0));
     let side = select(-1.0, 1.0, front);
     normal = normal * side;
     let own = select(in.light.zw, in.light.xy, front);
@@ -638,14 +765,14 @@ fn sheet_fs(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<
     // Light behind a single layer glows through it.
     let through = other.x * max(-faces_lamp, 0.0) * 0.24;
     let sky = own.y * 1.25;
-    var shade = 0.56 * direct + 0.44 * sky + 0.5 * through;
-    shade = shade * (1.0 + (cloud(in.fibre * 160.0) - 0.5) * 0.022);
+    var shade = 0.50 * direct + 0.50 * sky + 0.5 * through;
     // Above the flat sheet's brightness it only leans towards white.
     shade = select(shade, 1.0 + (shade - 1.0) / (1.0 + (shade - 1.0) * 6.0), shade > 1.0);
     // What light is left between folds has been thrown from paper to paper, and warmed.
     let warm = pow(vec3<f32>(max(shade, 0.0)), vec3<f32>(1.0, 1.05, 1.13));
+    let light = mix(vec3<f32>(1.0), warm, values.paper.w);
     let left = values.view.z;
-    return vec4<f32>(min(values.paper.rgb * warm, vec3<f32>(1.0)), 1.0) * left;
+    return vec4<f32>(min(sheet_color(in.fibre, front) * light, vec3<f32>(1.0)), 1.0) * left;
 }
 
 struct Shade {
@@ -665,7 +792,7 @@ fn shade_vs(@builtin(vertex_index) i: u32) -> Shade {
 @fragment
 fn shade_fs(in: Shade) -> @location(0) vec4<f32> {
     let dark = textureSample(desk, soft, in.at).r;
-    return vec4<f32>(0.0, 0.0, 0.0, clamp(dark * 0.62, 0.0, 1.0) * values.view.z);
+    return vec4<f32>(0.0, 0.0, 0.0, clamp(dark * 0.44, 0.0, 1.0) * values.view.z);
 }
 "#;
 
@@ -708,7 +835,7 @@ mod tests {
 
     #[test]
     fn the_recorded_sheet_opens_from_a_ball_to_the_whole_window() {
-        let paper = Paper::read(PAPER).unwrap();
+        let paper = PAPER.as_ref().unwrap();
         let (mut points, mut desk) = (Vec::new(), Vec::new());
         let mut reach = |time: f32| {
             paper.at(time, &mut points, &mut desk);
@@ -721,6 +848,30 @@ mod tests {
         assert!((flat[0] - HALF).abs() < 0.04 && (flat[1] - 1.0).abs() < 0.03 && flat[2] < 0.1, "{flat:?}");
         assert!(paper.faces.iter().flatten().all(|i| usize::from(*i) < points.len()));
         assert!((f64::from(paper.keys.last().unwrap().time) - FLAT).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_deleted_page_starts_whole_and_ends_as_nothing() {
+        let first = Moment::crumpling(0.0);
+        assert!(first.size == 1.0 && first.time > FLAT / 2.0, "the first pose is still a sheet");
+        assert_eq!(Moment::crumpling(CRUMPLED).size, 0.0);
+        let mut last = first;
+        for frame in 1..60 {
+            let now = Moment::crumpling(f64::from(frame) * CRUMPLED / 60.0);
+            assert!(now.time <= last.time && now.size <= last.size && now.shown == 1.0);
+            last = now;
+        }
+        assert!((last.time - BALL).abs() < 1e-6);
+    }
+
+    /// It moves like stop motion: a pose stands still until the next one.
+    #[test]
+    fn every_pose_is_held() {
+        for look in [Moment::opening, Moment::crumpling] {
+            let poses = |from: f64| (0..6).map(|i| look(from + 0.001 + f64::from(i) * 0.016)).map(|m| (m.time, m.size)).collect::<Vec<_>>();
+            assert!(poses(0.2).windows(2).all(|pair| pair[0] == pair[1]));
+            assert_ne!(poses(0.2)[0], poses(0.3)[0]);
+        }
     }
 
     /// Metal refuses a value named after the function it comes from; the other systems allow it.

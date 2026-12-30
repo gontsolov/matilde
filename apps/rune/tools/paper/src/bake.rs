@@ -1,10 +1,10 @@
-//! The whole opening as key frames: where the paper is, and the light on both of its sides and
-//! on the desk. Matilde draws what lies between them.
+//! The whole opening as held poses, like stop motion: where the paper is, and the light on both of
+//! its sides and on the desk.
 //!
 //! The file is deflated, little endian, and the bytes of every column are kept together:
-//! counts (points, faces, poses, keys, desk columns, desk rows) as u32; faces as u16; poses as
-//! i16 in 1/8192 of the sheet's half height, each as the difference from what the two before it
-//! suggest; then per key its time, pose, turn and place as f32; its light as u8 (lamp and sky from
+//! counts (points, corners, faces, poses, keys, desk columns, desk rows) as u32; the point of every
+//! corner, then the corners of every face, as u16; poses as i16 in 1/8192 of the sheet's half height,
+//! each as the difference from the one before; then per key its time, pose, turn and place as f32; the light at every corner as u8 (lamp and sky from
 //! above, lamp and sky from below) and the desk's as u8, each as the difference from the key before.
 
 use crate::bvh::Bvh;
@@ -16,11 +16,11 @@ use std::io::Write;
 
 const UNIT: f32 = 8192.0;
 const DESK: (usize, usize) = (144, 96);
-/// Key frames for each second.
-const RATE: f32 = 30.0;
+/// Poses for each second.
+const RATE: f32 = 10.0;
 /// The ball turns a little while it appears, and begins to open before it is done.
 const OPEN: f32 = 0.2;
-const FLAT: f32 = 2.1;
+const FLAT: f32 = 1.6;
 const RAYS: u32 = 144;
 
 struct Key {
@@ -113,49 +113,50 @@ pub fn bake(s: &Sheet, frames: &[Vec<Vec3>]) -> Vec<u8> {
         let settle = settle * settle * (3.0 - 2.0 * settle) * 0.80;
         let still = 1.0 - ((t - 0.0) / 0.35).clamp(0.0, 1.0);
         let shift = middle * still * still;
-        poses.push(
+        let mut pose: Vec<Vec3> =
             (0..s.x.len())
                 .map(|j| (frames[i][j].lerp(frames[i + 1][j], at - i as f32) - Vec3::new(shift.x, shift.y, 0.0)).lerp(s.flat[j], settle))
-                .collect(),
-        );
+                .collect();
+        // Opening lifts it in the simulation; on the desk it always lies on something.
+        let low = pose.iter().map(|p| p.z).fold(f32::MAX, f32::min);
+        pose.iter_mut().for_each(|p| p.z -= low);
+        poses.push(pose);
         keys.push(Key { time: OPEN + k as f32 / RATE, pose: k, turn: Quat::IDENTITY, place: Vec3::ZERO });
     }
     assert!((rest.z - middle.z).abs() < 0.02, "the ball rests where it opens: {} {}", rest.z, middle.z);
 
-    let mut near = vec![Vec::new(); s.x.len()];
+    let mut near = vec![Vec::new(); s.drawn.len()];
     for f in &s.faces {
         for k in 0..3 {
             near[f[k] as usize].extend([f[(k + 1) % 3], f[(k + 2) % 3]]);
         }
     }
     let mut out = Vec::new();
-    for n in [s.x.len(), s.faces.len(), poses.len(), keys.len(), DESK.0, DESK.1] {
+    for n in [s.x.len(), s.drawn.len(), s.faces.len(), poses.len(), keys.len(), DESK.0, DESK.1] {
         out.extend((n as u32).to_le_bytes());
     }
-    let corners: Vec<u16> = s.faces.iter().flatten().map(|i| *i as u16).collect();
-    out.extend(corners.iter().map(|i| *i as u8));
-    out.extend(corners.iter().map(|i| (*i >> 8) as u8));
+    assert!(s.drawn.len() <= 65536);
+    for column in [s.drawn.clone(), s.faces.iter().flatten().copied().collect()] {
+        out.extend(column.iter().map(|i| *i as u8));
+        out.extend(column.iter().map(|i| (*i >> 8) as u8));
+    }
     let whole: Vec<Vec<i16>> = poses.iter().map(|pose| (0..3).flat_map(|a| pose.iter().map(move |p| (p[a] * UNIT).round() as i16)).collect()).collect();
     for (i, pose) in whole.iter().enumerate() {
         let left: Vec<i16> = (0..pose.len())
             .map(|j| {
-                let guess = match i {
-                    0 => 0,
-                    1 => whole[0][j],
-                    _ => whole[i - 1][j].wrapping_mul(2).wrapping_sub(whole[i - 2][j]),
-                };
-                pose[j].wrapping_sub(guess)
+                let before = if i == 0 { 0 } else { whole[i - 1][j] };
+                pose[j].wrapping_sub(before)
             })
             .collect();
         split(&mut out, &left);
     }
-    let mut before = (vec![[0u8; 4]; s.x.len()], vec![0u8; DESK.0 * DESK.1]);
+    let mut before = (vec![[0u8; 4]; s.drawn.len()], vec![0u8; DESK.0 * DESK.1]);
     for (n, key) in keys.iter().enumerate() {
         eprint!("\rlight {}/{}", n + 1, keys.len());
         for v in [key.time, key.pose as f32, key.turn.x, key.turn.y, key.turn.z, key.turn.w, key.place.x, key.place.y, key.place.z] {
             out.extend(v.to_le_bytes());
         }
-        let x: Vec<Vec3> = poses[key.pose].iter().map(|p| key.turn * *p + key.place).collect();
+        let x: Vec<Vec3> = s.shown(&poses[key.pose]).iter().map(|p| key.turn * *p + key.place).collect();
         let now = lit(&x, &s.faces, &near);
         for k in 0..4 {
             out.extend(now.0.iter().zip(&before.0).map(|(a, b)| a[k].wrapping_sub(b[k])));
