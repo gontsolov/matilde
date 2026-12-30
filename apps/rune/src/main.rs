@@ -15,6 +15,7 @@ mod editor_rules;
 mod exchange;
 mod feedback;
 mod find;
+mod finished;
 mod folders;
 mod gaps;
 mod greeting;
@@ -96,6 +97,7 @@ fn modal_open(s: &State) -> bool {
         || s.sidebar_context_menu.is_some()
         || s.library.dialog.is_some()
         || s.library.folder_menu.is_some()
+        || s.finished.menu_open
         || s.feedback.open
         || s.share.open
         || s.assist.settings.open
@@ -367,6 +369,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(menu) = &s.library.folder_menu {
         root = root.child(library::folder_menu_overlay(s, menu, p));
     }
+    if let Some(menu) = finished::filter_menu(s, cx, p) {
+        root = root.child(menu);
+    }
     if let Some(dialog) = library::dialog_overlay(s, p, dark) {
         root = root.child(dialog);
     }
@@ -537,7 +542,8 @@ fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> E
         .gap(18.0)
         .pb(20.0)
         .child(col().center().gap(14.0).child(date).child(greeting))
-        .child(new_btn);
+        .child(new_btn)
+        .children(finished::this_year(s, p));
 
     // Three fanned cards rising up from the bottom edge
     let angles: [f32; 3] = [-0.055, 0.0, 0.055];
@@ -548,8 +554,8 @@ fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> E
         .justify_center()
         .items_end()
         .gap(-18.0);
-    let notes = s.notes.iter().enumerate().filter(|(_, note)| Some(note.id) != unborn);
-    for (slot, (idx, note)) in notes.take(3).enumerate() {
+    for (slot, idx) in s.home_notes(unborn).into_iter().enumerate() {
+        let note = &s.notes[idx];
         let title_str = note.title.text.to_string();
         let preview = plain_preview(&note.body.text, 150);
 
@@ -801,7 +807,8 @@ fn sidebar_view(s: &State, p: Paper) -> El {
         p,
     )
     .on_secondary_press(|s: &mut State, pt: PointerPress, _tx: &mut Tx| open_folder_menu(s, "", pt))
-    .child(section_label("Documents", p).grow(1.0))
+    .child(section_label(s.finished.filter.heading(), p).grow(1.0))
+    .child(finished::filter_button(s, p))
     .child(section_action(
         &icons::FOLDER_PLUS,
         "New Folder",
@@ -810,6 +817,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
     ));
     documents_header = library::accept_note_drop(documents_header, "");
     let sidebar_head = sidebar_head.child(documents_header);
+    sidebar_list = sidebar_list.children(finished::nothing_listed(s, p));
     for folder in &s.sidebar_folders() {
         let collapsed = s.is_folder_collapsed(folder);
         if !folder.is_empty() {
@@ -825,6 +833,7 @@ fn sidebar_view(s: &State, p: Paper) -> El {
                 main_index,
                 note,
                 count,
+                s.sealed_draft(main_index).is_some(),
                 s.screen == Screen::Editor && note.family_key() == active_family,
                 indent,
                 p,
@@ -1093,6 +1102,7 @@ fn sidebar_family_row(
     index: usize,
     note: &Note,
     branch_count: usize,
+    finished: bool,
     selected: bool,
     indent: f32,
     p: Paper,
@@ -1102,11 +1112,14 @@ fn sidebar_family_row(
     let mut title_row = row().w_full().center_y().gap(6.0).child(
         text(title)
             .font(ui_font(13.0, if selected { 600.0 } else { 500.0 }))
-            .color(p.ink)
+            .color(if finished && !selected { p.ink.alpha(0.72) } else { p.ink })
             .grow(1.0)
             .min_w(0.0)
             .truncate(),
     );
+    if finished {
+        title_row = title_row.child(finished::mark(p));
+    }
     if branch_count > 1 {
         title_row = title_row.child(
             text(branch_count.to_string())
@@ -1221,6 +1234,15 @@ fn sidebar_context_menu_overlay(s: &State, menu: SidebarContextMenu, p: Paper) -
             s.sidebar_context_menu = None;
             s.duplicate_note(target);
         }));
+    // A note with several drafts is finished when one of them is.
+    let sealed = s.sealed_draft(target);
+    if sealed.is_some() || finished::can_finish(note) {
+        let title = if sealed.is_some() { finished::REOPEN } else { finished::FINISH };
+        card = card.child(ui::menu_row(title, "", false, p, move |s, tx| {
+            s.sidebar_context_menu = None;
+            finished::toggle_note(s, sealed.unwrap_or(target), tx);
+        }));
+    }
 
     if s.screen == Screen::Editor && target != s.active {
         card = card.child(ui::menu_row(
@@ -1425,6 +1447,7 @@ fn draft_controls(s: &State, active_idx: usize, active_note: &Note, p: Paper) ->
                             .min_w(0.0)
                             .truncate(),
                     )
+                    .children(s.finished.is_sealed(note).then(|| finished::mark(p)))
                     .child(
                         text(if is_current { "Current" } else { "" })
                             .font(ui_font(10.5, 500.0))
@@ -1497,6 +1520,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .conceal
         .extend(images::conceal_ranges(s, Pane::Main));
 
+    let below = finished::below(s, active_note, p);
     let body_key = format!("body-{}", active_note.id);
     let body_avail = cx
         .layout(&body_key)
@@ -1540,7 +1564,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .chain(proof::reveal_highlights(s, active_note.id)),
         )
         .w_full()
-        .min_h(520.0)
+        // The seal stands just below the last line, however short the note is.
+        .min_h(if below.is_some() { s.prefs.body_leading() } else { 520.0 })
         .color(p.ink)
         .caret(p.accent, images::selection_color(s, Pane::Main, p))
         .on_focus_change(|s: &mut State, focused, _tx| {
@@ -1626,7 +1651,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     }
     writing_column = writing_column
         .child(el().w_full().h(6.0))
-        .child(body_input.instant_changes());
+        .child(body_input.instant_changes())
+        .children(below);
 
     let split = s.comparison.is_some();
     // Comments step aside for a focus session until one of them is used.
@@ -2175,7 +2201,11 @@ fn more_menu_popover(s: &State, compare_label: &str, p: Paper) -> El {
             }
         }))
         .child(ui::menu_row("Read it Back", "⇧⌘P", false, p, |s, tx| proof::open(s, tx)))
-        .child(ui::menu_row(ribbon::menu_title(s), "⇧⌘R", false, p, ribbon::leave))
+        .child(ui::menu_row(ribbon::menu_title(s), "⇧⌘R", false, p, ribbon::leave));
+    if s.notes.get(s.active).is_some_and(|note| finished::can_finish(note) || s.finished.is_sealed(note)) {
+        card = card.child(ui::menu_row(finished::menu_title(s), "", false, p, finished::toggle));
+    }
+    card = card
         .child(ui::menu_divider(p))
         .child(ui::menu_row("Branch Draft", "⇧⌘B", false, p, |s, _tx| {
             s.sidebar_focused = false;
@@ -2445,6 +2475,8 @@ enum PaletteTarget {
     Placeholder,
     NextPlaceholder,
     Ribbon,
+    Finish,
+    ShowNotes(finished::Filter),
     ReadItBack,
     AddComment,
     YourWeek,
@@ -2527,6 +2559,8 @@ fn palette_groups(s: &State) -> PaletteGroups {
             let also_known_as = match target {
                 PaletteTarget::StartWritingSession => "writing session",
                 PaletteTarget::AnotherVersion => "sentence alternate wording",
+                PaletteTarget::Finish => "finished done complete seal",
+                PaletteTarget::ShowNotes(_) => "filter notes",
                 _ => "",
             };
             let title_match = palette_match::find(&title, &query);
@@ -2687,6 +2721,12 @@ fn palette_groups(s: &State) -> PaletteGroups {
             Some("⇧⌘R"),
             &icons::BOOKMARK,
         );
+        if finished::can_finish(note) || s.finished.is_sealed(note) {
+            push_action(PaletteTarget::Finish, finished::menu_title(s).to_string(), None, &icons::CHECK);
+        }
+    }
+    for filter in finished::Filter::ALL.into_iter().filter(|filter| *filter != s.finished.filter) {
+        push_action(PaletteTarget::ShowNotes(filter), filter.command().to_string(), None, &icons::FILTER);
     }
     let session_active = s.session.is_active();
     if session_active || (s.screen == Screen::Editor && !s.notes.is_empty()) {
@@ -2945,6 +2985,12 @@ fn run_palette_target(s: &mut State, tx: &mut Tx, target: PaletteTarget) {
         PaletteTarget::Placeholder => gaps::insert_at_caret(s, tx),
         PaletteTarget::NextPlaceholder => gaps::next(s, tx),
         PaletteTarget::Ribbon => ribbon::leave(s, tx),
+        PaletteTarget::Finish => finished::toggle(s, tx),
+        PaletteTarget::ShowNotes(filter) => {
+            s.palette_open = false;
+            s.sidebar_open = true;
+            s.finished.show(filter);
+        }
         PaletteTarget::AddComment => s.add_comment_shortcut(tx),
         PaletteTarget::YourWeek => {
             s.open_writing_week();
@@ -3760,6 +3806,18 @@ fn main() {
                 *s = ribbon_scene(true);
                 s.screen = Screen::Home;
             }),
+            ("finished", |s| *s = finished::scene(false, finished::Filter::All)),
+            ("finished-dark", |s| *s = finished::scene(true, finished::Filter::All)),
+            ("finished-only", |s| *s = finished::scene(false, finished::Filter::Finished)),
+            ("finished-filter", |s| {
+                *s = finished::scene(false, finished::Filter::All);
+                s.finished.menu_open = true;
+            }),
+            ("finished-asking", |s| *s = finished::asking_scene(false)),
+            ("finished-home", |s| *s = finished::home_scene(false)),
+            ("finished-home-dark", |s| *s = finished::home_scene(true)),
+            ("finished-falling", |s| *s = finished::pressing_scene(false, 0.32)),
+            ("finished-pressed", |s| *s = finished::pressing_scene(false, 0.55)),
             ("outline", |s| *s = outline_scene(false)),
             ("outline-dark", |s| *s = outline_scene(true)),
             ("proof", |s| *s = proof::scene(false)),

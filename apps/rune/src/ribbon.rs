@@ -59,8 +59,7 @@ impl Ribbons {
     pub fn load(&mut self, workspace: &Workspace) {
         let Ok(stored) = workspace.states_starting_with(STORED) else { return };
         self.kept.retain(|_, ribbon| ribbon.words.focused);
-        for (key, value) in stored {
-            let draft = key[STORED.len()..].to_string();
+        for (draft, value) in stored {
             let Ok(ribbon) = serde_json::from_str::<Stored>(&value) else { continue };
             self.kept.entry(draft).or_insert_with(|| Ribbon {
                 anchor: CommentAnchor {
@@ -332,4 +331,36 @@ pub fn line(ribbon: &Ribbon, p: Paper) -> Option<El> {
             .wrap()
             .max_lines(2)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ribbon_is_still_there_after_another_note_and_a_restart() {
+        let (root, store) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(root.path().join("Essay.md"), "The bridge comes next.").unwrap();
+        std::fs::write(root.path().join("Letter.md"), "Dear Mira").unwrap();
+        let load = || State::loaded(Workspace::open(root.path(), store.path()).unwrap()).unwrap();
+        let find = |s: &State, title: &str| s.notes.iter().position(|note| note.title.text == title).unwrap();
+
+        let mut s = load();
+        let essay = find(&s, "Essay");
+        s.open_note(essay);
+        let draft = name(&s.notes[essay]);
+        s.ribbons.lay(&s.notes[essay], 10, "Describe the river");
+        s.ribbons.store(s.workspace.as_ref(), &draft);
+
+        let letter = find(&s, "Letter");
+        s.open_note(letter);
+        s.go_home();
+        let essay = find(&s, "Essay");
+        s.open_note(essay);
+        assert_eq!(s.ribbons.of(&s.notes[essay]).unwrap().words.text, "Describe the river");
+
+        let again = load();
+        let essay = find(&again, "Essay");
+        assert_eq!(again.ribbons.of(&again.notes[essay]).unwrap().words.text, "Describe the river");
+    }
 }

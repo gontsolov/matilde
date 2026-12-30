@@ -103,6 +103,7 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
     items.push(menu_item("File", "Save", "file-save", Some("cmd+s"), save_action));
     items.push(menu_item("File", "Rename\u{2026}", "file-rename", None, rename_action));
     items.push(menu_item("File", "Duplicate", "file-duplicate", None, duplicate_action));
+    items.push(menu_item("File", crate::finished::FINISH, "file-finish", None, crate::finished::toggle));
     items.push(MenuItem::separator().menu("File"));
     items.push(menu_item(
         "File",

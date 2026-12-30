@@ -290,6 +290,7 @@ pub struct State {
     pub place: crate::place::Place,
     pub paper_motion: crate::paper_motion::PaperMotion,
     pub ribbons: crate::ribbon::Ribbons,
+    pub finished: crate::finished::Finished,
     pub proof: crate::proof::ProofState,
     pub comparison: Option<Comparison>,
     pub sidebar_open: bool,
@@ -516,6 +517,7 @@ impl State {
             place: Default::default(),
             paper_motion: Default::default(),
             ribbons: Default::default(),
+            finished: Default::default(),
             proof: crate::proof::ProofState::default(),
             comparison: None,
             sidebar_open: true,
@@ -579,6 +581,7 @@ impl State {
             place: Default::default(),
             paper_motion: Default::default(),
             ribbons: Default::default(),
+            finished: Default::default(),
             proof: crate::proof::ProofState::default(),
             comparison: None,
             sidebar_open: true,
@@ -699,6 +702,7 @@ impl State {
         state.notes = notes;
         state.folders = folders;
         state.ribbons.load(&workspace);
+        state.finished.load(&workspace);
         state.workspace = Some(workspace);
         state.load_assist_config();
         state.versions_bind_active();
@@ -752,6 +756,8 @@ impl State {
             }
             self.return_to_place();
             self.ribbons.opening(&self.notes[index]);
+            let family = self.notes[index].family_key();
+            self.finished.moved_on(Some(&family));
             self.versions_bind_active();
             crate::keep_going::ensure_for_active(self);
             if let Some(session) = self.session.active.as_mut() {
@@ -773,6 +779,7 @@ impl State {
         self.stash.is_open = false;
         self.close_comparison();
         self.screen = Screen::Home;
+        self.finished.moved_on(None);
         if let Some(workspace) = &self.workspace {
             self.ribbons.load(workspace);
         }
@@ -853,6 +860,10 @@ impl State {
         self.session.menu_open = false;
         self.toolbar_dimmed = false;
         self.reveal_folder(folder);
+        self.finished.moved_on(None);
+        if self.finished.filter == crate::finished::Filter::Finished {
+            self.finished.show(crate::finished::Filter::All);
+        }
         self.assist_bind_active();
         self.stash_bind_active();
         self.versions_bind_active();
@@ -889,6 +900,19 @@ impl State {
             })
             .cloned()
             .collect();
+        if let Some(listed) = self.listed_families() {
+            let homes: HashSet<&str> = listed
+                .iter()
+                .filter_map(|family| self.family_main_index(family))
+                .map(|index| self.notes[index].folder.as_str())
+                .collect();
+            folders.retain(|folder| {
+                folder.is_empty()
+                    || homes.iter().any(|home| {
+                        home.strip_prefix(folder.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                    })
+            });
+        }
         // By name part, so "Essays 2" never lands between "Essays" and "Essays/Drafts".
         folders.sort_by_cached_key(|folder| {
             folder
@@ -943,8 +967,12 @@ impl State {
                 families.push(key);
             }
         }
+        let listed = self.listed_families();
         let mut rows = Vec::new();
         for family in families {
+            if listed.as_ref().is_some_and(|listed| !listed.contains(&family)) {
+                continue;
+            }
             let Some(main) = self.family_main_index(&family) else {
                 continue;
             };
@@ -1458,6 +1486,7 @@ impl State {
     /// Read one note again after another window changed, made or removed it.
     pub fn refresh_note(&mut self, draft_id: &str) {
         let Some(workspace) = self.workspace.as_ref() else { return };
+        self.finished.load(workspace);
         let index = self.notes.iter().position(|note| note.draft_id == draft_id);
         if index.is_some_and(|index| self.notes[index].is_dirty()) {
             // Words typed here are saved first; they are newer than what was announced.
@@ -1824,6 +1853,7 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.sync_slash();
     crate::place::arrive(state, tx);
     crate::ribbon::arrive(state, tx);
+    crate::finished::tick(state, now, tx);
     if crate::paper_motion::tick(state, now, tx) {
         redraw = true;
     }
