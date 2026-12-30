@@ -191,7 +191,15 @@ impl ReaderNote {
             archived: false,
             editor: TextEdit::new(self.body.clone()).with_return_inserts_newline(true),
         };
-        if let Some(range) = relocate(&comment, body) {
+        let found = relocate(&comment, body).or_else(|| {
+            // The reader saw only the words of a link to another note.
+            let (words, pieces) = crate::note_links::words_only(body);
+            (words != body)
+                .then(|| relocate(&comment, &words))
+                .flatten()
+                .map(|range| crate::note_links::original_range(&pieces, range))
+        });
+        if let Some(range) = found {
             comment.apply_range(range, body);
         }
         Some(comment)
@@ -570,7 +578,8 @@ impl State {
         let request = prepare(
             workspace,
             &title,
-            &note.body.text,
+            // The notes it links to are not part of what is shared.
+            &crate::note_links::words_only(&note.body.text).0,
             self.share.expiry,
             (now_seconds() * 1000.0) as i64,
         );

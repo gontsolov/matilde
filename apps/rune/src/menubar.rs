@@ -195,6 +195,13 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
         Some("shift+cmd+t"),
         crate::gaps::insert_at_caret,
     ));
+    items.push(menu_item(
+        "Format",
+        crate::note_links::MENU_TITLE,
+        "format-link-note",
+        None,
+        crate::note_links::begin,
+    ));
     items.push(menu_item("Format", "Code Block", "format-code-block", None, code_block_action));
     items.push(menu_item("Format", "Inline Code", "format-inline-code", None, inline_code_action));
 
@@ -208,6 +215,7 @@ pub fn menu_items() -> Vec<MenuItem<State>> {
     ));
     items.push(MenuItem::separator().menu("View"));
     items.push(menu_item("View", "Home", "view-home", None, home_action));
+    items.push(menu_item("View", crate::note_links::BACK, "view-back", Some("cmd+["), crate::note_links::go_back));
     items.push(menu_item(
         "View",
         "Toggle Sidebar",

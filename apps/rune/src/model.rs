@@ -291,6 +291,7 @@ pub struct State {
     pub paper_motion: crate::paper_motion::PaperMotion,
     pub ribbons: crate::ribbon::Ribbons,
     pub finished: crate::finished::Finished,
+    pub note_links: crate::note_links::NoteLinks,
     pub proof: crate::proof::ProofState,
     pub comparison: Option<Comparison>,
     pub sidebar_open: bool,
@@ -518,6 +519,7 @@ impl State {
             paper_motion: Default::default(),
             ribbons: Default::default(),
             finished: Default::default(),
+            note_links: Default::default(),
             proof: crate::proof::ProofState::default(),
             comparison: None,
             sidebar_open: true,
@@ -582,6 +584,7 @@ impl State {
             paper_motion: Default::default(),
             ribbons: Default::default(),
             finished: Default::default(),
+            note_links: Default::default(),
             proof: crate::proof::ProofState::default(),
             comparison: None,
             sidebar_open: true,
@@ -703,6 +706,7 @@ impl State {
         state.folders = folders;
         state.ribbons.load(&workspace);
         state.finished.load(&workspace);
+        state.note_links.load(&workspace);
         state.workspace = Some(workspace);
         state.load_assist_config();
         state.versions_bind_active();
@@ -734,8 +738,10 @@ impl State {
                 return;
             }
             self.close_margin();
-            self.flush_active();
+            self.leave_link_menu();
+        self.flush_active();
             self.close_comparison();
+            self.settle_links(true);
             // Take in what another window just did to this note before showing it.
             self.apply_window_changes(0.0);
             // Saving re-sorts the list, so find the note again.
@@ -773,7 +779,9 @@ impl State {
 
     pub fn go_home(&mut self) {
         self.close_margin();
+        self.leave_link_menu();
         self.flush_active();
+        self.settle_links(true);
         self.assist_cancel_job(true);
         self.assist.idle_deadline = None;
         self.stash.is_open = false;
@@ -826,6 +834,7 @@ impl State {
     }
 
     pub fn create_note_in(&mut self, folder: &str) -> Option<usize> {
+        self.leave_link_menu();
         self.flush_active();
         self.close_comparison();
         let id = self.next_id;
@@ -1018,6 +1027,7 @@ impl State {
         if drafts.is_empty() {
             return false;
         }
+        let before = self.note_paths();
         let moves = match workspace.move_drafts_native(&drafts, folder) {
             Ok(moves) => moves,
             Err(error) => {
@@ -1034,6 +1044,8 @@ impl State {
         for draft_id in moves.keys() {
             self.post_change(Change::Note(draft_id.clone()));
         }
+        self.notes_moved(&before, true);
+        self.settle_links(true);
         self.reveal_folder(folder);
         self.sidebar_context_menu = None;
         true
@@ -1090,6 +1102,7 @@ impl State {
         }
         let shown = removing_active && self.screen == Screen::Editor;
         let offset = self.place.offset_of(self.notes[index].id);
+        self.remember_path(&draft.path, &draft_id);
         let removed = self.notes.remove(index);
         for note in &mut self.notes {
             if note.parent.as_deref() == Some(draft_id.as_str()) {
@@ -1228,9 +1241,14 @@ impl State {
             }
             return false;
         }
+        let path = note.path.clone();
         match flush_note(workspace, note) {
             Ok(()) => {
                 let draft_id = note.draft_id.clone();
+                if note.path != path {
+                    let before = HashMap::from([(draft_id.clone(), path)]);
+                    self.notes_moved(&before, true);
+                }
                 self.resort_notes();
                 self.post_change(Change::Note(draft_id));
                 true
@@ -1253,6 +1271,7 @@ impl State {
             }
         }
         self.close_comparison();
+        let before = self.note_paths();
         let Some(workspace) = self.workspace.as_ref() else { return Ok(()) };
         for note in &mut self.notes {
             if note.is_dirty() {
@@ -1260,6 +1279,8 @@ impl State {
                     .map_err(|error| format!("Your last changes could not be saved: {error}"))?;
             }
         }
+        self.notes_moved(&before, true);
+        self.settle_links(true);
         Ok(())
     }
 
@@ -1455,7 +1476,9 @@ impl State {
     /// history when its text is unchanged.
     pub fn refresh_library(&mut self) {
         self.flush_active();
+        let before = self.note_paths();
         let Some(workspace) = self.workspace.as_ref() else { return };
+        self.note_links.load(workspace);
         let Ok(scan) = workspace.scan() else { return };
         let now = now_seconds();
         let active_id = self.notes.get(self.active).map(|note| note.draft_id.clone());
@@ -1481,12 +1504,15 @@ impl State {
         self.notes = notes;
         self.folders = scan.folders;
         self.settle_active(active_id);
+        self.notes_moved(&before, false);
     }
 
     /// Read one note again after another window changed, made or removed it.
     pub fn refresh_note(&mut self, draft_id: &str) {
         let Some(workspace) = self.workspace.as_ref() else { return };
         self.finished.load(workspace);
+        self.note_links.load(workspace);
+        let before = self.note_paths();
         let index = self.notes.iter().position(|note| note.draft_id == draft_id);
         if index.is_some_and(|index| self.notes[index].is_dirty()) {
             // Words typed here are saved first; they are newer than what was announced.
@@ -1519,6 +1545,7 @@ impl State {
         }
         self.notes.sort_by(newest_first);
         self.settle_active(active_id);
+        self.notes_moved(&before, false);
     }
 
     /// Point `active` at the same note after the list was rebuilt, or go Home if it is gone.
@@ -1638,7 +1665,7 @@ impl State {
         };
         let bytes = match format {
             ExportFormat::Markdown => {
-                let (visible, _assets) = NoteExport::visible_assets(&body);
+                let (visible, _assets) = NoteExport::visible_assets(&crate::note_links::words_only(&body).0);
                 NoteExport::markdown(&visible, &goal, options).into_bytes()
             }
             ExportFormat::Word => {
@@ -1695,6 +1722,74 @@ impl State {
     pub fn sync_slash(&mut self) {
         let body = self.notes.get(self.active).map(|note| &note.body);
         self.slash.sync(body);
+        self.sync_link_menu();
+    }
+
+    /// Make a note of this name beside the open one, without leaving the page. Gives its path.
+    pub fn create_linked_note(&mut self, name: &str, folder: &str) -> Option<String> {
+        let id = self.next_id;
+        let name = exchange::safe_name(name);
+        let note = if let Some(workspace) = self.workspace.as_ref() {
+            let made = workspace.available_path(&name, folder, &std::collections::HashSet::new()).and_then(|path| {
+                let stem = path.rsplit('/').next().unwrap_or(&path);
+                let draft = workspace.create(stem.strip_suffix(".md").unwrap_or(stem), folder, "", "")?;
+                note_for_draft(id, workspace, draft, now_seconds())
+            });
+            match made {
+                Ok(note) => note,
+                Err(error) => {
+                    eprintln!("Matilde: could not create a note: {error}");
+                    return None;
+                }
+            }
+        } else {
+            let mut note = Note::sample_new(id);
+            note.title = TextEdit::new(name.clone());
+            note.folder = folder.to_string();
+            note
+        };
+        self.next_id = id + 1;
+        let path = if note.path.is_empty() { format!("{name}.md") } else { note.path.clone() };
+        let draft_id = note.draft_id.clone();
+        self.notes.push(note);
+        self.resort_notes();
+        self.post_change(Change::Note(draft_id));
+        Some(path)
+    }
+
+    /// Write new addresses into a note's links. The note was not edited by the writer, so its
+    /// date and place in the list stay.
+    pub(crate) fn write_relinked(&mut self, index: usize, edits: &[(std::ops::Range<usize>, String)]) {
+        let note = &mut self.notes[index];
+        let was_dirty = note.is_dirty();
+        let observed = note.observed_body.clone();
+        let before = note.body.text.clone();
+        crate::note_links::replace_all(&mut note.body, edits);
+        let after = note.body.text.clone();
+        note.observed_body = after.clone();
+        if observed != before {
+            self.track_note_anchors(index, &observed, &before);
+        }
+        self.track_note_anchors(index, &before, &after);
+        let note = &mut self.notes[index];
+        if was_dirty || note.draft_id.is_empty() {
+            return;
+        }
+        let Some(workspace) = self.workspace.as_ref() else { return };
+        let Ok(Some(draft)) = workspace.draft(&note.draft_id) else { return };
+        if workspace.save(&draft, &after).is_err() {
+            return;
+        }
+        note.saved_body = after;
+        // A moment later than before, so other apps still notice the change.
+        if let (Some(modified), Ok(path)) = (note.disk_mtime, workspace.url(&note.path))
+            && let Ok(file) = fs::OpenOptions::new().write(true).open(path)
+        {
+            let _ = file.set_modified(modified + std::time::Duration::from_millis(1));
+        }
+        note.refresh_disk_stamp(workspace);
+        let draft_id = note.draft_id.clone();
+        self.post_change(Change::Note(draft_id));
     }
 
     pub fn set_notice(&mut self, message: impl Into<String>) {
@@ -1854,6 +1949,9 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     crate::place::arrive(state, tx);
     crate::ribbon::arrive(state, tx);
     crate::finished::tick(state, now, tx);
+    if state.settle_links(false) | crate::note_links::tick(state, now, tx) {
+        redraw = true;
+    }
     if crate::paper_motion::tick(state, now, tx) {
         redraw = true;
     }

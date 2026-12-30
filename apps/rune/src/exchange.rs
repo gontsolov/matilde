@@ -1999,7 +1999,16 @@ impl NoteImportParser {
     /// Reads a file's text. resolve_image gets an image reference as written (a path
     /// relative to the file, or an Obsidian file name) and returns the Markdown path of the
     /// copy, or None.
+    #[cfg(test)]
     pub fn note(text: &str, file_name: &str, resolve_image: &mut dyn FnMut(&str) -> Option<String>) -> ImportedNote {
+        let mut note = Self::linked_note(text, file_name, resolve_image);
+        note.body = replace_note_marks(&note.body, |_, _, label| label.to_string());
+        note
+    }
+
+    /// The same, with links to other notes left as marks: they lead somewhere only once every
+    /// file has its place.
+    fn linked_note(text: &str, file_name: &str, resolve_image: &mut dyn FnMut(&str) -> Option<String>) -> ImportedNote {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let stem = Path::new(file_name).file_stem().and_then(|stem| stem.to_str()).unwrap_or("Untitled").to_string();
         let extension = Path::new(file_name).extension().and_then(|ext| ext.to_str()).unwrap_or("").to_lowercase();
@@ -2366,7 +2375,83 @@ fn replace_images(
     out
 }
 
-/// [label](target.md#anchor) becomes its label; external links are left alone.
+const NOTE_MARK: &str = "](matilde-note:";
+
+/// A link to another note, until its place is known. Wiki links go by name, the others by path.
+fn note_mark(label: &str, wiki: bool, target: &str) -> String {
+    let target = target.split('#').next().unwrap_or("").trim();
+    if label.trim().is_empty() || label.contains(['[', ']', '\\']) || target.is_empty() {
+        return label.to_string();
+    }
+    format!("[{label}{NOTE_MARK}{}/{})", if wiki { "w" } else { "m" }, percent_encode_path(target))
+}
+
+/// Replace every mark with what its (wiki, target, label) becomes.
+fn replace_note_marks(text: &str, mut link: impl FnMut(bool, &str, &str) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(NOTE_MARK) {
+        let after = &rest[at + NOTE_MARK.len()..];
+        let (Some(open), Some(end)) = (rest[..at].rfind('['), after.find(')')) else { break };
+        let (kind, target) = after[..end].split_once('/').unwrap_or(("m", ""));
+        out.push_str(&rest[..open]);
+        out.push_str(&link(kind == "w", &percent_decode(target).unwrap_or_default(), &rest[open + 1..at]));
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A note that came in, for the links between it and the others.
+struct Arrived {
+    source: PathBuf,
+    draft: crate::workspace::Draft,
+    marked: String,
+}
+
+/// Where a link written in one imported file leads among the others.
+fn arrived_target<'a>(arrived: &'a [Arrived], from: &Arrived, wiki: bool, target: &str) -> Option<&'a Arrived> {
+    let here = from.source.parent()?;
+    if !wiki {
+        let wanted = crate::platform::canonicalize(here.join(target)).ok()?;
+        return arrived.iter().find(|note| note.source == wanted);
+    }
+    // By name, or by the end of a path; the nearest one when several share it.
+    let plain = |path: &str| {
+        let path = path.trim_start_matches('/').to_lowercase();
+        path.strip_suffix(".md").map(str::to_string).unwrap_or(path)
+    };
+    let wanted = plain(target);
+    arrived
+        .iter()
+        .filter(|note| {
+            let path = plain(&note.source.with_extension("").to_string_lossy().replace('\\', "/"));
+            path == wanted || path.ends_with(&format!("/{wanted}"))
+        })
+        .min_by_key(|note| (note.source.parent() != Some(here), note.source.as_os_str().len()))
+}
+
+/// Links between imported notes lead to their new places; the others stay plain words.
+fn link_arrived(workspace: &Workspace, arrived: &[Arrived]) {
+    for note in arrived.iter().filter(|note| note.marked.contains(NOTE_MARK)) {
+        let mut linked = false;
+        let folder = note.draft.folder();
+        let text = replace_note_marks(&note.marked, |wiki, target, label| {
+            match arrived_target(arrived, note, wiki, target) {
+                Some(to) => {
+                    linked = true;
+                    crate::links::markdown(label, &crate::note_links::address(&folder, &to.draft.path))
+                }
+                None => label.to_string(),
+            }
+        });
+        if linked && workspace.save(&note.draft, &text).is_ok() {
+            preserve_dates(workspace, &note.source, &note.draft);
+        }
+    }
+}
+
+/// [label](target.md#anchor) becomes a mark; external links are left alone.
 fn replace_note_links(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
@@ -2377,7 +2462,8 @@ fn replace_note_links(text: &str) -> String {
                 let lower = syntax.destination.to_lowercase();
                 if !syntax.destination.contains("://") && (lower.contains(".md") || lower.contains(".markdown")) {
                     let label: String = chars[i + 1..syntax.label_end].iter().collect();
-                    out.push_str(&label);
+                    let target = percent_decode(&syntax.destination).unwrap_or_else(|| syntax.destination.clone());
+                    out.push_str(&note_mark(&label, false, &target));
                     i = syntax.end;
                     continue;
                 }
@@ -2389,7 +2475,7 @@ fn replace_note_links(text: &str) -> String {
     out
 }
 
-/// [[target|alias]] becomes its alias or its display text.
+/// [[target|alias]] becomes a mark reading its alias or its display text.
 fn replace_wikilinks(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -2404,8 +2490,8 @@ fn replace_wikilinks(text: &str) -> String {
         let mut parts = inner.splitn(2, '|');
         let target = parts.next().unwrap_or("");
         match parts.next() {
-            Some(alias) => out.push_str(alias.trim()),
-            None => out.push_str(&display_target(target)),
+            Some(alias) => out.push_str(&note_mark(alias.trim(), true, target)),
+            None => out.push_str(&note_mark(&display_target(target), true, target)),
         }
         rest = &after[end + 2..];
     }
@@ -2604,6 +2690,7 @@ pub fn import_items(workspace: &Workspace, items: &[PathBuf], folder: &str) -> R
     workspace.valid_folder(folder)?;
     let root = crate::platform::canonicalize(workspace.root())?;
     let mut summary = ImportSummary::default();
+    let mut arrived = Vec::new();
     for source in items {
         let resolved = crate::platform::canonicalize(source).unwrap_or_else(|_| source.clone());
         if resolved == root || resolved.starts_with(&root) {
@@ -2614,16 +2701,17 @@ pub fn import_items(workspace: &Workspace, items: &[PathBuf], folder: &str) -> R
             continue;
         };
         if meta.is_dir() {
-            import_folder(workspace, &resolved, folder, &mut summary)?;
+            import_folder(workspace, &resolved, folder, &mut arrived, &mut summary)?;
         } else if has_extension(&resolved.to_string_lossy(), &NOTE_EXTENSIONS) {
             let parent = resolved.parent().unwrap_or(Path::new("")).to_path_buf();
             let mut images = ImageCopier { workspace, source_root: parent.clone(), index: HashMap::new(), copies: HashMap::new(), copied: 0 };
-            import_file(workspace, &resolved, folder, &mut images, &mut summary);
+            import_file(workspace, &resolved, folder, &mut images, &mut arrived, &mut summary);
             summary.images += images.copied;
         } else {
             summary.skipped += 1;
         }
     }
+    link_arrived(workspace, &arrived);
     Ok(summary)
 }
 
@@ -2661,7 +2749,13 @@ fn collect_folder(
     }
 }
 
-fn import_folder(workspace: &Workspace, source: &Path, parent: &str, summary: &mut ImportSummary) -> Result<()> {
+fn import_folder(
+    workspace: &Workspace,
+    source: &Path,
+    parent: &str,
+    arrived: &mut Vec<Arrived>,
+    summary: &mut ImportSummary,
+) -> Result<()> {
     let root = crate::platform::canonicalize(workspace.root())?;
     let mut notes = Vec::new();
     let mut index: HashMap<String, Vec<PathBuf>> = HashMap::new();
@@ -2698,7 +2792,7 @@ fn import_folder(workspace: &Workspace, source: &Path, parent: &str, summary: &m
             }
             destination = next;
         }
-        import_file(workspace, note, &destination, &mut images, summary);
+        import_file(workspace, note, &destination, &mut images, arrived, summary);
     }
     summary.images += images.copied;
     Ok(())
@@ -2745,6 +2839,7 @@ fn import_file(
     file: &Path,
     folder: &str,
     images: &mut ImageCopier,
+    arrived: &mut Vec<Arrived>,
     summary: &mut ImportSummary,
 ) {
     let Some(text) = read_note_text(file) else {
@@ -2754,7 +2849,8 @@ fn import_file(
     let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("Untitled.md").to_string();
     let note_dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
     let mut resolve = |reference: &str| images.copy(reference, &note_dir, folder);
-    let note = NoteImportParser::note(&text, &file_name, &mut resolve);
+    let note = NoteImportParser::linked_note(&text, &file_name, &mut resolve);
+    let words = replace_note_marks(&note.body, |_, _, label| label.to_string());
     let path = match workspace.available_path(&note.title, folder, &HashSet::new()) {
         Ok(path) => path,
         Err(_) => {
@@ -2767,7 +2863,7 @@ fn import_file(
         .and_then(|stem| stem.to_str())
         .unwrap_or(&note.title)
         .to_string();
-    let draft = match workspace.create(&name, folder, &note.goal, &note.body) {
+    let draft = match workspace.create(&name, folder, &note.goal, &words) {
         Ok(draft) => draft,
         Err(_) => {
             summary.skipped += 1;
@@ -2778,8 +2874,9 @@ fn import_file(
     summary.notes += 1;
     summary.left_out += note.left_out;
     if summary.first_draft_id.is_none() {
-        summary.first_draft_id = Some(draft.id);
+        summary.first_draft_id = Some(draft.id.clone());
     }
+    arrived.push(Arrived { source: file.to_path_buf(), draft, marked: note.body });
 }
 
 /// The imported file keeps its creation and edit dates, so the sidebar order stays meaningful.
@@ -3135,6 +3232,31 @@ let x = [[not a link]]; // %% not a comment %%
         let skipped = import_items(&workspace, &[other], "").unwrap();
         assert_eq!(skipped.skipped, 1);
         assert_eq!(skipped.message(), "Nothing imported, 1 skipped");
+    }
+
+    #[test]
+    fn links_between_imported_notes_lead_to_their_new_places() {
+        let (root, store, inbox) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+        let workspace = Workspace::open(root.path(), store.path()).unwrap();
+        let vault = inbox.path().join("Vault");
+        fs::create_dir_all(vault.join("Sub")).unwrap();
+        fs::write(
+            vault.join("Home.md"),
+            "## On [[Mira]]\n\nSee [[sub/mira|her letter]], [[Nobody]], [[Mira#Summer]], [all](Sub/Mira.md#x) and ==[[Mira]]==.",
+        )
+        .unwrap();
+        fs::write(vault.join("Sub/Mira.md"), "# To Mira\n\nBack [home](../Home.md) or [away](Away.md).").unwrap();
+        let source_date = fs::metadata(vault.join("Home.md")).unwrap().modified().unwrap();
+        import_items(&workspace, &[vault], "").unwrap();
+        assert_eq!(
+            fs::read_to_string(root.path().join("Vault/Home.md")).unwrap(),
+            "## On [Mira](Sub/To%20Mira.md)\n\nSee [her letter](Sub/To%20Mira.md), Nobody, [Mira › Summer](Sub/To%20Mira.md), [all](Sub/To%20Mira.md) and [Mira](Sub/To%20Mira.md)."
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("Vault/Sub/To Mira.md")).unwrap(),
+            "Back [home](../Home.md) or away."
+        );
+        assert_eq!(fs::metadata(root.path().join("Vault/Home.md")).unwrap().modified().unwrap(), source_date);
     }
 
     #[test]

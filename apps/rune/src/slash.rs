@@ -80,6 +80,7 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand { title: "Placeholder", section: SlashSection::Insert, keywords: "tk placeholder later gap todo come back", template: "[TK to come]", placeholder: Some("to come"), block: false, glyph: SlashGlyph::Icon(&icons::PENCIL) },
     SlashCommand { title: "Code block", section: SlashSection::Insert, keywords: "fenced code block", template: "```\nCode\n```", placeholder: Some("Code"), block: true, glyph: SlashGlyph::Icon(&icons::BRACES) },
     SlashCommand { title: "Link", section: SlashSection::Insert, keywords: "url link", template: "[text](https://example.com)", placeholder: Some("https://example.com"), block: false, glyph: SlashGlyph::Icon(&icons::LINK) },
+    SlashCommand { title: "Link to Note", section: SlashSection::Insert, keywords: "wiki mention reference", template: "[[", placeholder: None, block: false, glyph: SlashGlyph::Icon(&icons::FILE_TEXT) },
     SlashCommand { title: "Image", section: SlashSection::Insert, keywords: "local image picture photo", template: "![Image](image.png)", placeholder: Some("image.png"), block: true, glyph: SlashGlyph::Icon(&icons::PHOTO) },
     SlashCommand { title: "Bold", section: SlashSection::Style, keywords: "strong bold", template: "**text**", placeholder: Some("text"), block: false, glyph: SlashGlyph::Icon(&icons::BOLD) },
     SlashCommand { title: "Italic", section: SlashSection::Style, keywords: "emphasis italic", template: "*text*", placeholder: Some("text"), block: false, glyph: SlashGlyph::Icon(&icons::ITALIC) },
@@ -128,7 +129,7 @@ pub fn query(text: &str, selection: (usize, usize)) -> Option<SlashQuery> {
 }
 
 /// Whether `offset` sits inside a fenced code block or an inline code span.
-fn in_code_context(text: &str, offset: usize) -> bool {
+pub(crate) fn in_code_context(text: &str, offset: usize) -> bool {
     if offset > text.len() || !text.is_char_boundary(offset) {
         return false;
     }
