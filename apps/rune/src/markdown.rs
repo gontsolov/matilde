@@ -171,8 +171,7 @@ pub fn style_markdown_with(
         if is_horizontal_rule(raw_line) {
             blocks.push((line_start..line_end, Some(Block::Divider)));
             if !line_has_caret {
-                out.replacements
-                    .push((line_start..line_end, "\u{2003}".to_string()));
+                replace_marker(&mut out, line_start..line_end, "\u{2003}");
                 out.dividers.push(Divider { line, range: line_start..line_end, soft: false });
             } else {
                 out.spans
@@ -220,8 +219,7 @@ pub fn style_markdown_with(
         if let Some(prefix_len) = parse_blockquote(raw_line) {
             blocks.push((line_start..line_end, Some(Block::Quote)));
             let content_start = line_start + prefix_len;
-            out.replacements
-                .push((line_start..content_start, "│ ".to_string()));
+            replace_marker(&mut out, line_start..content_start, "│ ");
             out.spans.push(
                 Span::new(line_start, content_start)
                     .weight(500.0)
@@ -269,8 +267,7 @@ pub fn style_markdown_with(
             blocks.push((line_start..line_end, Some(Block::List)));
             let marker_start = line_start + indent_len;
             let content_start = line_start + marker_end;
-            out.replacements
-                .push((marker_start..content_start, "• ".to_string()));
+            replace_marker(&mut out, marker_start..content_start, "• ");
             out.spans.push(
                 Span::new(marker_start, content_start)
                     .weight(600.0)
@@ -311,6 +308,18 @@ pub fn style_markdown_with(
 
     out.lines = blocks;
     out
+}
+
+/// Draws `shown` in place of an ASCII marker. The marker's last byte is concealed rather than
+/// replaced: Rune only translates the places of line widgets (the space between lines) into what
+/// is drawn when something in the field is concealed. Without this, a list alone in a note puts
+/// that space under the wrong line.
+pub fn replace_marker(out: &mut StyledMarkdown, marker: Range<usize>, shown: &str) {
+    let end = if marker.len() > 1 { marker.end - 1 } else { marker.end };
+    out.replacements.push((marker.start..end, shown.to_string()));
+    if end < marker.end {
+        out.conceal.push(end..marker.end);
+    }
 }
 
 /// How much of its strength a softened paragraph keeps.

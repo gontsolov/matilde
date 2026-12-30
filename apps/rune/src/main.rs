@@ -3834,6 +3834,16 @@ fn main() {
                 s.screen = Screen::Home;
             }),
             ("note-links", |s| *s = note_links::scene(false, "")),
+            ("list-new-item", |s| {
+                s.screen = Screen::Editor;
+                s.active = 0;
+                s.theme_override = Some(false);
+                s.notes[0].private_comments.clear();
+                s.notes[0].reviews.clear();
+                s.notes[0].body = TextEdit::new("- test point here\n- another point\n- ").with_return_inserts_newline(true);
+                let end = s.notes[0].body.text.len();
+                s.notes[0].body.set_selection(end, end);
+            }),
             ("note-links-dark", |s| *s = note_links::scene(true, "")),
             ("note-links-menu", |s| *s = note_links::scene(false, "menu")),
             ("note-links-new", |s| *s = note_links::scene(true, "new")),
@@ -4434,6 +4444,67 @@ mod surface_tests {
         for letter in words.chars() {
             runtime.key(KeyEvent { key: Key::Text(letter.to_string()), mods: rune::Mods::NONE });
             runtime.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn a_new_list_item_opens_where_its_words_will_be() {
+        // Nothing else in these notes is concealed, which is when the space used to slip.
+        let long = "- item\n".repeat(12) + "- two";
+        for (body, marker) in [
+            ("- one\n- two", 2),
+            (long.as_str(), 2),
+            ("1. one\n2. two", 3),
+            ("- [ ] one\n- [ ] two", 6),
+            ("- one\n  - two", 4),
+            ("> one\n> two", 2),
+            ("[TK]\n[TK]\n[TK the storm]\n[TK]", 0),
+            ("one\n\n------\n\n[TK] two", 0),
+        ] {
+            let mut runtime = editor();
+            runtime.update(|s, _tx| {
+                s.notes[0].body = TextEdit::new(body).with_return_inserts_newline(true);
+            });
+            let end = body.len();
+            select(&mut runtime, end, end);
+            let field = format!("body-{}", runtime.state.notes[0].id);
+            let spaces = |runtime: &Runtime<State>| {
+                (0..20)
+                    .map_while(|i| runtime.presented(&format!("{field}-gap-{i}")))
+                    .map(|(rect, _)| rect[1])
+                    .collect::<Vec<_>>()
+            };
+            runtime.key(KeyEvent { key: Key::Enter, mods: rune::Mods::NONE });
+            settle(&mut runtime);
+            let opened = spaces(&runtime);
+            typed(&mut runtime, "words");
+            settle(&mut runtime);
+            let written = spaces(&runtime);
+            // A paragraph only gets its own space once it has words.
+            assert_eq!(opened, written[..opened.len()], "{body:?}");
+            assert!(written.windows(2).all(|pair| pair[1] - pair[0] >= 28.0), "{body:?}: {written:?}");
+            if marker > 0 {
+                assert_eq!(opened.len(), written.len(), "{body:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_caret_never_rests_inside_a_list_marker() {
+        for body in ["- one\n- two", "> one\n> two"] {
+            let mut runtime = editor();
+            runtime.update(|s, _tx| {
+                s.notes[0].body = TextEdit::new(body).with_return_inserts_newline(true);
+            });
+            select(&mut runtime, 8, 8);
+            let mut places = Vec::new();
+            for key in [Key::Left, Key::Left, Key::Right, Key::Right] {
+                runtime.key(KeyEvent { key, mods: rune::Mods::NONE });
+                runtime.frame(1.0 / 60.0);
+                places.push(runtime.state.notes[0].body.range().0);
+            }
+            eprintln!("{places:?}");
+            assert!(!places.contains(&7), "{places:?}");
         }
     }
 
