@@ -148,6 +148,7 @@ pub fn suggested_name(name: &str) -> String {
 
 /// Hide the close, minimize and zoom buttons of a window, or fade them in.
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 pub fn show_window_buttons(number: u32, shown: bool) {
     use rune_objc::runtime::AnyObject;
     use rune_objc::{class, msg_send};
