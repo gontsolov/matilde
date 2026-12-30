@@ -241,6 +241,20 @@ pub fn welcome_view(s: &State, p: Paper) -> El {
         .child(body)
 }
 
+/// First launch for pictures: the welcome screen, or the moment after Start writing.
+pub fn scene(dark: bool, started: bool) -> State {
+    let mut state = welcome_state();
+    if started {
+        let folder = std::env::temp_dir().join(format!("matilde-welcome-{}", std::process::id()));
+        if let Ok(loaded) = load_workspace(&folder.join("Matilde"), &folder.join("store")) {
+            state = loaded;
+            state.open_note(0);
+        }
+    }
+    state.theme_override = Some(dark);
+    state
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

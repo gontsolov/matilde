@@ -3875,6 +3875,9 @@ fn main() {
                 s.finished.menu_open = true;
             }),
             ("finished-asking", |s| *s = finished::asking_scene(false)),
+            ("welcome", |s| *s = welcome::scene(false, false)),
+            ("welcome-dark", |s| *s = welcome::scene(true, false)),
+            ("welcome-started", |s| *s = welcome::scene(false, true)),
             ("finished-home", |s| *s = finished::home_scene(false)),
             ("finished-home-dark", |s| *s = finished::home_scene(true)),
             ("finished-falling", |s| *s = finished::pressing_scene(false, 0.32)),
