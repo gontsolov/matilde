@@ -634,7 +634,7 @@ impl State {
 
     /// Production launch: open the chosen, default or already existing Matilde workspace and
     /// seed its welcome document when empty. A machine with no workspace yet opens on the
-    /// welcome screen instead, and nothing is created until Start writing or Choose a folder.
+    /// welcome screen instead, and nothing is created until Start writing.
     pub fn launch() -> Self {
         let prefs_path = crate::prefs::default_path();
         let prefs = crate::prefs::Preferences::load(&prefs_path);
@@ -667,6 +667,7 @@ impl State {
                     eprintln!("Matilde: could not open the workspace: {error}");
                     let mut state = crate::welcome::welcome_state();
                     state.set_error_notice(format!("Could not open the notes folder: {error}"));
+                    state.first_page.look_for_folder();
                     state
                 }
             },
@@ -675,6 +676,7 @@ impl State {
                 if let Some(path) = missing {
                     let shown = crate::prefs::display_path(std::path::Path::new(&path));
                     state.set_error_notice(format!("Your notes folder {shown} can\u{2019}t be found."));
+                    state.first_page.look_for_folder();
                 }
                 state
             }

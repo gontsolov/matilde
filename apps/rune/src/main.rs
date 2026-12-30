@@ -344,7 +344,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("root")
         .w_full()
         .h_full()
-        .fill(p.bg)
+        .fill(if s.is_see_through() { Color::TRANSPARENT } else { p.bg })
         .on_key_preview(handle_global_key)
         .on_pointer_move(|s: &mut State, at: PointerPress| {
             versions::pointer_moved(s, at.x, at.y);
@@ -3407,15 +3407,19 @@ fn is_tooling_run() -> bool {
         .any(|argument| tooling_flag(&argument.to_string_lossy()))
 }
 
+thread_local! {
+    /// The main window's state, made before its window because that may have to be see-through.
+    static LAUNCHED: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) };
+}
+
 fn init_state() -> State {
     if is_tooling_run() {
-        State::default()
-    } else {
-        updates::init();
-        let mut state = State::launch();
-        state.window = windows::MAIN.into();
-        state
+        return State::default();
     }
+    updates::init();
+    let mut state = LAUNCHED.take().unwrap_or_else(State::launch);
+    state.window = windows::MAIN.into();
+    state
 }
 
 /// Close this window: save it, then let the other windows carry on without it.
@@ -4253,9 +4257,17 @@ fn main() {
         ..AppSpec::new("Matilde (Rune)", (1240.0, 820.0), init_state, view)
     };
 
-    let app = window_app(windows::MAIN, spec);
+    let mut app = window_app(windows::MAIN, spec);
     if !is_tooling_run() {
         slip::install_live();
+        let mut state = State::launch();
+        if state.begin_see_through() {
+            app = app.transparent(true).on_window(|native| {
+                windows::attach(windows::MAIN, native);
+                windows::show_buttons(windows::MAIN, false);
+            });
+        }
+        LAUNCHED.set(Some(state));
     }
     app.run();
 }
@@ -5285,9 +5297,6 @@ mod surface_tests {
         runtime
             .find_by_role_in("welcome-body", "button", "Start writing")
             .expect("start writing");
-        runtime
-            .find_by_role_in("welcome-body", "button", "Choose a folder…")
-            .expect("choose a folder");
         click_button(&mut runtime, "welcome-body", "Start writing");
         assert_eq!(runtime.state.screen, Screen::Editor);
         assert_eq!(runtime.state.notes[0].title.text, crate::first_page::TITLE);

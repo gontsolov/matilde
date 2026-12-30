@@ -143,6 +143,38 @@ pub fn suggested_name(name: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// The window's own buttons
+// ---------------------------------------------------------------------------
+
+/// Hide the close, minimize and zoom buttons of a window, or fade them in.
+#[cfg(target_os = "macos")]
+pub fn show_window_buttons(number: u32, shown: bool) {
+    use rune_objc::runtime::AnyObject;
+    use rune_objc::{class, msg_send};
+    // SAFETY: called on the main thread with the app running. Every message is a plain AppKit one,
+    // and each object is checked before it is used.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let window: *mut AnyObject = msg_send![app, windowWithWindowNumber: number as isize];
+        if window.is_null() {
+            return;
+        }
+        for kind in 0usize..3 {
+            let button: *mut AnyObject = msg_send![window, standardWindowButton: kind];
+            if button.is_null() {
+                continue;
+            }
+            if shown {
+                let soft: *mut AnyObject = msg_send![button, animator];
+                let _: () = msg_send![soft, setAlphaValue: 1.0f64];
+            } else {
+                let _: () = msg_send![button, setAlphaValue: 0.0f64];
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Shortcuts
 // ---------------------------------------------------------------------------
 

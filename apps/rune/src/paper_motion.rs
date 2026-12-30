@@ -254,10 +254,28 @@ pub fn over(s: &State, cx: &Cx<State>, p: Paper, dark: bool) -> Option<El> {
 }
 
 fn crumpled(progress: &Live<f32>, dark: bool) -> ElementShader {
-    static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::new(CRUMPLE_WGSL));
+    static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| {
+        ShaderSpec::new(format!("{POSE_WGSL}{PAPER_BALL_WGSL}{CRUMPLE_WGSL}"))
+    });
     ElementShader::new((*SPEC).clone()).uniforms(
         ShaderUniforms::new()
             .live_f32(progress.smooth_with(Curve::linear(CRUMPLE_SECONDS as f32)))
+            .f32(if dark { 1.0 } else { 0.0 }),
+    )
+}
+
+pub const UNFOLD_SECONDS: f64 = 2.0;
+
+/// The crumple the other way round: a ball drops in and opens into the page.
+pub fn unfolded(progress: &Live<f32>, dark: bool) -> ElementShader {
+    static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| {
+        ShaderSpec::new(format!(
+            "const SECONDS: f32 = {UNFOLD_SECONDS:?};\n{POSE_WGSL}{PAPER_BALL_WGSL}{UNFOLD_WGSL}"
+        ))
+    });
+    ElementShader::new((*SPEC).clone()).uniforms(
+        ShaderUniforms::new()
+            .live_f32(progress.smooth_with(Curve::linear(UNFOLD_SECONDS as f32)))
             .f32(if dark { 1.0 } else { 0.0 }),
     )
 }
@@ -462,7 +480,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
 
 /// The page creases into facets, draws together into a ball and drops out of the window. Each
 /// facet shows its own part of the page, so the writing breaks along the folds.
-const CRUMPLE_WGSL: &str = r#"
+const PAPER_BALL_WGSL: &str = r#"
 const BALL: f32 = 54.0;
 
 fn rnd(p: vec2<f32>) -> vec2<f32> {
@@ -526,21 +544,20 @@ fn outline(q: vec2<f32>, half: vec2<f32>, round: f32) -> f32 {
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let t = clamp(rune_param(0u), 0.0, 1.0);
     let dark = rune_param(1u);
-    if (t >= 1.0) { return vec4<f32>(0.0); }
-    if (t <= 0.0) { return rune_sample(in.uv); }
+    if (t == GONE) { return vec4<f32>(0.0); }
+    if (t == FLAT) { return rune_sample(in.uv); }
     let size = u_rune.size;
     let page = size * 0.5;
-
-    let crease = smoothstep(0.0, 0.26, t);
-    let gather = smoothstep(0.05, 0.62, t);
-    let fall = max(t - 0.56, 0.0) / 0.44;
-    let half = mix(page, vec2<f32>(BALL), gather);
-    let drop = fall * fall * (page.y + BALL + 120.0) - 46.0 * fall;
-    let centre = page + vec2<f32>(34.0 * fall, drop);
-    let turned = 0.16 * gather + 1.1 * fall;
+    let pose = pose(t, page);
+    let crease = pose.crease;
+    let gather = pose.gather;
+    let half = pose.half;
+    let turned = pose.turned;
     let round = smoothstep(0.25, 0.95, gather);
+    // Paper coming into the window from above does not show the window's edge.
+    let veil = mix(1.0, smoothstep(0.0, 90.0, in.uv.y * size.y), pose.veil);
 
-    let at = in.uv * size - centre;
+    let at = in.uv * size - pose.centre;
     let q = spin(at, -turned);
     let p = q / half;
 
@@ -557,12 +574,13 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let n = outline(q, half, round) * (1.0 + 0.05 * crease + mix(0.035, 0.085, gather) * buckle);
     let inside = (1.0 - n) * min(half.x, half.y);
 
-    let reach = spin(at - vec2<f32>(0.0, mix(6.0, 14.0, gather)), -turned);
+    let reach = spin(at - vec2<f32>(0.0, mix(6.0, 14.0, gather) + pose.lift * 0.5), -turned);
     let corner = mix(26.0, BALL, round);
     let gap = abs(reach) - half + vec2<f32>(corner + 8.0);
     let beyond = length(max(gap, vec2<f32>(0.0))) + min(max(gap.x, gap.y), 0.0) - corner;
-    let shadow = (1.0 - smoothstep(-14.0, 26.0, beyond)) * mix(0.11, 0.35, dark) * crease;
-    if (inside < -1.0) { return vec4<f32>(0.0, 0.0, 0.0, shadow); }
+    let shadow = (1.0 - smoothstep(-14.0 - pose.lift * 0.2, 26.0 + pose.lift * 0.4, beyond)) * mix(0.11, 0.35, dark) * crease
+        / (1.0 + pose.lift * 0.02);
+    if (inside < -1.0) { return vec4<f32>(0.0, 0.0, 0.0, shadow * veil); }
 
     // Inside a facet the writing keeps nearly its own size instead of shrinking to dust.
     let slant = big.middle - vec2<f32>(5.3, 8.1);
@@ -597,10 +615,58 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
 
     let alpha = clamp(inside + 0.5, 0.0, 1.0);
     let lit = rune_from_srgb(vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0)).rgb;
-    return vec4<f32>(lit * alpha, alpha + shadow * (1.0 - alpha));
+    return vec4<f32>(lit * alpha, alpha + shadow * (1.0 - alpha)) * veil;
 }
 "#;
 
+/// How the sheet stands at a moment: how creased and gathered it is, where, how large, how far it
+/// has turned, how high it is above what lies under it, and whether it is coming in from above.
+const POSE_WGSL: &str = r#"
+struct Pose {
+    crease: f32, gather: f32, centre: vec2<f32>, half: vec2<f32>, turned: f32, lift: f32, veil: f32,
+}
+"#;
+
+/// A page gathers into a ball and is tossed away.
+const CRUMPLE_WGSL: &str = r#"
+const FLAT: f32 = 0.0;
+const GONE: f32 = 1.0;
+
+fn pose(t: f32, page: vec2<f32>) -> Pose {
+    let gather = smoothstep(0.05, 0.62, t);
+    let fall = max(t - 0.56, 0.0) / 0.44;
+    let drop = fall * fall * (page.y + BALL + 120.0) - 46.0 * fall;
+    return Pose(
+        smoothstep(0.0, 0.26, t), gather, page + vec2<f32>(34.0 * fall, drop),
+        mix(page, vec2<f32>(BALL), gather), 0.16 * gather + 1.1 * fall, 0.0, 0.0,
+    );
+}
+"#;
+
+/// A ball drops in from above, lands with one small hop, and opens into the page.
+const UNFOLD_WGSL: &str = r#"
+const GONE: f32 = 0.0;
+const FLAT: f32 = 1.0;
+
+fn pose(t: f32, page: vec2<f32>) -> Pose {
+    let s = t * SECONDS;
+    let fall = clamp(s / 0.52, 0.0, 1.0);
+    let hop = clamp((s - 0.52) / 0.24, 0.0, 1.0);
+    let height = (1.0 - fall * fall) * (page.y + BALL + 60.0) + 15.0 * 4.0 * hop * (1.0 - hop);
+    // It gives a little as it touches down.
+    let hit = max(s - 0.52, 0.0);
+    let squash = 0.16 * exp(-hit * 13.0) * smoothstep(0.0, 0.03, hit);
+    let open = clamp((s - 0.86) / 1.0, 0.0, 1.0);
+    let gather = 1.0 - open * open * open * (open * (open * 6.0 - 15.0) + 10.0);
+    let ball = vec2<f32>(BALL) * vec2<f32>(1.0 + 0.7 * squash, 1.0 - squash);
+    return Pose(
+        1.0 - smoothstep(1.35, SECONDS - 0.02, s), gather,
+        page + vec2<f32>(-26.0 * (1.0 - fall), -height + BALL * squash * gather),
+        mix(page, ball, gather), (0.24 - 1.5 * (1.0 - fall) + 0.12 * hop) * gather,
+        min(height, 90.0), 1.0 - step(0.8, s),
+    );
+}
+"#;
 #[cfg(test)]
 mod tests {
     use super::*;

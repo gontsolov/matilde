@@ -58,6 +58,18 @@ pub fn attach(key: &str, native: &WindowHandle) {
     });
 }
 
+/// Hide a window's close, minimize and zoom buttons, or bring them in softly.
+pub fn show_buttons(key: &str, shown: bool) {
+    #[cfg(target_os = "macos")]
+    if let Some(number) = WINDOWS.with_borrow(|windows| {
+        windows.iter().find(|window| window.key == key)?.native.as_ref()?.window_number()
+    }) {
+        crate::platform::show_window_buttons(number, shown);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (key, shown);
+}
+
 pub fn unregister(key: &str) {
     let next = WINDOWS.with_borrow_mut(|windows| {
         windows.retain(|window| window.key != key);

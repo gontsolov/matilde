@@ -1,5 +1,5 @@
-//! The first minutes with Matilde: a sheet settles on the desk, the name is written on it, and the
-//! first page asks one question. The answer is a real note. Once there is something to read, one
+//! The first minutes with Matilde: a ball of paper drops in and opens into a sheet, the name is
+//! written on it, and the first page asks one question. The answer is a real note. Once there is something to read, one
 //! prepared comment shows how Matilde replies, and the page is finished with the seal.
 //!
 //! The comment is only drawn: nothing is sent, and nothing about it is saved with the note. The
@@ -18,9 +18,10 @@ use crate::comments::{self, MarginKey};
 use crate::keep_going;
 use crate::markdown::StyledMarkdown;
 use crate::model::{Note, Screen, State};
-use crate::paper_motion;
+use crate::paper_motion::{self, UNFOLD_SECONDS};
 use crate::theme::{Paper, serif, ui_font};
 use crate::ui;
+use crate::windows;
 
 const WAKE: WakeKey = WakeKey::new(31);
 
@@ -34,11 +35,10 @@ const HONEST: &str = "An example. Nothing was sent.";
 const OFFERED: &str = "firstPage";
 
 // When each part of the welcome begins, in seconds after the window is first drawn.
-const SHEET_SECONDS: f64 = 1.0;
-const NAME_AT: f64 = 0.75;
+const NAME_AT: f64 = 1.8;
 const NAME_SECONDS: f32 = 1.5;
-const LINE_AT: f64 = 2.0;
-const START_AT: f64 = 2.5;
+const LINE_AT: f64 = 3.0;
+const START_AT: f64 = 3.4;
 
 /// Matilde answers once there is something to read and the writer has stopped for a moment.
 const ENOUGH_WORDS: usize = 5;
@@ -48,6 +48,8 @@ const LONG_PAUSE: f64 = 5.0;
 pub struct FirstPage {
     arrival: Arrival,
     page: Option<Page>,
+    /// The notes folder is gone or can't be opened, so the welcome offers another one.
+    pub needs_folder: bool,
 }
 
 /// The welcome screen coming together.
@@ -55,6 +57,8 @@ struct Arrival {
     seen: Cell<bool>,
     started: Option<f64>,
     landed: bool,
+    /// The window shows what is behind it until the sheet lies flat.
+    see_through: bool,
     sheet: Live<f32>,
     name: Live<f32>,
     line: Live<f32>,
@@ -85,13 +89,48 @@ impl Default for FirstPage {
                 seen: Cell::new(false),
                 started: None,
                 landed: false,
+                see_through: false,
                 sheet: Live::new(0.0),
                 name: Live::new(0.0),
                 line: Live::new(0.0),
                 start: Live::new(0.0),
             },
             page: None,
+            needs_folder: false,
         }
+    }
+}
+
+impl Arrival {
+    /// Everything in place at once.
+    fn stand(&mut self) {
+        for part in [&self.sheet, &self.name, &self.line, &self.start] {
+            part.snap(1.0);
+        }
+        self.landed = true;
+    }
+}
+
+impl FirstPage {
+    /// Someone who has written here before: no opening, and a way to their folder.
+    pub fn look_for_folder(&mut self) {
+        self.needs_folder = true;
+        self.arrival.stand();
+    }
+}
+
+impl State {
+    /// A real first launch on the Mac opens in a see-through window. Windows can't change a
+    /// window that way without making a new one, so there the ball lands on the desk.
+    pub fn begin_see_through(&mut self) -> bool {
+        let clear = cfg!(target_os = "macos") && self.screen == Screen::Welcome && !self.first_page.arrival.landed;
+        self.first_page.arrival.see_through = clear;
+        clear
+    }
+
+    /// Whether the window behind the welcome is still see-through.
+    pub fn is_see_through(&self) -> bool {
+        self.screen == Screen::Welcome && self.first_page.arrival.see_through && !self.paper_motion.is_still()
     }
 }
 
@@ -137,8 +176,17 @@ impl State {
 
 /// Bring the welcome together, and notice when the first page is ready for an answer.
 pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    if s.screen == Screen::Welcome {
-        return arrive(s, now, tx);
+    let arriving = s.screen == Screen::Welcome;
+    let redraw = arriving && arrive(s, now, tx);
+    let arrival = &mut s.first_page.arrival;
+    if arrival.see_through && (!arriving || arrival.landed) {
+        arrival.see_through = false;
+        tx.set_window_transparent(false);
+        windows::show_buttons(&s.window, true);
+        return true;
+    }
+    if arriving {
+        return redraw;
     }
     let Some(page) = s.first_page.page.as_mut() else { return false };
     let open = (s.screen == Screen::Editor).then(|| s.notes.get(s.active)).flatten();
@@ -182,10 +230,7 @@ fn arrive(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return false;
     }
     if still {
-        for part in [&arrival.sheet, &arrival.name, &arrival.line, &arrival.start] {
-            part.snap(1.0);
-        }
-        arrival.landed = true;
+        arrival.stand();
         return true;
     }
     let started = *arrival.started.get_or_insert(now);
@@ -201,7 +246,7 @@ fn arrive(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             next = Some(started + at);
         }
     }
-    let land = started + SHEET_SECONDS;
+    let land = started + UNFOLD_SECONDS;
     let mut redraw = false;
     if !arrival.landed {
         if now >= land {
@@ -217,15 +262,15 @@ fn arrive(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     redraw
 }
 
-/// The welcome screen's paper, settling onto the desk with everything on it.
-pub fn settle(s: &State, content: El, p: Paper, dark: bool) -> El {
+/// The welcome screen's paper, dropping in as a ball and opening with everything on it.
+pub fn unfold(s: &State, content: El, p: Paper, dark: bool) -> El {
     let arrival = &s.first_page.arrival;
     arrival.seen.set(true);
     let sheet = el().key("welcome-sheet").w_full().h_full().absolute(0.0, 0.0).child(content);
     if arrival.landed {
         sheet
     } else {
-        sheet.fill(p.bg).shader(paper_motion::laid(&arrival.sheet, dark, false, SHEET_SECONDS))
+        sheet.fill(p.bg).shader(paper_motion::unfolded(&arrival.sheet, dark))
     }
 }
 
@@ -474,7 +519,7 @@ mod tests {
     }
 
     fn begin(runtime: &mut Runtime<State>) {
-        run(runtime, 3.5);
+        run(runtime, 4.5);
         press(runtime, "welcome-body", "Start writing");
         run(runtime, 0.6);
     }
@@ -603,16 +648,56 @@ mod tests {
     fn the_welcome_comes_together_once_and_stands_at_once_under_reduce_motion() {
         let temp = tempfile::tempdir().unwrap();
         let mut runtime = launched(temp.path(), false);
-        run(&mut runtime, 0.3);
+        assert!(runtime.state.first_page.arrival.sheet.get() < 1.0);
+        run(&mut runtime, 1.5);
         assert!(!runtime.state.first_page.arrival.landed);
         assert_eq!(runtime.state.first_page.arrival.start.get(), 0.0);
-        run(&mut runtime, 3.0);
+        run(&mut runtime, 2.5);
         assert!(runtime.state.first_page.arrival.landed);
         assert_eq!(runtime.state.first_page.arrival.start.get(), 1.0);
         let mut runtime = launched(temp.path(), true);
         run(&mut runtime, 0.05);
         assert!(runtime.state.first_page.arrival.landed);
         assert_eq!(runtime.state.first_page.arrival.start.get(), 1.0);
+    }
+
+    #[test]
+    fn the_window_is_see_through_only_until_the_sheet_lies_flat() {
+        let opening = |still: bool| {
+            let temp = tempfile::tempdir().unwrap();
+            let mut runtime = launched(temp.path(), still);
+            runtime.state.first_page.arrival.see_through = true;
+            runtime.frame(FRAME);
+            (temp, runtime)
+        };
+        let (_temp, mut runtime) = opening(false);
+        run(&mut runtime, 1.0);
+        assert!(runtime.state.is_see_through());
+        run(&mut runtime, 1.5);
+        assert!(!runtime.state.first_page.arrival.see_through);
+
+        // Return starts writing at once, and the page is never see-through.
+        let (_temp, mut runtime) = opening(false);
+        runtime.update(|s, tx| s.start_writing(tx));
+        run(&mut runtime, 0.2);
+        assert_eq!(step(&runtime), Some(Step::Writing));
+        assert!(!runtime.state.first_page.arrival.see_through);
+
+        let (_temp, mut runtime) = opening(true);
+        assert!(!runtime.state.is_see_through());
+        run(&mut runtime, 0.1);
+        assert!(!runtime.state.first_page.arrival.see_through);
+    }
+
+    #[test]
+    fn a_missing_folder_can_be_replaced_from_the_welcome() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut runtime = launched(temp.path(), false);
+        assert!(runtime.find_by_role_in("welcome-body", "button", "Choose a folder\u{2026}").is_err());
+        runtime.update(|s, _tx| s.first_page.look_for_folder());
+        run(&mut runtime, 0.1);
+        assert!(runtime.find_by_role_in("welcome-body", "button", "Choose a folder\u{2026}").is_ok());
+        assert!(!runtime.state.begin_see_through());
     }
 
     #[test]

@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use rune::{Color, Cursor, El, FileDialogOptions, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, FileDialogOptions, Tx, col, el, text};
 
 use crate::model::{Screen, State};
 use crate::prefs;
@@ -107,8 +107,7 @@ impl State {
         Ok(())
     }
 
-    /// Start writing on this machine: create or reuse ~/Documents/Matilde (or the folder the
-    /// welcome screen names) and begin the first page in a brand-new workspace.
+    /// Start writing on this machine: create or reuse ~/Documents/Matilde and begin the first page in a brand-new workspace.
     pub fn start_writing(&mut self, _tx: &mut Tx) {
         let root = self
             .default_root
@@ -120,6 +119,7 @@ impl State {
         };
         let root = root;
         if let Err(error) = self.start_writing_in(&root) {
+            self.first_page.needs_folder = true;
             self.set_error_notice(error);
         }
     }
@@ -169,20 +169,10 @@ impl State {
             tx.instant();
         });
     }
-
-    /// The folder shown on the welcome screen and in Settings.
-    pub fn welcome_folder_label(&self) -> String {
-        let root = self
-            .default_root
-            .clone()
-            .unwrap_or_else(workspace::default_workspace_root);
-        let shown = prefs::display_path(&root);
-        shown.strip_prefix("~/").unwrap_or(&shown).to_string()
-    }
 }
 
-/// The calm first-launch screen: a sheet of paper with the name written on it, Start writing, a
-/// quiet secondary way to choose another folder, and the folder it will use.
+/// The calm first-launch screen: a sheet of paper with the name written on it and Start
+/// writing. Another folder is offered only when the one in use can't be opened.
 pub fn welcome_view(s: &State, p: Paper, dark: bool) -> El {
     let drag_bar = el().key("welcome-drag").w_full().h(42.0).window_drag().absolute(0.0, 0.0);
     let line = text("The writing is yours.")
@@ -206,15 +196,10 @@ pub fn welcome_view(s: &State, p: Paper, dark: bool) -> El {
                 .font(ui_font(13.5, 500.0))
                 .color(p.button_ink),
         );
-    let folder = row()
-        .center_y()
-        .gap(2.0)
-        .child(
-            text(format!("Notes are kept in {}.", s.welcome_folder_label()))
-                .font(ui_font(11.5, 400.0))
-                .color(p.muted.alpha(0.85)),
-        )
-        .child(ui::link_button("Choose a folder…", p, |s: &mut State, tx| s.begin_choose_notes_folder(tx)));
+    let mut begin = col().center().gap(18.0).pt(40.0).child(start);
+    if s.first_page.needs_folder {
+        begin = begin.child(ui::link_button("Choose a folder…", p, |s: &mut State, tx| s.begin_choose_notes_folder(tx)));
+    }
 
     let body = col()
         .key("welcome-body")
@@ -224,7 +209,7 @@ pub fn welcome_view(s: &State, p: Paper, dark: bool) -> El {
         .pb(36.0)
         .child(first_page::name(s, p))
         .child(first_page::line_appears(s, line))
-        .child(first_page::start_appears(s, col().center().gap(18.0).pt(40.0).child(start).child(folder)));
+        .child(first_page::start_appears(s, begin));
 
     let desk = if dark { Color::srgb_u8(22, 22, 23) } else { Color::srgb_u8(231, 226, 215) };
     let sheet = el()
@@ -241,8 +226,8 @@ pub fn welcome_view(s: &State, p: Paper, dark: bool) -> El {
         .key("welcome-stage")
         .w_full()
         .h_full()
-        .fill(desk)
-        .child(first_page::settle(s, sheet, p, dark))
+        .fill(if s.is_see_through() { Color::TRANSPARENT } else { desk })
+        .child(first_page::unfold(s, sheet, p, dark))
         .child(drag_bar)
 }
 
@@ -273,8 +258,6 @@ mod tests {
         assert_eq!(state.screen, Screen::Welcome);
         assert!(state.workspace.is_none());
         assert!(state.notes.is_empty());
-        let shown = prefs::display_path(&state.default_root.clone().unwrap());
-        assert_eq!(state.welcome_folder_label(), shown.strip_prefix("~/").unwrap_or(&shown));
     }
 
     #[test]
