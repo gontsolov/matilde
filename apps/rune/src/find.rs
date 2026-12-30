@@ -259,7 +259,7 @@ pub fn step(s: &mut State, tx: &mut Tx, delta: isize) -> bool {
 
 /// The keyboard shortcuts the find bar owns, tried before the rest of the editor's keys.
 pub fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.is_command('g') && !ev.mods.alt && !ev.mods.ctrl {
+    if ev.is_command('g') && !ev.mods.alt && !crate::platform::extra_control(ev.mods) {
         if can_step(s) {
             step(s, tx, if ev.mods.shift { -1 } else { 1 });
             return true;
@@ -314,10 +314,10 @@ fn small_button(
         button
             .hover(p.ink.alpha(0.07))
             .cursor(Cursor::Pointer)
-            .help(help)
+            .help(crate::platform::keys(help).into_owned())
             .on_press(on_press)
     } else {
-        button.help(help)
+        button.help(crate::platform::keys(help).into_owned())
     }
 }
 

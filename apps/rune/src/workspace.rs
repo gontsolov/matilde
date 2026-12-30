@@ -154,7 +154,7 @@ pub struct WorkspaceStore {
 /// The default workspace folder (`~/Documents/Matilde`, or `MATILDE_WORKSPACE`).
 pub fn default_workspace_root() -> PathBuf {
     let override_path = std::env::var_os("MATILDE_WORKSPACE");
-    workspace_root_for(override_path.as_deref(), home_dir().as_deref())
+    workspace_root_for(override_path.as_deref(), crate::platform::home_dir().as_deref())
 }
 
 pub fn workspace_root_for(override_path: Option<&OsStr>, home: Option<&Path>) -> PathBuf {
@@ -169,10 +169,15 @@ pub fn workspace_root_for(override_path: Option<&OsStr>, home: Option<&Path>) ->
 /// The base directory holding per-workspace store folders.
 pub fn default_store_base() -> PathBuf {
     let override_dir = std::env::var_os("MATILDE_STORE_DIRECTORY");
+    if override_dir.as_ref().is_none_or(|directory| directory.is_empty())
+        && let Some(data) = crate::platform::windows_data_dir()
+    {
+        return data.join("workspaces");
+    }
     let xdg = std::env::var_os("XDG_DATA_HOME");
     store_base_for(
         override_dir.as_deref(),
-        home_dir().as_deref(),
+        crate::platform::home_dir().as_deref(),
         xdg.as_deref(),
         cfg!(target_os = "macos"),
     )
@@ -202,21 +207,6 @@ pub fn store_base_for(
         .join("share")
         .join("matilde")
         .join("workspaces")
-}
-
-fn home_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("USERPROFILE")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    }
 }
 
 pub fn new_id() -> String {
@@ -576,7 +566,7 @@ impl Workspace {
     /// Open (creating when needed) a workspace at `root` with its store under `store_base`.
     pub fn open(root: &Path, store_base: &Path) -> Result<Self> {
         fs::create_dir_all(root)?;
-        let root = fs::canonicalize(root)?;
+        let root = crate::platform::canonicalize(root)?;
         let info = fs::metadata(&root)?;
         if !info.is_dir() {
             return Err(message("The workspace path is not a folder."));
@@ -651,7 +641,7 @@ impl Workspace {
                     "Files must stay inside the workspace and outside .matilde.",
                 ));
             }
-            current.push(component);
+            current.push(crate::platform::disk_name(component).as_ref());
             match fs::symlink_metadata(&current) {
                 Ok(meta) if meta.file_type().is_symlink() => {
                     return Err(message(
@@ -669,7 +659,7 @@ impl Workspace {
         let mut probe: &Path = &current;
         loop {
             if probe.exists() {
-                let canonical = fs::canonicalize(probe)?;
+                let canonical = crate::platform::canonicalize(probe)?;
                 if !canonical.starts_with(&self.root) {
                     return Err(message(
                         "Files must stay inside the workspace and outside .matilde.",
@@ -745,7 +735,7 @@ impl Workspace {
             if meta.file_type().is_symlink() {
                 continue;
             }
-            let canonical = fs::canonicalize(&path)?;
+            let canonical = crate::platform::canonicalize(&path)?;
             if !canonical.starts_with(&self.root) {
                 continue;
             }
@@ -754,7 +744,7 @@ impl Workspace {
             };
             let relative = relative
                 .components()
-                .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                .map(|component| crate::platform::note_name(&component.as_os_str().to_string_lossy()))
                 .collect::<Vec<_>>()
                 .join("/");
             if meta.is_dir() {
@@ -1128,7 +1118,7 @@ impl Workspace {
             name = format!("{WELCOME_TITLE} {number}");
             number += 1;
         }
-        let draft = self.create(&name, "", WELCOME_GOAL, WELCOME_TEXT)?;
+        let draft = self.create(&name, "", WELCOME_GOAL, &crate::platform::welcome_text(WELCOME_TEXT))?;
         self.set_state("welcomeDraft", &draft.id)?;
         self.set_state("welcomeSeeded", "true")?;
         Ok(Some(draft))
@@ -1306,7 +1296,7 @@ mod tests {
         assert_eq!(welcome.title(), WELCOME_TITLE);
         assert_eq!(welcome.goal, WELCOME_GOAL);
         let welcome_path = root_dir.path().join(format!("{WELCOME_TITLE}.md"));
-        assert_eq!(fs::read_to_string(&welcome_path).unwrap(), WELCOME_TEXT);
+        assert_eq!(fs::read_to_string(&welcome_path).unwrap(), crate::platform::welcome_text(WELCOME_TEXT));
         assert_eq!(
             workspace.state("welcomeSeeded").unwrap().as_deref(),
             Some("true")

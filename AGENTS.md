@@ -49,6 +49,7 @@ A monorepo. Paths in the sections below are relative to `apps/macos/` unless the
 | Path | Contents |
 | --- | --- |
 | `apps/macos/` | The macOS app: `Package.swift`/`Package.resolved`, `Sources/`, `Tests/`, `assets/` (icon sources), `Config/release.json`, and its build, packaging and release scripts in `scripts/` (with `scripts/tests/`) |
+| `apps/rune/` | Matilde Beta: the Rust app on Rune for macOS, also built for Windows (UI-46); system differences live in `src/platform.rs`, see `apps/rune/README.md` |
 | `apps/web/` | Landing page (matilde.page): Astro site on a Cloudflare Worker, see `apps/web/README.md` |
 | `apps/stats/` | stats.matilde.page: the owner's private dashboard of anonymous usage counts (Cloudflare Worker behind Cloudflare Access), see `docs/stats.md` |
 | `apps/ios/` | The iOS app: SwiftUI, iOS 26, iPhone first; notes library, editor, comments, Ask Matilde threads and sync on MatildeKit; XcodeGen `project.yml` (the `.xcodeproj` is generated, not committed), see `apps/ios/README.md` |

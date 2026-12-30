@@ -160,10 +160,8 @@ impl WorkspaceSyncStore {
                     return Ok(true);
                 }
             }
-            if self.workspace.url(path).is_ok() {
-                if fs::symlink_metadata(self.workspace.root.join(path)).is_ok() {
-                    return Ok(true);
-                }
+            if self.workspace.url(path).is_ok_and(|file| fs::symlink_metadata(file).is_ok()) {
+                return Ok(true);
             }
             Ok(false)
         };

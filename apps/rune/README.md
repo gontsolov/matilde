@@ -13,6 +13,12 @@ cargo run       # development build; Sparkle is not loaded outside the app bundl
 
 Rust 1.99.1 (`rust-toolchain.toml`); Rune comes from its public git dependency pinned in `Cargo.toml`.
 
+## Windows
+
+What differs between systems is in `src/platform.rs`: folders, file names Windows forbids, shortcut labels and modifiers, room for the window buttons, and words such as Recycle Bin. Shortcuts are written the Mac way in the source and translated when shown. Keep new code free of Mac-only paths and names, and put any new difference there.
+
+`.github/workflows/rune-windows.yml` tests and builds every change on x64 and ARM Windows, opens the app, takes screenshots and uploads `MatildeBeta-windows-arm64` (Parallels on an Apple silicon Mac) and `MatildeBeta-windows-x64` to the run. The exe is unsigned and does not update itself.
+
 ## Build the app bundle
 
 ```sh

@@ -558,7 +558,7 @@ mod tests {
         let comparison = state.comparison.as_ref().unwrap();
         assert_eq!(comparison.body.text, "changed on disk");
         let error = comparison.error.clone().expect("recovery message");
-        assert!(error.contains(".matilde/recovery"));
+        assert!(error.replace('\\', "/").contains(".matilde/recovery"));
         let recovery_path = error
             .split("preserved at ")
             .nth(1)

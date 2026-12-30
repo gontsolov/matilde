@@ -295,9 +295,7 @@ fn context_now() -> Context {
     }
     let prefs = Preferences::load(&crate::prefs::default_path());
     let store_base = crate::workspace::default_store_base();
-    let home = std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let home = crate::platform::home_dir();
     let env_workspace = crate::prefs::env_workspace_override();
     let root = crate::prefs::startup_workspace(
         env_workspace.as_deref().map(|path| path.as_os_str()),
@@ -485,7 +483,7 @@ impl SlipState {
                             rune::ShortcutError::Conflict => {
                                 format!("{} is already in use.", SHORTCUT_LABEL)
                             }
-                            _ => "The slip shortcut is unavailable. Use ⌘K → New Slip instead.".into(),
+                            _ => crate::platform::keys("The slip shortcut is unavailable. Use ⌘K → New Slip instead.").into_owned(),
                         };
                         SHORTCUT_ERROR.with(|slot| *slot.borrow_mut() = Some(message));
                     }
@@ -1262,7 +1260,6 @@ impl State {
 mod tests {
     use super::*;
     use crate::model::Screen;
-    use std::os::unix::fs::symlink;
     use tempfile::tempdir;
 
     fn workspace() -> (tempfile::TempDir, tempfile::TempDir, Workspace) {
@@ -1319,27 +1316,34 @@ mod tests {
         assert!(workspace.save_slip("../escape.md", "nope").is_err());
         assert!(workspace.slip_url("a/b.md").is_err());
 
-        let outside = tempdir().unwrap();
-        let target = outside.path().join("outside.md");
-        fs::write(&target, "secret").unwrap();
-        let slips = root.path().join(".matilde/slips");
-        fs::create_dir_all(&slips).unwrap();
-        let name = "20261229-130000-dddd.md";
-        symlink(&target, slips.join(name)).unwrap();
-        assert!(workspace.slip_url(name).unwrap_err().to_string().contains("symbolic link"));
-        assert!(workspace.save_slip(name, "overwrite").is_err());
-        assert_eq!(fs::read_to_string(&target).unwrap(), "secret");
-        // Listing skips the link rather than reading through it.
-        assert!(workspace.read_slips().unwrap().is_empty());
+        #[cfg(not(unix))]
+        let _ = root;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
 
-        // A symlinked slips folder is refused too.
-        let root2 = tempdir().unwrap();
-        let store2 = tempdir().unwrap();
-        let workspace2 = Workspace::open(root2.path(), store2.path()).unwrap();
-        let dir = root2.path().join(".matilde/slips");
-        symlink(outside.path(), &dir).unwrap();
-        assert!(workspace2.slips_directory().unwrap_err().to_string().contains("symbolic link"));
-        assert!(workspace2.read_slips().is_err());
+            let outside = tempdir().unwrap();
+            let target = outside.path().join("outside.md");
+            fs::write(&target, "secret").unwrap();
+            let slips = root.path().join(".matilde/slips");
+            fs::create_dir_all(&slips).unwrap();
+            let name = "20261229-130000-dddd.md";
+            symlink(&target, slips.join(name)).unwrap();
+            assert!(workspace.slip_url(name).unwrap_err().to_string().contains("symbolic link"));
+            assert!(workspace.save_slip(name, "overwrite").is_err());
+            assert_eq!(fs::read_to_string(&target).unwrap(), "secret");
+            // Listing skips the link rather than reading through it.
+            assert!(workspace.read_slips().unwrap().is_empty());
+
+            // A symlinked slips folder is refused too.
+            let root2 = tempdir().unwrap();
+            let store2 = tempdir().unwrap();
+            let workspace2 = Workspace::open(root2.path(), store2.path()).unwrap();
+            let dir = root2.path().join(".matilde/slips");
+            symlink(outside.path(), &dir).unwrap();
+            assert!(workspace2.slips_directory().unwrap_err().to_string().contains("symbolic link"));
+            assert!(workspace2.read_slips().is_err());
+        }
     }
 
     #[test]

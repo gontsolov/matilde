@@ -721,7 +721,7 @@ pub fn folder_menu_overlay(_s: &State, menu: &FolderMenu, p: Paper) -> El {
                 s.library.folder_menu = None;
                 s.open_rename_folder_dialog(&folder_for_rename);
             }))
-            .child(ui::menu_row("Move to Trash", "", true, p, move |s, _tx| {
+            .child(ui::menu_row(crate::platform::TRASH, "", true, p, move |s, _tx| {
                 s.library.folder_menu = None;
                 if let Err(error) = s.trash_folder(&folder_for_trash) {
                     s.set_error_notice(error);

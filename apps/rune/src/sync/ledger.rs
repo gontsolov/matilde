@@ -558,7 +558,7 @@ impl Workspace {
         while let Some((directory, relative)) = pending.pop() {
             let Ok(entries) = fs::read_dir(&directory) else { continue };
             for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
+                let name = crate::platform::note_name(&entry.file_name().to_string_lossy());
                 if name.starts_with('.') && name != ".assets" {
                     continue;
                 }
@@ -569,7 +569,7 @@ impl Workspace {
                 let path = if relative.is_empty() { name.clone() } else { format!("{relative}/{name}") };
                 if name == ".assets" {
                     for file in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
-                        let file_name = file.file_name().to_string_lossy().to_string();
+                        let file_name = crate::platform::note_name(&file.file_name().to_string_lossy());
                         if let Some(hidden) = file_name.strip_prefix('.') {
                             // `.name.png.icloud`: an evicted image keeps its record.
                             if let Some(original) = hidden.strip_suffix(".icloud").filter(|name| !name.is_empty()) {

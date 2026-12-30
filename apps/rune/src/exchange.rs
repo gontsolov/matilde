@@ -1876,9 +1876,9 @@ impl NoteExport {
             return None;
         }
         let decoded = percent_decode(reference)?;
-        let base = fs::canonicalize(root).ok()?;
-        let directory = if folder.is_empty() { base.clone() } else { base.join(folder) };
-        let target = fs::canonicalize(directory.join(&decoded)).ok()?;
+        let base = crate::platform::canonicalize(root).ok()?;
+        let directory = if folder.is_empty() { base.clone() } else { crate::platform::disk_path(&base, folder) };
+        let target = crate::platform::canonicalize(crate::platform::disk_path(&directory, &decoded)).ok()?;
         if !target.starts_with(&base) {
             return None;
         }
@@ -1891,7 +1891,7 @@ impl NoteExport {
 
     /// A file name for title with the format's extension ("Untitled" when empty).
     pub fn file_name(title: &str, format: ExportFormat) -> String {
-        format!("{}.{}", safe_name(title), format.file_extension())
+        crate::platform::suggested_name(&format!("{}.{}", safe_name(title), format.file_extension()))
     }
 
     /// The note as plain Markdown. The title is the file name; with include_goal, the goal
@@ -2413,7 +2413,7 @@ struct Arrived {
 fn arrived_target<'a>(arrived: &'a [Arrived], from: &Arrived, wiki: bool, target: &str) -> Option<&'a Arrived> {
     let here = from.source.parent()?;
     if !wiki {
-        let wanted = fs::canonicalize(here.join(target)).ok()?;
+        let wanted = crate::platform::canonicalize(here.join(target)).ok()?;
         return arrived.iter().find(|note| note.source == wanted);
     }
     // By name, or by the end of a path; the nearest one when several share it.
@@ -2661,9 +2661,9 @@ impl ImageCopier<'_> {
         while let Some(stripped) = reference.strip_prefix("./") {
             reference = stripped;
         }
-        let root = fs::canonicalize(&self.source_root).ok()?;
+        let root = crate::platform::canonicalize(&self.source_root).ok()?;
         let inside = |candidate: &Path| -> Option<PathBuf> {
-            let resolved = fs::canonicalize(candidate).ok()?;
+            let resolved = crate::platform::canonicalize(candidate).ok()?;
             if resolved.starts_with(&root) && resolved.is_file() {
                 Some(resolved)
             } else {
@@ -2688,11 +2688,11 @@ impl ImageCopier<'_> {
 /// skipped. Hidden files and folders (.obsidian, .git) are ignored.
 pub fn import_items(workspace: &Workspace, items: &[PathBuf], folder: &str) -> Result<ImportSummary> {
     workspace.valid_folder(folder)?;
-    let root = fs::canonicalize(workspace.root())?;
+    let root = crate::platform::canonicalize(workspace.root())?;
     let mut summary = ImportSummary::default();
     let mut arrived = Vec::new();
     for source in items {
-        let resolved = fs::canonicalize(source).unwrap_or_else(|_| source.clone());
+        let resolved = crate::platform::canonicalize(source).unwrap_or_else(|_| source.clone());
         if resolved == root || resolved.starts_with(&root) {
             return Err(message("Choose files from outside your Matilde folder."));
         }
@@ -2737,7 +2737,7 @@ fn collect_folder(
             collect_folder(&path, root, notes, images);
             continue;
         }
-        let Ok(resolved) = fs::canonicalize(&path) else { continue };
+        let Ok(resolved) = crate::platform::canonicalize(&path) else { continue };
         if resolved == root || resolved.starts_with(root) {
             continue;
         }
@@ -2756,7 +2756,7 @@ fn import_folder(
     arrived: &mut Vec<Arrived>,
     summary: &mut ImportSummary,
 ) -> Result<()> {
-    let root = fs::canonicalize(workspace.root())?;
+    let root = crate::platform::canonicalize(workspace.root())?;
     let mut notes = Vec::new();
     let mut index: HashMap<String, Vec<PathBuf>> = HashMap::new();
     collect_folder(source, &root, &mut notes, &mut index);

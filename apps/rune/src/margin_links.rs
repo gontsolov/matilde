@@ -33,7 +33,11 @@ use crate::workspace::{Workspace, now_seconds};
 
 pub const TITLE: &str = "Share for Feedback";
 pub const MENU_TITLE: &str = "Share for Feedback…";
-const SIGNED_OUT: &str = "Turn on Sync and sign in on this Mac, then create a link for this note.";
+const SIGNED_OUT: &str = if cfg!(windows) {
+    "Turn on Sync and sign in on this PC, then create a link for this note."
+} else {
+    "Turn on Sync and sign in on this Mac, then create a link for this note."
+};
 const REVOKE_TITLE: &str = "Revoke this link?";
 const REVOKE_COPY: &str = "Anyone with the link won’t be able to read this note anymore. Notes already left on it stay with you.";
 const LINK_COPIED: &str = "Link copied to the clipboard";
@@ -302,6 +306,7 @@ fn needs_sign_in(error: &SyncError) -> bool {
 fn describe(error: &SyncError) -> &'static str {
     match error {
         SyncError::Transport(_) => "You’re offline. Check your connection and try again.",
+        SyncError::Server(_) if cfg!(windows) && needs_sign_in(error) => "Sign in on this PC to share links.",
         SyncError::Server(_) if needs_sign_in(error) => "Sign in on this Mac to share links.",
         SyncError::Server(server) => match server.code.as_str() {
             "rate_limited" | "too_many_shares" => {

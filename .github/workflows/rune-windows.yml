@@ -1,0 +1,127 @@
+# Matilde Beta (apps/rune) on Windows: tests, screenshots and a zip to download from the run's page,
+# for regular PCs (x64) and for ARM Windows, which is what Parallels runs on an Apple silicon Mac.
+# It publishes nothing.
+name: Matilde Beta on Windows
+
+on:
+  pull_request:
+    paths: ["apps/rune/**", "changelog/**", ".github/workflows/rune-windows.yml"]
+  push:
+    branches: [main]
+    paths: ["apps/rune/**", "changelog/**", ".github/workflows/rune-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rune-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/rune
+    env:
+      RUST_TOOLCHAIN: 1.99.1
+      # The C runtime is linked in, so the exe runs without installing anything first.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - name: Keep line endings as committed
+        shell: pwsh
+        working-directory: /
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned Rust toolchain
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $target = if ("${{ matrix.arch }}" -eq "arm64") { "aarch64" } else { "x86_64" }
+            Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/$target-pc-windows-msvc/rustup-init.exe" -OutFile "$env:RUNNER_TEMP\rustup-init.exe"
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --profile minimal --default-toolchain none
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            "$env:USERPROFILE\.cargo\bin" >> $env:GITHUB_PATH
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          }
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default $env:RUST_TOOLCHAIN
+          rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/rune
+          cache-on-failure: true
+      - name: Test
+        run: cargo test --locked
+      - name: Test the Recycle Bin and Credential Manager
+        run: |
+          cargo test --locked recycle_bin -- --ignored
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked round_trip_in_the_login_keychain -- --ignored
+      - name: Build
+        run: cargo build --release --locked
+      - name: Pack
+        run: |
+          New-Item -ItemType Directory -Force out/app, out/screenshots | Out-Null
+          Copy-Item target/release/matilde-rune.exe "out/app/Matilde Beta.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MatildeBeta-windows-${{ matrix.arch }}
+          path: apps/rune/out/app
+          if-no-files-found: error
+      - name: Open the app and photograph its window
+        run: |
+          $env:MATILDE_WORKSPACE = "$env:RUNNER_TEMP\notes"
+          $env:MATILDE_STORE_DIRECTORY = "$env:RUNNER_TEMP\store"
+          New-Item -ItemType Directory -Force $env:MATILDE_WORKSPACE, $env:MATILDE_STORE_DIRECTORY | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type 'using System; using System.Runtime.InteropServices; public class Native { [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr target, uint flags); [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr which, IntPtr zero); }'
+          $app = Start-Process "out/app/Matilde Beta.exe" -PassThru
+          # These machines have no graphics card, so the first start is slow.
+          Start-Sleep 40
+          $app.Refresh()
+          if ($app.HasExited) { throw "The app closed by itself with code $($app.ExitCode)" }
+          if ($app.MainWindowHandle -eq 0) { throw "The app opened no window" }
+          # The window itself: Windows' own first-run pages may cover it on the desktop.
+          $picture = New-Object System.Drawing.Bitmap 1240, 820
+          $graphics = [System.Drawing.Graphics]::FromImage($picture)
+          $target = $graphics.GetHdc()
+          [Native]::PrintWindow($app.MainWindowHandle, $target, 2) | Out-Null
+          $graphics.ReleaseHdc($target)
+          $picture.Save("$PWD\out\screenshots\window.png")
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $desktop = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          [System.Drawing.Graphics]::FromImage($desktop).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $desktop.Save("$PWD\out\screenshots\desktop.png")
+          $icon = [Native]::SendMessage($app.MainWindowHandle, 0x7F, [IntPtr]1, [IntPtr]::Zero)
+          if ($icon -ne [IntPtr]::Zero) { [System.Drawing.Icon]::FromHandle($icon).ToBitmap().Save("$PWD\out\screenshots\icon.png") }
+          Stop-Process $app
+          if ($icon -eq [IntPtr]::Zero) { throw "The window has no icon" }
+          $colours = foreach ($x in 100, 400, 700, 1000) { foreach ($y in 60, 200, 260, 600) { $picture.GetPixel($x, $y).ToArgb() } }
+          if (($colours | Sort-Object -Unique).Count -lt 2) { throw "The window stayed blank" }
+      - name: Screenshots
+        run: |
+          cargo build --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($scene in "home", "editor", "editor-dark", "editor-collapsed", "palette", "assist-menu", "more-menu", "stash", "comparison", "comments", "proof", "proof-voices", "settings", "sync-start", "sync-status") {
+            & target/debug/matilde-rune.exe --scene $scene --snap "out/screenshots/$scene.png" --size 1240x820 --scale 1 --at 1.5
+            if ($LASTEXITCODE) { throw "No screenshot of $scene" }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-windows-${{ matrix.arch }}
+          path: apps/rune/out/screenshots
+          if-no-files-found: ignore

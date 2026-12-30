@@ -342,7 +342,7 @@ pub fn stash_panel(s: &State, p: Paper) -> El {
                 .hover(p.ink.alpha(0.07))
                 .cursor(rune::Cursor::Pointer)
                 .label("Close Stash")
-                .help("Close Stash · ⇧⌘J")
+                .help(crate::platform::keys("Close Stash · ⇧⌘J").into_owned())
                 .on_press(|s: &mut State, tx: &mut Tx| s.stash_close(tx))
                 .child(icon(&icons::CLOSE, 14.0).color(p.muted)),
         );
@@ -443,7 +443,6 @@ mod tests {
     use super::*;
     use crate::model::{Screen, State};
     use crate::workspace::Workspace;
-    use std::os::unix::fs::symlink;
     use tempfile::tempdir;
 
     #[test]
@@ -487,24 +486,29 @@ mod tests {
         let store = tempdir().unwrap();
         let workspace = Workspace::open(root.path(), store.path()).unwrap();
         assert!(workspace.stash_url("not-a-uuid").is_err());
-        let outside = tempdir().unwrap();
-        let target = outside.path().join("outside.md");
-        fs::write(&target, "secret").unwrap();
-        let family = Uuid::new_v4().to_string();
-        let directory = root.path().join(".matilde").join("stashes");
-        fs::create_dir_all(&directory).unwrap();
-        symlink(&target, directory.join(format!("{family}.md"))).unwrap();
-        let error = workspace.stash_url(&family).unwrap_err().to_string();
-        assert!(error.contains("symbolic link"));
-        assert!(workspace.read_stash(&family).unwrap_err().to_string().contains("symbolic link"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
 
-        // A symlinked stashes directory is refused too.
-        let root2 = tempdir().unwrap();
-        let store2 = tempdir().unwrap();
-        let workspace2 = Workspace::open(root2.path(), store2.path()).unwrap();
-        let stashes = root2.path().join(".matilde").join("stashes");
-        symlink(outside.path(), &stashes).unwrap();
-        assert!(workspace2.stash_directory().is_err());
+            let outside = tempdir().unwrap();
+            let target = outside.path().join("outside.md");
+            fs::write(&target, "secret").unwrap();
+            let family = Uuid::new_v4().to_string();
+            let directory = root.path().join(".matilde").join("stashes");
+            fs::create_dir_all(&directory).unwrap();
+            symlink(&target, directory.join(format!("{family}.md"))).unwrap();
+            let error = workspace.stash_url(&family).unwrap_err().to_string();
+            assert!(error.contains("symbolic link"));
+            assert!(workspace.read_stash(&family).unwrap_err().to_string().contains("symbolic link"));
+
+            // A symlinked stashes directory is refused too.
+            let root2 = tempdir().unwrap();
+            let store2 = tempdir().unwrap();
+            let workspace2 = Workspace::open(root2.path(), store2.path()).unwrap();
+            let stashes = root2.path().join(".matilde").join("stashes");
+            symlink(outside.path(), &stashes).unwrap();
+            assert!(workspace2.stash_directory().is_err());
+        }
     }
 
     #[test]

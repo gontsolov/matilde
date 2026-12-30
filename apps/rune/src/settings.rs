@@ -8,6 +8,7 @@ use rune::{Cursor, El, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::assist::DEFAULT_GUIDANCE;
 use crate::model::State;
+use crate::platform;
 use crate::prefs::{
     Appearance, LINE_SPACING_RANGE, Preferences, TEXT_SIZE_RANGE, display_path,
 };
@@ -402,7 +403,11 @@ fn ask_matilde_section(s: &State, p: Paper) -> El {
             p,
         ))
         .child(ui::caption(
-            "Only this draft\u{2019}s title, text and comments, and what you\u{2019}re going for, are sent to Langdock. Other drafts, your stash and images stay on your Mac, and your key is kept in Keychain.",
+            &format!(
+                "Only this draft\u{2019}s title, text and comments, and what you\u{2019}re going for, are sent to Langdock. Other drafts, your stash and images stay on {}, and your key is kept in {}.",
+                platform::YOUR_DEVICE,
+                platform::VAULT,
+            ),
             p,
         ))
 }

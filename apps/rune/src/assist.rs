@@ -1364,17 +1364,14 @@ fn linux_key_path() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
         PathBuf::from(xdg).join("matilde").join("assist.key")
     } else {
-        let home = std::env::var_os("HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let home = crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("."));
         home.join(".config").join("matilde").join("assist.key")
     }
 }
 
 impl ApiKeyStore {
     pub fn system() -> Self {
-        if cfg!(target_os = "macos") {
+        if keychain::AVAILABLE {
             Self::System
         } else {
             Self::File(linux_key_path())
@@ -1387,11 +1384,11 @@ impl ApiKeyStore {
     }
 
     /// Loads a key. On Linux an explicit `LANGDOCK_API_KEY` environment variable wins;
-    /// otherwise the config file is read. macOS reads the login Keychain.
+    /// otherwise the config file is read. macOS and Windows read the system's own vault.
     pub fn load(&self) -> Result<Option<String>, String> {
         match self {
             Self::File(path) => {
-                if cfg!(not(target_os = "macos"))
+                if !keychain::AVAILABLE
                     && let Ok(value) = std::env::var("LANGDOCK_API_KEY")
                     && !value.trim().is_empty()
                 {
@@ -1407,9 +1404,9 @@ impl ApiKeyStore {
                 }
             }
             Self::System => {
-                if cfg!(target_os = "macos") {
+                if keychain::AVAILABLE {
                     keychain::read(KEY_SERVICE, KEY_ACCOUNT)
-                        .map_err(|_| "The Langdock API key could not be read from Keychain.".to_string())
+                        .map_err(|_| format!("The Langdock API key could not be read from {}.", crate::platform::VAULT))
                 } else {
                     ApiKeyStore::File(linux_key_path()).load()
                 }
@@ -1424,9 +1421,9 @@ impl ApiKeyStore {
             return Err("Enter a Langdock API key first.".to_string());
         }
         match self {
-            Self::System if cfg!(target_os = "macos") => {
+            Self::System if keychain::AVAILABLE => {
                 keychain::write(KEY_SERVICE, KEY_ACCOUNT, key)
-                    .map_err(|_| "The Langdock API key could not be saved to Keychain.".to_string())
+                    .map_err(|_| format!("The Langdock API key could not be saved to {}.", crate::platform::VAULT))
             }
             Self::System => ApiKeyStore::File(linux_key_path()).save(key),
             Self::File(path) => {
@@ -1448,9 +1445,9 @@ impl ApiKeyStore {
 
     pub fn delete(&self) -> Result<(), String> {
         match self {
-            Self::System if cfg!(target_os = "macos") => {
+            Self::System if keychain::AVAILABLE => {
                 keychain::delete(KEY_SERVICE, KEY_ACCOUNT)
-                    .map_err(|_| "The Langdock API key could not be removed from Keychain.".to_string())
+                    .map_err(|_| format!("The Langdock API key could not be removed from {}.", crate::platform::VAULT))
             }
             Self::System => ApiKeyStore::File(linux_key_path()).delete(),
             Self::File(path) => match fs::remove_file(path) {
@@ -1468,7 +1465,7 @@ impl ApiKeyStore {
                 std::env::var("LANGDOCK_API_KEY").is_ok_and(|value| !value.trim().is_empty())
                     || path.exists()
             }
-            Self::System if !cfg!(target_os = "macos") => {
+            Self::System if !keychain::AVAILABLE => {
                 ApiKeyStore::File(linux_key_path()).hint_present()
             }
             Self::System => false,
@@ -3252,7 +3249,7 @@ pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
         .cursor(rune::Cursor::Pointer)
         .role("button")
         .label("Try another version")
-        .help("Try another version · ⌥⌘V")
+        .help(crate::platform::keys("Try another version · ⌥⌘V").into_owned())
         .on_press(move |s: &mut State, tx: &mut Tx| {
             crate::versions::try_another_version(s, tx, Some(version_range.clone()));
         })
