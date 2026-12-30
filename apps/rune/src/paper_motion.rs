@@ -91,6 +91,11 @@ impl PaperMotion {
         self.crumple.snap(0.0);
     }
 
+    /// Whether motion is unwanted.
+    pub fn is_still(&self) -> bool {
+        self.still.get()
+    }
+
     #[cfg(test)]
     pub fn is_playing(&self) -> bool {
         self.playing.is_some()
