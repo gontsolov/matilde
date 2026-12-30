@@ -37,6 +37,7 @@ const PRESS_SECONDS: f32 = 1.2;
 const PICTURE: f32 = 140.0;
 const SEAL: f32 = 46.0;
 const LINE: f32 = 84.0;
+const FLOURISH: f32 = 36.0;
 
 /// Which notes the sidebar lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -314,12 +315,10 @@ fn finished_on(at: f64, now: DateTime<Local>) -> String {
 
 /// What stands below the last line: the seal, or what is still open before it can come down.
 pub fn below(s: &State, note: &Note, p: Paper) -> Option<El> {
-    let mentioned = crate::note_links::mentioned_in(s, note, p);
-    let has_mentions = mentioned.is_some();
     let id = note.id;
     let index = s.active;
     // The empty page below still puts the caret at the end of the writing.
-    let foot = |content: Option<El>| {
+    let foot = |content: El| {
         el().key(row_key(note))
             .w_full()
             .min_h(320.0)
@@ -331,7 +330,7 @@ pub fn below(s: &State, note: &Note, p: Paper) -> Option<El> {
                     tx.focus(format!("body-{id}"), false);
                 }
             })
-            .child(rune::col().w_full().children(content).children(mentioned))
+            .child(content)
     };
     if let Some(at) = s.finished.sealed.get(&name(note)) {
         if let Some((seen, _)) = &s.finished.waiting {
@@ -344,6 +343,7 @@ pub fn below(s: &State, note: &Note, p: Paper) -> Option<El> {
             .justify_end()
             .center_y()
             .gap(21.0 - (PICTURE - SEAL) / 2.0)
+            .child(flourish(&s.finished.press, id, p))
             .child(text(when.clone()).font(serif(15.0, 400.0, 21.0).italic()).color(p.muted))
             .child(
                 el().size(PICTURE, PICTURE)
@@ -362,11 +362,11 @@ pub fn below(s: &State, note: &Note, p: Paper) -> Option<El> {
                             .on_press(move |s: &mut State, _tx: &mut Tx| reopen(s, index)),
                     ),
             );
-        return Some(foot(Some(line)));
+        return Some(foot(line));
     }
     let open = (s.finished.asking.as_ref() == Some(&name(note))).then(|| gaps::reminder(&note.body.text)).flatten();
-    let Some(open) = open else { return has_mentions.then(|| foot(None)) };
-    Some(foot(Some(
+    let open = open?;
+    Some(foot(
         row()
             .key("finish-anyway")
             .w_full()
@@ -379,8 +379,66 @@ pub fn below(s: &State, note: &Note, p: Paper) -> Option<El> {
                 gaps::take(s, 0, tx);
             }))
             .child(ui::link_button("Finish anyway", p, move |s: &mut State, tx| seal(s, index, true, tx))),
-    )))
+    ))
 }
+
+/// A pen stroke that waves from the edge of the writing to the date, drawn just before the seal
+/// comes down.
+fn flourish(press: &Live<f32>, seed: usize, p: Paper) -> El {
+    static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::new(FLOURISH_WGSL));
+    let ink = p.muted.alpha(0.72);
+    let uniforms = ShaderUniforms::new()
+        .live_f32(press.smooth_with(Curve::linear(PRESS_SECONDS)))
+        .f32((seed % 97) as f32)
+        .vec4(crate::ink::srgb(ink));
+    // The row's gap reaches into the seal's own margin; this one leaves a breath before the date.
+    el().key(format!("flourish-{seed}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .h(FLOURISH)
+        .mr(7.0 + (PICTURE - SEAL) / 2.0 - 21.0)
+        .inert()
+        .shader(ElementShader::new((*SPEC).clone()).uniforms(uniforms))
+}
+
+const FLOURISH_WGSL: &str = r#"
+// How far the pen is from the middle, by the distance left to the date.
+fn wave(x: f32, width: f32, seed: f32) -> f32 {
+    let along = x / width;
+    // It starts almost still, swells, and settles again to meet the words.
+    let swell = smoothstep(0.0, 0.22, along) * smoothstep(0.0, 74.0, width - x);
+    let turn = (width - x) / 12.5 + 0.7 * sin(x / 71.0 + seed) + 0.35 * sin(x / 37.0 + seed * 1.7);
+    return swell * (7.4 + 1.8 * sin(x / 53.0 + seed * 2.3)) * sin(turn) + 1.6 * sin(x / 96.0 + seed) * smoothstep(0.0, 60.0, width - x);
+}
+
+@fragment
+fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
+    let t = clamp(rune_param(0u), 0.0, 1.0);
+    let seed = rune_param(1u);
+    let ink = vec4<f32>(rune_param(2u), rune_param(3u), rune_param(4u), rune_param(5u));
+    let size = u_rune.size;
+    if (t <= 0.0 || size.x < 24.0) { return vec4<f32>(0.0); }
+    let at = in.uv * size;
+    let y = at.y - size.y * 0.5 - 1.0;
+
+    // Across a stroke this thin, the slope gives the true distance to it.
+    let here = wave(at.x, size.x, seed);
+    let slope = wave(at.x + 0.5, size.x, seed) - wave(at.x - 0.5, size.x, seed);
+    let away = abs(y - here) / sqrt(1.0 + slope * slope);
+
+    // A pen presses harder on the way down and lifts at both ends.
+    let ends = smoothstep(0.0, 46.0, at.x) * (0.55 + 0.45 * smoothstep(0.0, 30.0, size.x - at.x));
+    let half_width = mix(0.28, 0.62 + 0.26 * clamp(slope, -1.0, 1.0), ends);
+    let line = clamp(half_width + 0.5 - away, 0.0, 1.0);
+
+    let gone = clamp(t / 0.42, 0.0, 1.0);
+    let pen = (1.0 - (1.0 - gone) * (1.0 - gone)) * (size.x + 12.0);
+    let drawn = 1.0 - smoothstep(pen - 12.0, pen, at.x);
+    let alpha = line * drawn * ink.a;
+    if (alpha <= 0.002) { return vec4<f32>(0.0); }
+    return rune_from_srgb(vec4<f32>(ink.rgb, alpha));
+}
+"#;
 
 /// The seal: an M cut into a red square, pressed a little unevenly.
 fn stamp(press: &Live<f32>, seed: usize, dark: bool) -> El {

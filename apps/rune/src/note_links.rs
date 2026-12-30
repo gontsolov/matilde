@@ -7,12 +7,11 @@
 //! Trash leaves its words behind, faded.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 
 use rune::{
-    Align, Color, Cursor, Cx, El, Key, KeyEvent, PointerEvent, Side, Span, TextEdit, TextHighlight, Tx, WakeKey, col,
+    Align, Color, Cx, El, Key, KeyEvent, PointerEvent, Side, Span, TextEdit, TextHighlight, Tx, WakeKey, col,
     el, row, text,
 };
 
@@ -169,14 +168,6 @@ struct Words {
 }
 
 #[derive(Default)]
-struct Known {
-    revision: u64,
-    len: usize,
-    folder: String,
-    targets: Vec<String>,
-}
-
-#[derive(Default)]
 pub struct NoteLinks {
     selection: usize,
     last: Option<Range<usize>>,
@@ -187,9 +178,6 @@ pub struct NoteLinks {
     back: Vec<usize>,
     moved: Vec<Moved>,
     hover: Option<Hover>,
-    known: RefCell<HashMap<usize, Known>>,
-    /// The note whose whole list of mentions is open.
-    all_mentions: Option<usize>,
 }
 
 impl NoteLinks {
@@ -843,10 +831,6 @@ pub fn floating_menu(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
 
 // MARK: On the page
 
-fn mix(a: Color, b: Color, amount: f32) -> Color {
-    a.mix(b, amount)
-}
-
 /// Links to notes share the link colour with web links. One whose note is gone fades.
 pub fn style(s: &State, text: &str, folder: &str, styled: &mut StyledMarkdown, p: Paper) {
     for link in note_links_in(text) {
@@ -1029,98 +1013,6 @@ fn beginning(body: &str) -> String {
         return format!("{}\u{2026}", cut.trim_end_matches([',', '.', ';', ':']));
     }
     out
-}
-
-// MARK: Mentioned in
-
-/// The notes whose writing links to this one, latest first.
-pub fn mentions(s: &State, index: usize) -> Vec<usize> {
-    let path = path_of(&s.notes[index]).into_owned();
-    let mut known = s.note_links.known.borrow_mut();
-    let mut found = Vec::new();
-    for (other, note) in s.notes.iter().enumerate() {
-        if other == index {
-            continue;
-        }
-        let entry = known.entry(note.id).or_default();
-        let (revision, len) = (note.body.content_revision(), note.body.text.len());
-        if entry.revision != revision || entry.len != len || entry.folder != note.folder {
-            *entry = Known {
-                revision,
-                len,
-                folder: note.folder.clone(),
-                targets: note_links_in(&note.body.text)
-                    .iter()
-                    .filter_map(|link| target(&link.url, &note.folder))
-                    .collect(),
-            };
-        }
-        let mentions = entry.targets.iter().any(|to| {
-            let near = file_name(to).eq_ignore_ascii_case(file_name(&path))
-                || s.note_links.was.contains_key(&to.to_lowercase());
-            near && s.note_at_path(to) == Some(index)
-        });
-        if mentions {
-            found.push(other);
-        }
-    }
-    found
-}
-
-/// One quiet line under the writing, only when other notes link here.
-pub fn mentioned_in(s: &State, note: &Note, p: Paper) -> Option<El> {
-    let found = mentions(s, s.active);
-    if found.is_empty() {
-        return None;
-    }
-    let id = note.id;
-    let all = s.note_links.all_mentions == Some(id);
-    let shown = if all || found.len() <= 3 { found.len() } else { 2 };
-    let font = || serif(15.0, 400.0, 22.0);
-    let quiet = |words: String| text(words).font(font()).color(p.muted);
-    let mut line = row().key(format!("mentioned-{id}")).w_full().flex_wrap().pt(18.0).child(quiet("Mentioned in\u{a0}".into()));
-    let rest = found.len() - shown;
-    for (at, &other) in found.iter().take(shown).enumerate() {
-        let title = note_title_label(&s.notes[other].title.text);
-        let from = s.notes[other].id;
-        line = line.child(
-            row()
-                .key(format!("mention-{from}"))
-                .cursor(Cursor::Pointer)
-                .role("button")
-                .label(title.clone())
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if let Some(index) = s.notes.iter().position(|note| note.id == from) {
-                        follow(s, index, tx);
-                    }
-                })
-                .child(text(title).font(font().italic()).color(mix(p.muted, p.accent, 0.7))),
-        );
-        let left = shown - at - 1;
-        let joint = if left == 0 && rest == 0 {
-            ""
-        } else if left == 1 && rest == 0 {
-            "\u{a0}and\u{a0}"
-        } else if left == 0 {
-            "\u{a0}and\u{a0}"
-        } else {
-            ",\u{a0}"
-        };
-        if !joint.is_empty() {
-            line = line.child(quiet(joint.into()));
-        }
-    }
-    if rest > 0 {
-        line = line.child(
-            row()
-                .key("mentions-more")
-                .cursor(Cursor::Pointer)
-                .role("button")
-                .on_press(move |s: &mut State, _tx: &mut Tx| s.note_links.all_mentions = Some(id))
-                .child(quiet(format!("{rest} more"))),
-        );
-    }
-    Some(line)
 }
 
 /// For pictures: a page with links to other notes.
@@ -1352,8 +1244,6 @@ mod tests {
         runtime.update(|s, tx| assert!(open(s, Pane::Main, "Letters/Mira.md", tx)));
         frames(&mut runtime, 10);
         assert_eq!(runtime.state.notes[runtime.state.active].title.text, "Mira");
-        assert_eq!(mentions(&runtime.state, runtime.state.active), vec![named(&runtime.state, "Essay")]);
-        assert!(runtime.presented(&format!("mentioned-{}", runtime.state.notes[runtime.state.active].id)).is_some());
         runtime.update(go_back);
         frames(&mut runtime, 10);
         assert_eq!(runtime.state.notes[runtime.state.active].title.text, "Essay");
