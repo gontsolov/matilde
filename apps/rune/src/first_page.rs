@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use rune::{
-    Curve, Cx, Easing, El, ElementShader, Live, ShaderSpec, ShaderUniforms, Span, TextEdit, TextHighlight, Transition,
+    Curve, Cx, Easing, El, ElementShader, Live, ShaderPending, ShaderSpec, ShaderUniforms, Span, TextEdit, TextHighlight, Transition,
     Tx, WakeKey, col, el, row, text,
 };
 
@@ -35,6 +35,8 @@ const HONEST: &str = "An example. Nothing was sent.";
 const OFFERED: &str = "firstPage";
 
 // When each part of the welcome begins, in seconds after the window is first drawn.
+/// How long the opening waits for the graphics card to be ready for the paper.
+const PATIENCE: f64 = 2.0;
 const NAME_AT: f64 = 1.8;
 const NAME_SECONDS: f32 = 1.5;
 const LINE_AT: f64 = 3.0;
@@ -54,7 +56,10 @@ pub struct FirstPage {
 
 /// The welcome screen coming together.
 struct Arrival {
-    seen: Cell<bool>,
+    /// Drawn once, and ready to move without a stutter.
+    drawn: Cell<bool>,
+    ready: Cell<bool>,
+    waiting: Option<f64>,
     started: Option<f64>,
     landed: bool,
     /// The window shows what is behind it until the sheet lies flat.
@@ -86,7 +91,9 @@ impl Default for FirstPage {
     fn default() -> Self {
         Self {
             arrival: Arrival {
-                seen: Cell::new(false),
+                drawn: Cell::new(false),
+                ready: Cell::new(false),
+                waiting: None,
                 started: None,
                 landed: false,
                 see_through: false,
@@ -222,7 +229,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 fn arrive(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let still = s.paper_motion.is_still();
     let arrival = &mut s.first_page.arrival;
-    if !arrival.seen.get() {
+    if !arrival.drawn.get() {
         tx.wake_at_key(WAKE, now + 0.008);
         return false;
     }
@@ -232,6 +239,11 @@ fn arrive(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if still {
         arrival.stand();
         return true;
+    }
+    let waiting = *arrival.waiting.get_or_insert(now);
+    if arrival.started.is_none() && !arrival.ready.get() && now < waiting + PATIENCE {
+        tx.wake_at_key(WAKE, now + 0.016);
+        return false;
     }
     let started = *arrival.started.get_or_insert(now);
     let mut next = None;
@@ -263,9 +275,10 @@ fn arrive(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 /// The welcome screen's paper, dropping in as a ball and opening with everything on it.
-pub fn unfold(s: &State, content: El, p: Paper, dark: bool) -> El {
+pub fn unfold(s: &State, cx: &Cx<State>, content: El, p: Paper, dark: bool) -> El {
     let arrival = &s.first_page.arrival;
-    arrival.seen.set(true);
+    arrival.drawn.set(true);
+    arrival.ready.set(!cx.shader_status(&paper_motion::UNFOLD).is_pending());
     let sheet = el().key("welcome-sheet").w_full().h_full().absolute(0.0, 0.0).child(content);
     if arrival.landed {
         sheet
@@ -283,7 +296,7 @@ pub fn name(s: &State, p: Paper) -> El {
     el().key("welcome-name")
         .px(36.0)
         .py(10.0)
-        .shader(ElementShader::new((*SPEC).clone()).uniforms(uniforms))
+        .shader(ElementShader::new((*SPEC).clone()).pending(ShaderPending::Hidden).uniforms(uniforms))
         .child(text("Matilde").font(serif(84.0, 400.0, 100.0)).color(p.ink))
 }
 
@@ -494,7 +507,7 @@ pub fn note_scene(dark: bool) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime, ShaderStatus};
     use std::path::Path;
 
     const FRAME: f64 = 1.0 / 60.0;
@@ -508,6 +521,7 @@ mod tests {
         let mut runtime = Runtime::new(state, crate::view, (1240.0, 820.0), env);
         runtime.set_system_reduced_motion(still);
         runtime.poll = Some(crate::model::poll_state);
+        runtime.set_shader_status(&paper_motion::UNFOLD, ShaderStatus::Ready);
         runtime.frame(0.0);
         runtime
     }
@@ -687,6 +701,18 @@ mod tests {
         assert!(!runtime.state.is_see_through());
         run(&mut runtime, 0.1);
         assert!(!runtime.state.first_page.arrival.see_through);
+    }
+
+    #[test]
+    fn the_ball_waits_until_it_can_be_drawn_but_not_forever() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut runtime = launched(temp.path(), false);
+        runtime.set_shader_status(&paper_motion::UNFOLD, ShaderStatus::Pending);
+        runtime.state.first_page.arrival.ready.set(false);
+        run(&mut runtime, 1.0);
+        assert!(runtime.state.first_page.arrival.started.is_none());
+        run(&mut runtime, 1.2);
+        assert!(runtime.state.first_page.arrival.started.is_some());
     }
 
     #[test]

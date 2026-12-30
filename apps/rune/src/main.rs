@@ -334,7 +334,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     s.paper_motion.look(cx.window_size().1, cx.is_reduced_motion());
     let content = match s.screen {
-        Screen::Welcome => welcome::welcome_view(s, p, dark),
+        Screen::Welcome => welcome::welcome_view(s, cx, p, dark),
         Screen::Home => home_view(s, cx, p),
         Screen::Editor if !s.notes.is_empty() => editor_view(s, cx, p),
         Screen::Editor => home_view(s, cx, p),

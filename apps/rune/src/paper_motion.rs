@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::sync::LazyLock;
 
-use rune::{Curve, Cx, El, ElementShader, Live, ShaderSpec, ShaderUniforms, TextEdit, Tx, WakeKey, col, el, row, text, text_input};
+use rune::{Curve, Cx, El, ElementShader, Live, ShaderPending, ShaderSpec, ShaderUniforms, TextEdit, Tx, WakeKey, col, el, row, text, text_input};
 
 use crate::markdown::style_markdown_with;
 use crate::model::{Note, Screen, State};
@@ -266,14 +266,15 @@ fn crumpled(progress: &Live<f32>, dark: bool) -> ElementShader {
 
 pub const UNFOLD_SECONDS: f64 = 2.0;
 
+pub static UNFOLD: LazyLock<ShaderSpec> = LazyLock::new(|| {
+    ShaderSpec::new(format!(
+        "const SECONDS: f32 = {UNFOLD_SECONDS:?};\n{POSE_WGSL}{PAPER_BALL_WGSL}{UNFOLD_WGSL}"
+    ))
+});
+
 /// The crumple the other way round: a ball drops in and opens into the page.
 pub fn unfolded(progress: &Live<f32>, dark: bool) -> ElementShader {
-    static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| {
-        ShaderSpec::new(format!(
-            "const SECONDS: f32 = {UNFOLD_SECONDS:?};\n{POSE_WGSL}{PAPER_BALL_WGSL}{UNFOLD_WGSL}"
-        ))
-    });
-    ElementShader::new((*SPEC).clone()).uniforms(
+    ElementShader::new((*UNFOLD).clone()).pending(ShaderPending::Hidden).uniforms(
         ShaderUniforms::new()
             .live_f32(progress.smooth_with(Curve::linear(UNFOLD_SECONDS as f32)))
             .f32(if dark { 1.0 } else { 0.0 }),
