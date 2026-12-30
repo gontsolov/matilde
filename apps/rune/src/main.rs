@@ -4419,7 +4419,13 @@ mod surface_tests {
             runtime.frame(1.0 / 60.0);
         }
         assert!(runtime.presented("selection-pill").is_none(), "a moment first");
-        settle(&mut runtime);
+        let mut entrance = Vec::new();
+        for _ in 0..30 {
+            runtime.frame(1.0 / 60.0);
+            entrance.extend(runtime.presented("selection-pill"));
+        }
+        assert!(entrance.iter().any(|(_, opacity)| *opacity > 0.05 && *opacity < 0.95), "it fades in");
+        assert!(entrance.last().unwrap().1 > 0.99);
         assert!(runtime.presented("selection-pill").is_some());
 
         // Selecting further with the keyboard puts it away until the next pause.

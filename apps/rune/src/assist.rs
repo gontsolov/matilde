@@ -3259,8 +3259,10 @@ pub fn selection_pill(s: &State, cx: &mut Cx<State>, p: Paper) -> Option<El> {
         .child(icon(&icons::COPY, 15.0).color(p.muted.alpha(0.85)));
 
     Some(
-        ui::floating(row())
+        // Not a ui::floating layer: those are there at once, and this one comes in.
+        row()
             .key("selection-pill")
+            .instant_changes()
             .transition(rune::Transition::opacity().combined(rune::Transition::scale(0.96)).combined(rune::Transition::offset(0.0, 4.0)))
             .transition_motion(rune::Curve::tween(0.13, rune::Easing::EASE_OUT), rune::Curve::tween(0.07, rune::Easing::EASE_OUT))
             // The pill belongs to the focused selection: a press must not take focus away, or the
