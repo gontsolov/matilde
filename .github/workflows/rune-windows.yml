@@ -59,6 +59,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           rustup default $env:RUST_TOOLCHAIN
           rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/rune
+          cache-on-failure: true
       - name: Test
         run: cargo test --locked
       - name: Test the Recycle Bin and Credential Manager
@@ -82,6 +86,9 @@ jobs:
           $env:MATILDE_WORKSPACE = "$env:RUNNER_TEMP\notes"
           $env:MATILDE_STORE_DIRECTORY = "$env:RUNNER_TEMP\store"
           New-Item -ItemType Directory -Force $env:MATILDE_WORKSPACE, $env:MATILDE_STORE_DIRECTORY | Out-Null
+          # A bigger desktop where that is possible, without the first-run privacy page over it.
+          try { Set-DisplayResolution 1600 1000 -Force } catch { "display size unchanged" }
+          Stop-Process -Name WWAHost, UserOOBEBroker, CloudExperienceHostBroker -Force -ErrorAction SilentlyContinue
           $app = Start-Process "out/app/Matilde Beta.exe" -PassThru
           Start-Sleep 15
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing

@@ -308,6 +308,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.theme_override.unwrap_or_else(|| cx.system_dark());
     let p = Paper::of(dark);
     platform::look(cx.chrome_insets().trailing);
+    // The Windows window buttons follow the paper, not the system's light or dark mode.
+    cx.caption_color(p.ink);
     if s.slip_scene.is_some() {
         return crate::slip::scene_view(s, cx);
     }
@@ -2223,12 +2225,15 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
         .h(48.0)
         .pl(18.0)
         .pr(18.0 + platform::trailing_room())
+        .gap(10.0)
         .center_y()
         .justify_between()
         .window_drag()
         .child(
             row()
                 .gap(8.0)
+                .min_w(0.0)
+                .shrink()
                 .center_y()
                 .child(
                     text("COMPARING")
@@ -2239,6 +2244,7 @@ fn comparison_pane(s: &State, cx: &Cx<State>, p: Paper) -> El {
                     text(comparison.title.clone())
                         .font(serif(14.0, 500.0, 18.0))
                         .color(p.muted)
+                        .min_w(0.0)
                         .max_w(240.0)
                         .truncate(),
                 ),

@@ -351,7 +351,6 @@ pub fn stash_panel(s: &State, p: Paper) -> El {
         .w_full()
         .h_full()
         .padding(16.0)
-        .pt(16.0 + if crate::platform::trailing_room() > 0.0 { 30.0 } else { 0.0 })
         .gap(8.0)
         .child(header);
 
