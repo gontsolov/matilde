@@ -505,8 +505,11 @@ impl Engine {
         let closer = |near: f32| whole * (1.0 + 0.07 * near);
         let cover = closer(smooth(FLAT - 1.4, FLAT, moment.time)) * (moment.size as f32).max(0.001);
         let [r, g, b, _] = color;
+        // On a dark desk the paper catches more light until it lies flat, or its folds would be lost.
+        let dark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.2;
+        let lamp = if dark { 1.0 + 1.6 * (1.0 - smooth(FLAT - 0.6, FLAT, moment.time)) } else { 1.0 };
         let written = self.page.as_ref().map_or(0.0, |page| if page.encoded { 2.0 } else { 1.0 });
-        let values = [r, g, b, moment.creased, cover / wide, cover, moment.shown, written, closer(1.0) / wide, closer(1.0), 0.0, 0.0];
+        let values = [r, g, b, moment.creased, cover / wide, cover, moment.shown, written, closer(1.0) / wide, closer(1.0), lamp, 0.0];
         f.write_buffer(&self.values, 0, &bytes(values));
         f.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.desk, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -691,7 +694,7 @@ struct Values {
     // Across, up, how much of the paper shows, and whether there is writing on it: 2 if the
     // picture of the page still has to be decoded.
     view: vec4<f32>,
-    // How far the flat sheet reaches past the page, across and up.
+    // How far the flat sheet reaches past the page, across and up; and how much brighter the lamp is.
     page: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> values: Values;
@@ -770,7 +773,7 @@ fn sheet_fs(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<
     shade = select(shade, 1.0 + (shade - 1.0) / (1.0 + (shade - 1.0) * 6.0), shade > 1.0);
     // What light is left between folds has been thrown from paper to paper, and warmed.
     let warm = pow(vec3<f32>(max(shade, 0.0)), vec3<f32>(1.0, 1.05, 1.13));
-    let light = mix(vec3<f32>(1.0), warm, values.paper.w);
+    let light = mix(vec3<f32>(1.0), warm, values.paper.w) * values.page.z;
     let left = values.view.z;
     return vec4<f32>(min(sheet_color(in.fibre, front) * light, vec3<f32>(1.0)), 1.0) * left;
 }
