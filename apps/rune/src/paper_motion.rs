@@ -549,16 +549,16 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     if (t == FLAT) { return rune_sample(in.uv); }
     let size = u_rune.size;
     let page = size * 0.5;
-    let pose = pose(t, page);
-    let crease = pose.crease;
-    let gather = pose.gather;
-    let half = pose.half;
-    let turned = pose.turned;
+    let stand = pose(t, page);
+    let crease = stand.crease;
+    let gather = stand.gather;
+    let half = stand.half;
+    let turned = stand.turned;
     let round = smoothstep(0.25, 0.95, gather);
     // Paper coming into the window from above does not show the window's edge.
-    let veil = mix(1.0, smoothstep(0.0, 90.0, in.uv.y * size.y), pose.veil);
+    let veil = mix(1.0, smoothstep(0.0, 90.0, in.uv.y * size.y), stand.veil);
 
-    let at = in.uv * size - pose.centre;
+    let at = in.uv * size - stand.centre;
     let q = spin(at, -turned);
     let p = q / half;
 
@@ -575,12 +575,12 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let n = outline(q, half, round) * (1.0 + 0.05 * crease + mix(0.035, 0.085, gather) * buckle);
     let inside = (1.0 - n) * min(half.x, half.y);
 
-    let reach = spin(at - vec2<f32>(0.0, mix(6.0, 14.0, gather) + pose.lift * 0.5), -turned);
+    let reach = spin(at - vec2<f32>(0.0, mix(6.0, 14.0, gather) + stand.lift * 0.5), -turned);
     let corner = mix(26.0, BALL, round);
     let gap = abs(reach) - half + vec2<f32>(corner + 8.0);
     let beyond = length(max(gap, vec2<f32>(0.0))) + min(max(gap.x, gap.y), 0.0) - corner;
-    let shadow = (1.0 - smoothstep(-14.0 - pose.lift * 0.2, 26.0 + pose.lift * 0.4, beyond)) * mix(0.11, 0.35, dark) * crease
-        / (1.0 + pose.lift * 0.02);
+    let shadow = (1.0 - smoothstep(-14.0 - stand.lift * 0.2, 26.0 + stand.lift * 0.4, beyond)) * mix(0.11, 0.35, dark) * crease
+        / (1.0 + stand.lift * 0.02);
     if (inside < -1.0) { return vec4<f32>(0.0, 0.0, 0.0, shadow * veil); }
 
     // Inside a facet the writing keeps nearly its own size instead of shrinking to dust.
@@ -803,6 +803,30 @@ mod tests {
         runtime.state.paper_motion.look(820.0, true);
         runtime.state.play_new_sheet(0, Under::Home);
         assert!(!runtime.state.paper_motion.is_playing());
+    }
+
+    /// Metal refuses a value named after the function it comes from; the other systems allow it.
+    #[test]
+    fn no_shader_value_is_named_after_its_function() {
+        for source in [
+            include_str!("paper_motion.rs"),
+            include_str!("first_page.rs"),
+            include_str!("finished.rs"),
+            include_str!("shaders.rs"),
+            include_str!("ink.rs"),
+        ] {
+            for shader in source.split("_WGSL: &str = r#\"").skip(1).filter_map(|rest| rest.split("\"#;").next()) {
+                for line in shader.lines() {
+                    let Some((name, value)) = line.trim().strip_prefix("let ").and_then(|l| l.split_once(" = ")) else {
+                        continue;
+                    };
+                    let calls_itself = value
+                        .match_indices(&format!("{name}("))
+                        .any(|(at, _)| !value[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+                    assert!(!calls_itself, "{line}");
+                }
+            }
+        }
     }
 
     #[test]
