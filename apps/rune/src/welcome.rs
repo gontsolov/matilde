@@ -175,7 +175,7 @@ impl State {
 /// writing. Another folder is offered only when the one in use can't be opened.
 pub fn welcome_view(s: &State, p: Paper, dark: bool) -> El {
     let drag_bar = el().key("welcome-drag").w_full().h(42.0).window_drag().absolute(0.0, 0.0);
-    let line = text("The writing is yours.")
+    let line = text("A quiet place to write.")
         .font(serif(21.0, 400.0, 29.0).italic())
         .color(p.muted);
     let start = el()
