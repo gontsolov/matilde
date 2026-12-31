@@ -25,19 +25,19 @@ const WINDOW: &str = "root";
 pub const FLAT: f64 = 1.2;
 /// How long the opening was in the simulation. It plays a little faster than it was recorded.
 const RECORDED: f64 = 1.6;
-/// How long the ball takes to reach its size.
-const GROW: f64 = 0.2;
+/// The recorded moment the opening begins with: a ball that is just about to give.
+const GIVES: f64 = 0.3;
+/// From here to here in the recording, the writing finds the place it has in the window.
+const SETTLES: [f64; 2] = [1.0, 1.45];
 /// New poses each second: few enough to see each one.
 const POSES: f64 = 10.0;
 /// The last creases ease out while the name is written.
 pub const SMOOTH: f64 = 1.8;
 
-/// How long a deleted page takes to become a ball.
-const CRUSH: f64 = 0.6;
-/// The ball starts to shrink just before it is finished, so the hand never stops.
-const LEAVE: f64 = 0.5;
 /// When a deleted page is gone.
 pub const CRUMPLED: f64 = 0.8;
+/// What is left of its size in the last pose.
+const SPECK: f64 = 0.04;
 /// The recorded moment at which the ball is tightest.
 const BALL: f64 = 0.16;
 
@@ -238,6 +238,10 @@ struct Moment {
     shown: f32,
     /// How much of its creases shows.
     creased: f32,
+    /// How much of the writing is where the window has it, instead of moving with the paper.
+    settled: f32,
+    /// Only the creases, over what lies there.
+    bare: bool,
 }
 
 impl Moment {
@@ -245,20 +249,33 @@ impl Moment {
     fn opening(at: f64, pace: Pace) -> Self {
         let (held, step) = pace.held(at);
         let at = at * pace.speed;
-        // The first pose is already there to see; the next ones are quickly at its size.
-        let grown = ((held + step) / GROW).min(1.0);
-        let time = held * RECORDED / FLAT;
-        Self { time, size: 1.0 - (1.0 - grown).powi(2), shown: 1.0 - smooth(FLAT - 0.2, FLAT + SMOOTH, at), creased: 1.0 }
+        // It grows for as long as it opens, and reaches the window's size with its last pose.
+        let grown = ((held + step) / FLAT).min(1.0);
+        let time = GIVES + (RECORDED - GIVES) * (held / FLAT).min(1.0);
+        Self {
+            time,
+            size: 1.0 - (1.0 - grown).powf(1.5),
+            shown: 1.0 - smooth(FLAT, FLAT + SMOOTH, at),
+            creased: 1.0,
+            settled: smooth(SETTLES[0], SETTLES[1], time),
+            bare: false,
+        }
     }
 
     /// A deleted page, some seconds after the hand closed on it.
     fn crumpling(at: f64, pace: Pace) -> Self {
         let (held, step) = pace.held(at);
-        // The first pose is already creased, so the hand is felt at once.
-        let at = (held + step).min(CRUMPLED);
-        let crushed = 1.0 - (1.0 - (at / CRUSH).clamp(0.0, 1.0)).powf(1.15);
-        let left = ((at - LEAVE) / (CRUMPLED - LEAVE)).clamp(0.0, 1.0);
-        Self { time: RECORDED - (RECORDED - BALL) * crushed, size: 1.0 - left.powi(3), shown: 1.0, creased: 1.0 }
+        // The first pose is already creased, so the hand is felt at once. It gets smaller for as
+        // long as it is folded, down to a speck.
+        let done = ((held + step) / CRUMPLED).min(1.0);
+        Self {
+            time: RECORDED - (RECORDED - BALL) * done,
+            size: 1.0 - (1.0 - SPECK) * done.powf(1.3),
+            shown: 1.0,
+            creased: 1.0,
+            settled: 0.0,
+            bare: false,
+        }
     }
 }
 
@@ -354,7 +371,7 @@ impl Engine {
         let points = buffer("paper points", count as u64 * POINT, Use::VERTEX);
         let rest = buffer("paper fibres", count as u64 * 8, Use::VERTEX);
         let corners = buffer("paper faces", (paper.faces.len() as u64 * 6).next_multiple_of(4), Use::INDEX);
-        let values = buffer("paper values", 48, Use::UNIFORM);
+        let values = buffer("paper values", 64, Use::UNIFORM);
         let flat = paper.poses.last()?;
         queue.write_buffer(&rest, 0, &bytes(paper.corners.iter().flat_map(|i| [flat[usize::from(*i)][0], flat[usize::from(*i)][1]])));
         let mut faces: Vec<u8> = paper.faces.iter().flatten().flat_map(|i| i.to_le_bytes()).collect();
@@ -523,7 +540,7 @@ impl Engine {
         let dark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.2;
         let lamp = if dark { 1.0 + 1.6 * (1.0 - smooth(RECORDED - 0.6, RECORDED, moment.time)) } else { 1.0 };
         let written = self.page.as_ref().map_or(0.0, |page| if page.encoded { 2.0 } else { 1.0 });
-        let values = [r, g, b, moment.creased, cover / wide, cover, moment.shown, written, closer(1.0) / wide, closer(1.0), lamp, 0.0];
+        let values = [r, g, b, moment.creased, cover / wide, cover, moment.shown, written, closer(1.0) / wide, closer(1.0), lamp, 0.0, moment.settled, (moment.size as f32).max(0.001), f32::from(u8::from(moment.bare)), 0.0];
         f.write_buffer(&self.values, 0, &bytes(values));
         f.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.desk, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -666,8 +683,9 @@ impl Stage {
                 return if leaving { f.draw_ui() } else { wipe(f) };
             }
             Sheet::Opening(at) => {
-                let moment = Moment::opening(at, OPEN);
                 let flat = at >= OPEN.seconds(FLAT);
+                // Once it is flat the window itself is there, and only creases are left to go.
+                let moment = Moment { bare: flat, ..Moment::opening(at, OPEN) };
                 // The window goes on living on the paper: each pose carries it as it is by then.
                 if !flat && engine.held.is_none_or(|(held, _)| held != moment) {
                     engine.catch_page(f, WINDOW, scale);
@@ -819,6 +837,9 @@ struct Values {
     view: vec4<f32>,
     // How far the flat sheet reaches past the page, across and up; and how much brighter the lamp is.
     page: vec4<f32>,
+    // How much of the writing is where the window has it, how large the sheet is, and whether
+    // only its creases are drawn.
+    rest: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> values: Values;
 @group(0) @binding(1) var desk: texture_2d<f32>;
@@ -835,6 +856,7 @@ struct Shown {
     @location(1) normal: vec3<f32>,
     @location(2) light: vec4<f32>,
     @location(3) fibre: vec2<f32>,
+    @location(4) window: vec2<f32>,
 }
 
 @vertex
@@ -846,6 +868,7 @@ fn sheet_vs(@location(0) place: vec3<f32>, @location(1) normal: vec3<f32>, @loca
     out.normal = normalize(normal + vec3<f32>(0.0, 0.0, 1e-9));
     out.light = light;
     out.fibre = fibre;
+    out.window = out.position.xy / values.rest.y;
     return out;
 }
 
@@ -865,8 +888,8 @@ fn cloud(at: vec2<f32>) -> f32 {
 }
 
 // The page's writing on one side of the sheet; from behind only a trace of it shows through.
-fn sheet_color(fibre: vec2<f32>, front: bool) -> vec3<f32> {
-    let at = fibre * values.page.xy * vec2<f32>(0.5, -0.5) + 0.5;
+fn sheet_color(fibre: vec2<f32>, window: vec2<f32>, front: bool) -> vec3<f32> {
+    let at = mix(fibre * values.page.xy, window, values.rest.x) * vec2<f32>(0.5, -0.5) + 0.5;
     let got = textureSample(written, fine, at).rgb;
     let low = got / 12.92;
     let high = pow((got + 0.055) / 1.055, vec3<f32>(2.4));
@@ -898,7 +921,13 @@ fn sheet_fs(in: Shown, @builtin(front_facing) front: bool) -> @location(0) vec4<
     let warm = pow(vec3<f32>(max(shade, 0.0)), vec3<f32>(1.0, 1.05, 1.13));
     let light = mix(vec3<f32>(1.0), warm, values.paper.w) * values.page.z;
     let left = values.view.z;
-    return vec4<f32>(min(sheet_color(in.fibre, front) * light, vec3<f32>(1.0)), 1.0) * left;
+    if (values.rest.z > 0.5) {
+        // The window's own writing stays as it is under the shade of the creases.
+        let kept = clamp(light.g, 0.0, 1.0);
+        let dark = 1.0 - select(kept, pow(kept, 1.0 / 2.2), values.view.w > 1.5);
+        return vec4<f32>(0.0, 0.0, 0.0, dark * left);
+    }
+    return vec4<f32>(min(sheet_color(in.fibre, in.window, front) * light, vec3<f32>(1.0)), 1.0) * left;
 }
 
 struct Shade {
@@ -977,10 +1006,10 @@ mod tests {
     }
 
     #[test]
-    fn a_deleted_page_starts_whole_and_ends_as_nothing() {
+    fn a_deleted_page_gets_smaller_with_every_fold() {
         let first = Moment::crumpling(0.0, CALM);
-        assert!(first.size == 1.0 && first.time > RECORDED / 2.0, "the first pose is still a sheet");
-        assert_eq!(Moment::crumpling(CRUMPLED, CALM).size, 0.0);
+        assert!(first.size > 0.9 && first.time > RECORDED / 2.0, "the first pose is still a sheet");
+        assert!((Moment::crumpling(CRUMPLED, CALM).size - SPECK).abs() < 1e-9);
         let mut last = first;
         for frame in 1..60 {
             let now = Moment::crumpling(f64::from(frame) * CRUMPLED / 60.0, CALM);
@@ -988,6 +1017,19 @@ mod tests {
             last = now;
         }
         assert!((last.time - BALL).abs() < 1e-6);
+    }
+
+    /// Each pose is folded less and larger than the one before, and the last one is the window.
+    #[test]
+    fn the_paper_grows_for_as_long_as_it_opens() {
+        for pace in [CALM, OPEN] {
+            let end = pace.seconds(FLAT);
+            let poses: Vec<_> = (0..(end * pace.poses - 1e-6).ceil() as usize).map(|i| Moment::opening((i as f64 + 0.01) / pace.poses, pace)).collect();
+            assert!(poses[0].size < 0.25);
+            assert!(poses.windows(2).all(|pair| pair[0].size <= pair[1].size && pair[0].time < pair[1].time));
+            let last = poses.last().unwrap();
+            assert!(last.size == 1.0 && last.settled == 1.0 && last.shown == 1.0);
+        }
     }
 
     /// It moves like stop motion: a pose stands still until the next one.
