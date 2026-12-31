@@ -1,5 +1,5 @@
 //! Opening and quitting Matilde. The window you left unfolds from a ball of paper with everything
-//! already on it, and quitting crumples it again: the sheet of the first launch, twice as fast.
+//! already on it, and quitting crumples it again: the sheet of the first launch, only faster.
 //!
 //! What stands in the window is there from the start and takes typing at once: paper_sheet only
 //! draws the sheet in its place. Quitting saves everything before the paper moves, and never waits
@@ -12,13 +12,11 @@ use std::time::Duration;
 use rune::{CloseResponse, El, QuitReason, QuitResponse, Tx, WakeKey, el};
 
 use crate::model::{Screen, State};
-use crate::paper_sheet::{CRUMPLED, FLAT, SMOOTH};
+use crate::paper_sheet::{CRUMPLED, FLAT, OPEN, QUIT, SMOOTH};
 use crate::{updates, windows};
 
 const WAKE: WakeKey = WakeKey::new(32);
 
-/// How much faster than the first launch the paper moves.
-pub const SPEED: f64 = 2.0;
 /// How long an opening window waits for the graphics card before it simply stands there.
 const OPEN_PATIENCE: f64 = 0.8;
 const QUIT_PATIENCE: f64 = 0.2;
@@ -200,10 +198,10 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     };
     let at = now - started;
     let end = match way {
-        Way::Leaving => CRUMPLED,
-        Way::Opening if door.see_through => FLAT,
-        Way::Opening => FLAT + SMOOTH,
-    } / SPEED;
+        Way::Leaving => QUIT.seconds(CRUMPLED),
+        Way::Opening if door.see_through => OPEN.seconds(FLAT),
+        Way::Opening => OPEN.seconds(FLAT + SMOOTH),
+    };
     if at < end {
         tx.wake_at_key(WAKE, started + end);
         return false;
@@ -321,7 +319,7 @@ mod tests {
         run(&mut runtime, 0.1);
         assert_eq!(runtime.state.door.sheet(0.0), Some(Sheet::Waiting { leaving: false }));
         runtime.state.door.paper_is_ready();
-        run(&mut runtime, 0.5);
+        run(&mut runtime, 0.3);
         assert!(runtime.state.door.see_through);
         run(&mut runtime, 0.2);
         assert!(!runtime.state.door.see_through && runtime.state.door.way.is_some(), "the last creases ease out");

@@ -200,16 +200,26 @@ fn smooth(from: f64, to: f64, at: f64) -> f32 {
 
 /// How fast the paper moves, and how many poses it shows each second.
 #[derive(Clone, Copy)]
-struct Pace {
+pub struct Pace {
     speed: f64,
     poses: f64,
 }
 
 const CALM: Pace = Pace { speed: 1.0, poses: POSES };
-/// Opening and quitting the app. A few more poses, so there are still enough of them to see.
-const QUICK: Pace = Pace { speed: crate::door::SPEED, poses: 15.0 };
+// The faster the paper, the more poses a second, so there are still enough of them to see.
+/// Opening the app, after the first launch.
+pub const OPEN: Pace = Pace { speed: 3.0, poses: 18.0 };
+/// Quitting the app.
+pub const QUIT: Pace = Pace { speed: 2.0, poses: 15.0 };
+/// Moving a note to Trash.
+pub const TRASH: Pace = Pace { speed: 1.6, poses: 14.0 };
 
 impl Pace {
+    /// How long a part of the motion takes at this pace.
+    pub const fn seconds(self, part: f64) -> f64 {
+        part / self.speed
+    }
+
     /// How far along the paper is when the pose of a moment began, and how far one pose goes.
     fn held(self, at: f64) -> (f64, f64) {
         let step = self.speed / self.poses;
@@ -656,15 +666,15 @@ impl Stage {
                 return if leaving { f.draw_ui() } else { wipe(f) };
             }
             Sheet::Opening(at) => {
-                let moment = Moment::opening(at, QUICK);
-                let flat = at * QUICK.speed >= FLAT;
+                let moment = Moment::opening(at, OPEN);
+                let flat = at >= OPEN.seconds(FLAT);
                 // The window goes on living on the paper: each pose carries it as it is by then.
                 if !flat && engine.held.is_none_or(|(held, _)| held != moment) {
                     engine.catch_page(f, WINDOW, scale);
                 }
                 (moment, flat)
             }
-            Sheet::Crumpling(at) => (Moment::crumpling(at, QUICK), false),
+            Sheet::Crumpling(at) => (Moment::crumpling(at, QUIT), false),
         };
         let (size, color) = ([f.size.0.max(1), f.size.1.max(1)], f.rt.state.door.paper());
         engine.draw(f, size, &moment, color);
@@ -751,8 +761,8 @@ impl Compositor<State> for Stage {
                 f.rt.state.paper_motion.page_is_caught();
             }
             let Some(at) = f.rt.state.paper_motion.crumpled_for(now) else { return f.draw_ui() };
-            self.moving = at < CRUMPLED;
-            Moment::crumpling(at, CALM)
+            self.moving = at < TRASH.seconds(CRUMPLED);
+            Moment::crumpling(at, TRASH)
         } else {
             engine.page = None;
             f.rt.state.first_page.paper_is_ready();

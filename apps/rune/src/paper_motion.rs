@@ -203,7 +203,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     };
     let length = match playing.kind {
         Kind::New { .. } => NEW_SECONDS,
-        Kind::Crumple { .. } => paper_sheet::CRUMPLED,
+        Kind::Crumple { .. } => paper_sheet::TRASH.seconds(paper_sheet::CRUMPLED),
         Kind::Back { .. } => BACK_SECONDS,
     };
     if now >= started + length {
