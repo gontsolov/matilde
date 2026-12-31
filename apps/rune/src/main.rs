@@ -4272,7 +4272,7 @@ fn main() {
         if state.begin_see_through() {
             app = app.transparent(true).on_window(|native| {
                 windows::attach(windows::MAIN, native);
-                windows::show_buttons(windows::MAIN, false);
+                windows::show_frame(windows::MAIN, false);
             });
         }
         LAUNCHED.set(Some(state));

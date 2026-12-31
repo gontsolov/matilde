@@ -143,14 +143,16 @@ pub fn suggested_name(name: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// The window's own buttons
+// The window's own frame
 // ---------------------------------------------------------------------------
 
-/// Hide the close, minimize and zoom buttons of a window, or fade them in.
+/// Hide the shadow and the close, minimize and zoom buttons of a window, or bring them back. The
+/// system traces a see-through window's shadow around its first picture and keeps that outline
+/// while the picture changes, so there is no shadow until the window is filled.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
-pub fn show_window_buttons(number: u32, shown: bool) {
-    use rune_objc::runtime::AnyObject;
+pub fn show_window_frame(number: u32, shown: bool) {
+    use rune_objc::runtime::{AnyObject, objc_bool};
     use rune_objc::{class, msg_send};
     // SAFETY: called on the main thread with the app running. Every message is a plain AppKit one,
     // and each object is checked before it is used.
@@ -160,6 +162,7 @@ pub fn show_window_buttons(number: u32, shown: bool) {
         if window.is_null() {
             return;
         }
+        let _: () = msg_send![window, setHasShadow: objc_bool(shown)];
         for kind in 0usize..3 {
             let button: *mut AnyObject = msg_send![window, standardWindowButton: kind];
             if button.is_null() {
@@ -225,7 +228,7 @@ pub fn extra_control(mods: Mods) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// The window's own buttons
+// The window's own frame
 // ---------------------------------------------------------------------------
 
 /// Left padding of a top bar: room for the Mac's traffic lights, which Windows doesn't have.

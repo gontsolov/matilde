@@ -19,13 +19,15 @@ use crate::model::State;
 pub const SLOT: u32 = 1;
 
 /// When the sheet lies flat over the whole window, in seconds from the start.
-pub const FLAT: f64 = 1.6;
+pub const FLAT: f64 = 1.2;
+/// How long the opening was in the simulation. It plays a little faster than it was recorded.
+const RECORDED: f64 = 1.6;
 /// How long the ball takes to reach its size.
-const GROW: f64 = 0.3;
+const GROW: f64 = 0.2;
 /// New poses each second: few enough to see each one.
 const POSES: f64 = 10.0;
 /// The last creases ease out while the name is written.
-const SMOOTH: f64 = 2.2;
+const SMOOTH: f64 = 1.8;
 
 /// How long a deleted page takes to become a ball.
 const CRUSH: f64 = 0.6;
@@ -211,7 +213,8 @@ impl Moment {
     fn opening(at: f64) -> Self {
         // The first pose is already there to see; the next ones are quickly at its size.
         let grown = ((held(at) + 1.0 / POSES) / GROW).min(1.0);
-        Self { time: held(at), size: 1.0 - (1.0 - grown).powi(2), shown: 1.0 - smooth(FLAT - 0.2, FLAT + SMOOTH, at), creased: 1.0 }
+        let time = held(at) * RECORDED / FLAT;
+        Self { time, size: 1.0 - (1.0 - grown).powi(2), shown: 1.0 - smooth(FLAT - 0.2, FLAT + SMOOTH, at), creased: 1.0 }
     }
 
     /// A deleted page, some seconds after the hand closed on it.
@@ -220,7 +223,7 @@ impl Moment {
         let at = (held(at) + 1.0 / POSES).min(CRUMPLED);
         let crushed = 1.0 - (1.0 - (at / CRUSH).clamp(0.0, 1.0)).powf(1.15);
         let left = ((at - LEAVE) / (CRUMPLED - LEAVE)).clamp(0.0, 1.0);
-        Self { time: FLAT - (FLAT - BALL) * crushed, size: 1.0 - left.powi(3), shown: 1.0, creased: 1.0 }
+        Self { time: RECORDED - (RECORDED - BALL) * crushed, size: 1.0 - left.powi(3), shown: 1.0, creased: 1.0 }
     }
 }
 
@@ -484,11 +487,11 @@ impl Engine {
         let wide = size[0] as f32 / size[1] as f32;
         let whole = (wide / HALF).max(1.0);
         let closer = |near: f32| whole * (1.0 + 0.07 * near);
-        let cover = closer(smooth(FLAT - 1.4, FLAT, moment.time)) * (moment.size as f32).max(0.001);
+        let cover = closer(smooth(RECORDED - 1.4, RECORDED, moment.time)) * (moment.size as f32).max(0.001);
         let [r, g, b, _] = color;
         // On a dark desk the paper catches more light until it lies flat, or its folds would be lost.
         let dark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.2;
-        let lamp = if dark { 1.0 + 1.6 * (1.0 - smooth(FLAT - 0.6, FLAT, moment.time)) } else { 1.0 };
+        let lamp = if dark { 1.0 + 1.6 * (1.0 - smooth(RECORDED - 0.6, RECORDED, moment.time)) } else { 1.0 };
         let written = self.page.as_ref().map_or(0.0, |page| if page.encoded { 2.0 } else { 1.0 });
         let values = [r, g, b, moment.creased, cover / wide, cover, moment.shown, written, closer(1.0) / wide, closer(1.0), lamp, 0.0];
         f.write_buffer(&self.values, 0, &bytes(values));
@@ -868,16 +871,16 @@ mod tests {
         };
         let ball = reach(0.1);
         assert!(ball[0] < 0.45 && ball[1] < 0.45, "{ball:?}");
-        let flat = reach(FLAT as f32);
+        let flat = reach(RECORDED as f32);
         assert!((flat[0] - HALF).abs() < 0.04 && (flat[1] - 1.0).abs() < 0.03 && flat[2] < 0.1, "{flat:?}");
         assert!(paper.faces.iter().flatten().all(|i| usize::from(*i) < points.len()));
-        assert!((f64::from(paper.keys.last().unwrap().time) - FLAT).abs() < 0.05);
+        assert!((f64::from(paper.keys.last().unwrap().time) - RECORDED).abs() < 0.05);
     }
 
     #[test]
     fn a_deleted_page_starts_whole_and_ends_as_nothing() {
         let first = Moment::crumpling(0.0);
-        assert!(first.size == 1.0 && first.time > FLAT / 2.0, "the first pose is still a sheet");
+        assert!(first.size == 1.0 && first.time > RECORDED / 2.0, "the first pose is still a sheet");
         assert_eq!(Moment::crumpling(CRUMPLED).size, 0.0);
         let mut last = first;
         for frame in 1..60 {

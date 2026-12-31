@@ -39,9 +39,9 @@ const OFFERED: &str = "firstPage";
 const PATIENCE: f64 = 2.0;
 /// Nothing is written before the sheet lies flat.
 const NAME_AT: f64 = paper_sheet::FLAT + 0.1;
-const NAME_SECONDS: f32 = 1.5;
-const LINE_AT: f64 = NAME_AT + 1.0;
-const START_AT: f64 = NAME_AT + 1.35;
+const NAME_SECONDS: f32 = 1.2;
+const LINE_AT: f64 = NAME_AT + 0.8;
+const START_AT: f64 = NAME_AT + 1.05;
 
 /// Matilde answers once there is something to read and the writer has stopped for a moment.
 const ENOUGH_WORDS: usize = 5;
@@ -198,7 +198,7 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if arrival.see_through && (!arriving || arrival.landed) {
         arrival.see_through = false;
         tx.set_window_transparent(false);
-        windows::show_buttons(&s.window, true);
+        windows::show_frame(&s.window, true);
         return true;
     }
     if arriving {
@@ -691,10 +691,10 @@ mod tests {
     fn the_welcome_comes_together_once_and_stands_at_once_under_reduce_motion() {
         let temp = tempfile::tempdir().unwrap();
         let mut runtime = launched(temp.path(), false);
-        run(&mut runtime, 1.5);
+        run(&mut runtime, 1.1);
         assert!(!runtime.state.first_page.arrival.landed);
         assert_eq!(runtime.state.first_page.arrival.start.get(), 0.0);
-        run(&mut runtime, 2.4);
+        run(&mut runtime, 1.7);
         assert!(runtime.state.first_page.arrival.landed);
         assert_eq!(runtime.state.first_page.arrival.start.get(), 1.0);
         assert!(runtime.presented("welcome-paper-ball").is_some(), "the last creases ease out under the words");
