@@ -153,7 +153,7 @@ pub fn suggested_name(name: &str) -> String {
 #[allow(unsafe_code)]
 pub fn show_window_frame(number: u32, shown: bool) {
     use rune_objc::runtime::{AnyObject, objc_bool};
-    use rune_objc::{class, msg_send};
+    use rune_objc::{class, msg_send, sel};
     // SAFETY: called on the main thread with the app running. Every message is a plain AppKit one,
     // and each object is checked before it is used.
     unsafe {
@@ -163,6 +163,11 @@ pub fn show_window_frame(number: u32, shown: bool) {
             return;
         }
         let _: () = msg_send![window, setHasShadow: objc_bool(shown)];
+        if shown {
+            // Traced again once the filled window has been drawn.
+            let nothing: *mut AnyObject = std::ptr::null_mut();
+            let _: () = msg_send![window, performSelector: sel!(invalidateShadow), withObject: nothing, afterDelay: 0.2f64];
+        }
         for kind in 0usize..3 {
             let button: *mut AnyObject = msg_send![window, standardWindowButton: kind];
             if button.is_null() {
