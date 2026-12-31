@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use rune::{CloseResponse, QuitReason, QuitResponse, Tx, WakeKey};
+use rune::{CloseResponse, El, QuitReason, QuitResponse, Tx, WakeKey, el};
 
 use crate::model::{Screen, State};
 use crate::paper_sheet::{CRUMPLED, FLAT, SMOOTH};
@@ -123,6 +123,12 @@ impl State {
     }
 }
 
+/// A window at rest isn't drawn again while its content stays the same, and catching the page
+/// takes one more frame. A speck of paper behind everything makes the difference, unseen.
+pub fn stir(s: &State, paper: rune::Color) -> El {
+    el().key("paper-speck").size(2.0, 2.0).absolute(0.0, 0.0).inert().fill(if s.door.is_leaving() { paper } else { rune::Color::TRANSPARENT })
+}
+
 /// The app was asked to quit.
 pub fn quit_requested(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitResponse {
     // The system and the updater are waiting for the app to be gone.
@@ -189,7 +195,8 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
         tx.wake_at_key(WAKE, now + 0.008);
-        return door.started.is_some();
+        // The page is caught while drawing, and nothing else makes a resting window draw.
+        return way == Way::Leaving || door.started.is_some();
     };
     let at = now - started;
     let end = match way {

@@ -364,6 +364,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.post_change(windows::Change::Preferences(s.prefs.clone()));
         })
         .child(paper_motion::ready())
+        .child(door::stir(s, p.bg))
         .child(content);
 
     // Floating editor chrome: the selection pill and slash menu are overlay layers anchored to
