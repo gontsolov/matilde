@@ -226,7 +226,7 @@ impl Moment {
 
 /// When the pose of a moment began.
 fn held(at: f64) -> f64 {
-    (at * POSES + 1e-6).floor() / POSES
+    (at.max(0.0) * POSES + 1e-6).floor() / POSES
 }
 
 /// Everything made on one graphics device.
@@ -411,10 +411,21 @@ impl Engine {
                 cache: None,
             })
         };
-        let sheet = pipeline(["sheet_vs", "sheet_fs"], &[Some(point), Some(fibre)], true);
-        let shade = pipeline(["shade_vs", "shade_fs"], &[], false);
+        let paint_module = module("paper paint", PAINT_WGSL);
+        // On a first launch each of these takes a while, so they are made side by side. The last
+        // two are what a window draws into, ahead of the first frame.
+        let targets = [(wgpu::TextureFormat::Bgra8Unorm, true), (wgpu::TextureFormat::Bgra8UnormSrgb, false)];
+        let (sheet, shade, paint) = std::thread::scope(|all| {
+            let sheet = all.spawn(|| pipeline(["sheet_vs", "sheet_fs"], &[Some(point), Some(fibre)], true));
+            let shade = all.spawn(|| pipeline(["shade_vs", "shade_fs"], &[], false));
+            let paint = targets.map(|to| {
+                let (module, layout) = (&paint_module, &paint_layout);
+                all.spawn(move || (to, paint_pipeline(device, module, layout, to)))
+            });
+            Some((sheet.join().ok()?, shade.join().ok()?, paint.into_iter().filter_map(|made| made.join().ok()).collect()))
+        })?;
         let blank = image(device, [1, 1], 1, TARGET, TextureUsages::TEXTURE_BINDING);
-        let mut engine = Self {
+        Some(Self {
             paper,
             points,
             rest,
@@ -424,51 +435,21 @@ impl Engine {
             group,
             sheet,
             shade,
-            paint_module: module("paper paint", PAINT_WGSL),
+            paint_module,
             blank: picture(device, &paint_layout, &sampler, &blank),
             page: None,
             paint_layout,
             sampler,
-            paint: HashMap::new(),
+            paint,
             canvas: None,
             drawn: Default::default(),
             held: None,
-        };
-        // What a window draws into, ahead of the first frame.
-        engine.paint_for(device, wgpu::TextureFormat::Bgra8Unorm, true);
-        engine.paint_for(device, wgpu::TextureFormat::Bgra8UnormSrgb, false);
-        Some(engine)
+        })
     }
 
-    fn paint_for(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, encoded: bool) -> &wgpu::RenderPipeline {
+    fn paint_for(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, encoded: bool) {
         let (module, layout) = (&self.paint_module, &self.paint_layout);
-        self.paint.entry((format, encoded)).or_insert_with(|| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("paper paint"),
-                bind_group_layouts: &[Some(layout)],
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("paper paint"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState { module, entry_point: Some("paint_vs"), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(if encoded { "paint_encoded_fs" } else { "paint_linear_fs" }),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        })
+        self.paint.entry((format, encoded)).or_insert_with(|| paint_pipeline(device, module, layout, (format, encoded)));
     }
 
     fn canvas_for(&mut self, device: &wgpu::Device, size: [u32; 2]) {
@@ -544,6 +525,39 @@ impl Engine {
         pass.set_index_buffer(self.corners.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed(0..self.paper.faces.len() as u32 * 3, 0, 0..1);
     }
+}
+
+fn paint_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::BindGroupLayout,
+    (format, encoded): (wgpu::TextureFormat, bool),
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("paper paint"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("paper paint"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState { module, entry_point: Some("paint_vs"), compilation_options: Default::default(), buffers: &[] },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(if encoded { "paint_encoded_fs" } else { "paint_linear_fs" }),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn extent(size: [u32; 2]) -> wgpu::Extent3d {
@@ -623,13 +637,20 @@ impl Compositor<State> for Stage {
         if let Some(engine) = self.built.lock().unwrap().take() {
             self.engine = Some(engine);
         }
-        let Some(engine) = self.engine.as_mut() else { return f.draw_ui() };
-        let Some(slot) = f.effect_slot(SLOT) else {
+        let slot = f.effect_slot(SLOT);
+        let Some(engine) = self.engine.as_mut() else {
+            // Nothing else asks for a frame while the paper is being made, and it is wanted now.
+            self.moving = slot.is_some();
+            return f.draw_ui();
+        };
+        let Some(slot) = slot else {
             engine.rest();
             return f.draw_ui();
         };
         let (rect, scale, color) = (slot.rect, slot.scale, slot.data);
-        let now = f.rt.t;
+        // The clock the motion is started on. Animation time falls behind it whenever the window rests.
+        let now = f.rt.clock();
+        self.moving = true;
         let moment = if f.rt.state.paper_motion.is_crumpling() {
             if engine.page.is_none() {
                 if engine.catch_page(f, crate::paper_motion::PAGE, scale).is_none() {
