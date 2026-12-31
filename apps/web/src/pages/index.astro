@@ -20,7 +20,7 @@ const privacy = [
   },
   {
     title: "Locked before it leaves.",
-    text: "When you sync, your notes are encrypted on your Mac before they're sent. The key stays with you, so no one else can read your writing, not even someone who broke into the servers.",
+    text: "When you sync, your notes are encrypted on your Mac before they're sent. The key stays with you, so no one else can read your writing.",
   },
   {
     title: "Kept in the EU.",
@@ -104,12 +104,6 @@ const latest = (await releases())[0];
             ))
           }
         </dl>
-        <p class="mt-6 text-[15.5px] leading-[1.6] text-muted">
-          There are two exceptions, both off until you turn them on. Ask Matilde works through your own Langdock
-          account: the page you're on is sent to Langdock whenever Matilde reads it. And an AI tool you connect
-          (below) reads your notes through the Matilde server, which decrypts them for that tool while it's connected.
-          Neither is covered by sync's encryption.
-        </p>
         <p class="mt-6 font-sans text-[14px]">
           <a href="/privacy" class="text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">How privacy works →</a>
         </p>
