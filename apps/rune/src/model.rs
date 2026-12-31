@@ -289,6 +289,8 @@ pub struct State {
     pub gaps: crate::gaps::GapState,
     pub place: crate::place::Place,
     pub paper_motion: crate::paper_motion::PaperMotion,
+    /// The window opening or crumpling with the app.
+    pub door: crate::door::Door,
     pub ribbons: crate::ribbon::Ribbons,
     pub finished: crate::finished::Finished,
     pub first_page: crate::first_page::FirstPage,
@@ -519,6 +521,7 @@ impl State {
             gaps: Default::default(),
             place: Default::default(),
             paper_motion: Default::default(),
+            door: Default::default(),
             ribbons: Default::default(),
             finished: Default::default(),
             first_page: Default::default(),
@@ -586,6 +589,7 @@ impl State {
             gaps: Default::default(),
             place: Default::default(),
             paper_motion: Default::default(),
+            door: Default::default(),
             ribbons: Default::default(),
             finished: Default::default(),
             first_page: Default::default(),
@@ -1964,6 +1968,9 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         redraw = true;
     }
     if crate::assist::tick_pill(state, now, tx) {
+        redraw = true;
+    }
+    if crate::door::tick(state, now, tx) {
         redraw = true;
     }
     if crate::paper_motion::tick(state, now, tx) {

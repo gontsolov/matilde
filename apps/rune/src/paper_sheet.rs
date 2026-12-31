@@ -13,10 +13,13 @@ use std::sync::{Arc, LazyLock, Mutex};
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::wgpu;
 
+use crate::door::Sheet;
 use crate::model::State;
 
 /// The paper's effect slot. Its data is the paper's colour.
 pub const SLOT: u32 = 1;
+/// Everything in the window.
+const WINDOW: &str = "root";
 
 /// When the sheet lies flat over the whole window, in seconds from the start.
 pub const FLAT: f64 = 1.2;
@@ -27,7 +30,7 @@ const GROW: f64 = 0.2;
 /// New poses each second: few enough to see each one.
 const POSES: f64 = 10.0;
 /// The last creases ease out while the name is written.
-const SMOOTH: f64 = 1.8;
+pub const SMOOTH: f64 = 1.8;
 
 /// How long a deleted page takes to become a ball.
 const CRUSH: f64 = 0.6;
@@ -195,6 +198,25 @@ fn smooth(from: f64, to: f64, at: f64) -> f32 {
     (t * t * (3.0 - 2.0 * t)) as f32
 }
 
+/// How fast the paper moves, and how many poses it shows each second.
+#[derive(Clone, Copy)]
+struct Pace {
+    speed: f64,
+    poses: f64,
+}
+
+const CALM: Pace = Pace { speed: 1.0, poses: POSES };
+/// Opening and quitting the app. A few more poses, so there are still enough of them to see.
+const QUICK: Pace = Pace { speed: crate::door::SPEED, poses: 15.0 };
+
+impl Pace {
+    /// How far along the paper is when the pose of a moment began, and how far one pose goes.
+    fn held(self, at: f64) -> (f64, f64) {
+        let step = self.speed / self.poses;
+        ((at.max(0.0) * self.poses + 1e-6).floor() * step, step)
+    }
+}
+
 /// How the paper looks at one moment.
 #[derive(Clone, Copy, PartialEq)]
 struct Moment {
@@ -210,26 +232,24 @@ struct Moment {
 
 impl Moment {
     /// The welcome, some seconds after the ball appeared.
-    fn opening(at: f64) -> Self {
+    fn opening(at: f64, pace: Pace) -> Self {
+        let (held, step) = pace.held(at);
+        let at = at * pace.speed;
         // The first pose is already there to see; the next ones are quickly at its size.
-        let grown = ((held(at) + 1.0 / POSES) / GROW).min(1.0);
-        let time = held(at) * RECORDED / FLAT;
+        let grown = ((held + step) / GROW).min(1.0);
+        let time = held * RECORDED / FLAT;
         Self { time, size: 1.0 - (1.0 - grown).powi(2), shown: 1.0 - smooth(FLAT - 0.2, FLAT + SMOOTH, at), creased: 1.0 }
     }
 
     /// A deleted page, some seconds after the hand closed on it.
-    fn crumpling(at: f64) -> Self {
+    fn crumpling(at: f64, pace: Pace) -> Self {
+        let (held, step) = pace.held(at);
         // The first pose is already creased, so the hand is felt at once.
-        let at = (held(at) + 1.0 / POSES).min(CRUMPLED);
+        let at = (held + step).min(CRUMPLED);
         let crushed = 1.0 - (1.0 - (at / CRUSH).clamp(0.0, 1.0)).powf(1.15);
         let left = ((at - LEAVE) / (CRUMPLED - LEAVE)).clamp(0.0, 1.0);
         Self { time: RECORDED - (RECORDED - BALL) * crushed, size: 1.0 - left.powi(3), shown: 1.0, creased: 1.0 }
     }
-}
-
-/// When the pose of a moment began.
-fn held(at: f64) -> f64 {
-    (at.max(0.0) * POSES + 1e-6).floor() / POSES
 }
 
 /// Everything made on one graphics device.
@@ -618,6 +638,72 @@ pub fn is_over(time: f64) -> bool {
     time >= FLAT + SMOOTH
 }
 
+impl Stage {
+    /// The whole window as a sheet of paper, while the app opens or quits.
+    fn door(&mut self, f: &mut Frame<'_, State>, sheet: Sheet) {
+        self.moving = true;
+        self.drew = true;
+        let Some(engine) = self.engine.as_mut() else {
+            return if sheet == (Sheet::Waiting { leaving: true }) { f.draw_ui() } else { wipe(f) };
+        };
+        let scale = f.rt.env().scale;
+        let (moment, under) = match sheet {
+            Sheet::Waiting { leaving } => {
+                engine.page = None;
+                if !leaving || engine.catch_page(f, WINDOW, scale).is_some() {
+                    f.rt.state.door.paper_is_ready();
+                }
+                return if leaving { f.draw_ui() } else { wipe(f) };
+            }
+            Sheet::Opening(at) => {
+                let moment = Moment::opening(at, QUICK);
+                let flat = at * QUICK.speed >= FLAT;
+                // The window goes on living on the paper: each pose carries it as it is by then.
+                if !flat && engine.held.is_none_or(|(held, _)| held != moment) {
+                    engine.catch_page(f, WINDOW, scale);
+                }
+                (moment, flat)
+            }
+            Sheet::Crumpling(at) => (Moment::crumpling(at, QUICK), false),
+        };
+        let (size, color) = ([f.size.0.max(1), f.size.1.max(1)], f.rt.state.door.paper());
+        engine.draw(f, size, &moment, color);
+        if under {
+            f.draw_ui();
+        }
+        let to = (f.format, f.srgb_blend());
+        engine.paint_for(f.device, to.0, to.1);
+        if let (Some(canvas), Some(paint)) = (&engine.canvas, engine.paint.get(&to)) {
+            let load = if under { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
+            cover(f, load, Some((paint, &canvas.group)));
+        }
+    }
+}
+
+/// Nothing at all in the window.
+fn wipe(f: &mut Frame<'_, State>) {
+    cover(f, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), None);
+}
+
+/// Draw a picture over the whole window.
+fn cover(f: &mut Frame<'_, State>, load: wgpu::LoadOp<wgpu::Color>, picture: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)>) {
+    let mut pass = f.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("paper window"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: f.target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+        })],
+        ..Default::default()
+    });
+    if let Some((paint, picture)) = picture {
+        pass.set_pipeline(paint);
+        pass.set_bind_group(0, picture, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
 impl Compositor<State> for Stage {
     fn render(&mut self, f: &mut Frame<'_, State>) {
         (self.moving, self.drew) = (false, false);
@@ -639,6 +725,9 @@ impl Compositor<State> for Stage {
         }
         if let Some(engine) = self.built.lock().unwrap().take() {
             self.engine = Some(engine);
+        }
+        if let Some(sheet) = f.rt.state.door.sheet(f.rt.clock()) {
+            return self.door(f, sheet);
         }
         let slot = f.effect_slot(SLOT);
         let Some(engine) = self.engine.as_mut() else {
@@ -663,13 +752,13 @@ impl Compositor<State> for Stage {
             }
             let Some(at) = f.rt.state.paper_motion.crumpled_for(now) else { return f.draw_ui() };
             self.moving = at < CRUMPLED;
-            Moment::crumpling(at)
+            Moment::crumpling(at, CALM)
         } else {
             engine.page = None;
             f.rt.state.first_page.paper_is_ready();
             let Some(at) = f.rt.state.first_page.paper_time(now) else { return f.draw_ui() };
             self.moving = !is_over(at);
-            Moment::opening(at)
+            Moment::opening(at, CALM)
         };
         self.drew = true;
         let size = [rect[2].round().max(1.0) as u32, rect[3].round().max(1.0) as u32];
@@ -879,12 +968,12 @@ mod tests {
 
     #[test]
     fn a_deleted_page_starts_whole_and_ends_as_nothing() {
-        let first = Moment::crumpling(0.0);
+        let first = Moment::crumpling(0.0, CALM);
         assert!(first.size == 1.0 && first.time > RECORDED / 2.0, "the first pose is still a sheet");
-        assert_eq!(Moment::crumpling(CRUMPLED).size, 0.0);
+        assert_eq!(Moment::crumpling(CRUMPLED, CALM).size, 0.0);
         let mut last = first;
         for frame in 1..60 {
-            let now = Moment::crumpling(f64::from(frame) * CRUMPLED / 60.0);
+            let now = Moment::crumpling(f64::from(frame) * CRUMPLED / 60.0, CALM);
             assert!(now.time <= last.time && now.size <= last.size && now.shown == 1.0);
             last = now;
         }
@@ -895,7 +984,7 @@ mod tests {
     #[test]
     fn every_pose_is_held() {
         for look in [Moment::opening, Moment::crumpling] {
-            let poses = |from: f64| (0..6).map(|i| look(from + 0.001 + f64::from(i) * 0.016)).map(|m| (m.time, m.size)).collect::<Vec<_>>();
+            let poses = |from: f64| (0..6).map(|i| look(from + 0.001 + f64::from(i) * 0.016, CALM)).map(|m| (m.time, m.size)).collect::<Vec<_>>();
             assert!(poses(0.2).windows(2).all(|pair| pair[0] == pair[1]));
             assert_ne!(poses(0.2)[0], poses(0.3)[0]);
         }

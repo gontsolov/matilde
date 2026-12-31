@@ -76,6 +76,19 @@ pub fn available() -> bool {
     }
 }
 
+/// True while an update is being looked at, fetched or put in place, which may be waiting for the
+/// app to end.
+pub fn is_busy() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        sparkle::in_session()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// User-initiated check, for the Check for Updates... menu item and the command palette.
 /// Quietly does nothing outside the bundled app or while Sparkle is busy.
 pub fn check_now() {
@@ -189,6 +202,15 @@ mod sparkle {
     fn can_check_updates(updater: &Retained<AnyObject>) -> bool {
         let can: BOOL = unsafe { msg_send![updater.as_ptr(), canCheckForUpdates] };
         from_objc_bool(can)
+    }
+
+    pub(super) fn in_session() -> bool {
+        UPDATER.with(|slot| {
+            slot.borrow().as_ref().is_some_and(|updater| {
+                let busy: BOOL = unsafe { msg_send![updater.as_ptr(), sessionInProgress] };
+                from_objc_bool(busy)
+            })
+        })
     }
 
     pub(super) fn can_check() -> bool {

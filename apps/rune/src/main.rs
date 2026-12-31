@@ -11,6 +11,7 @@ mod checklist;
 mod comments;
 mod comparison;
 mod divider;
+mod door;
 mod editor_rules;
 mod exchange;
 mod feedback;
@@ -111,6 +112,10 @@ fn modal_open(s: &State) -> bool {
 }
 
 fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Everything is saved and on its way out.
+    if s.door.is_leaving() {
+        return true;
+    }
     if s.proof.open && proof::handle_key(s, ev, tx) {
         return true;
     }
@@ -334,6 +339,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         return crate::slip::scene_view(s, cx);
     }
     s.paper_motion.look(cx.window_size().1, cx.is_reduced_motion());
+    s.door.look(p.bg);
     let content = match s.screen {
         Screen::Welcome => welcome::welcome_view(s, p, dark),
         Screen::Home => home_view(s, cx, p),
@@ -3444,6 +3450,8 @@ fn window_app(key: &str, spec: AppSpec<State>) -> App<State> {
         .on_window(move |native| windows::attach(&created, native))
         .on_window_pointer(assist::pointer_event)
         .compositor(paper_sheet::Stage::default())
+        .on_close_request(door::close_requested)
+        .on_quit_request_with_reason(door::quit_requested)
         .on_close(window_closed)
         .on_quit(flush_on_exit)
         .add_static_font_with(NEWSREADER_ROMAN, FontFace::new())
@@ -3854,6 +3862,10 @@ fn main() {
             ("new-sheet", |s| *s = paper_motion::new_scene(false, false)),
             ("new-sheet-dark", |s| *s = paper_motion::new_scene(true, false)),
             ("new-sheet-home", |s| *s = paper_motion::new_scene(false, true)),
+            ("open", |s| *s = door::scene(false, false)),
+            ("open-dark", |s| *s = door::scene(true, false)),
+            ("quit", |s| *s = door::scene(false, true)),
+            ("quit-dark", |s| *s = door::scene(true, true)),
             ("crumple", |s| *s = paper_motion::crumple_scene(false, false)),
             ("crumple-dark", |s| *s = paper_motion::crumple_scene(true, false)),
             ("sheet-back", |s| *s = paper_motion::crumple_scene(false, true)),
@@ -4266,10 +4278,11 @@ fn main() {
     if !is_tooling_run() {
         slip::install_live();
         let mut state = State::launch();
-        if state.screen == Screen::Welcome {
+        let unfolds = state.begin_opening();
+        if unfolds || state.screen == Screen::Welcome {
             app = app.compositor(paper_sheet::Stage::opening());
         }
-        if state.begin_see_through() {
+        if state.begin_see_through() || unfolds {
             app = app.transparent(true).on_window(|native| {
                 windows::attach(windows::MAIN, native);
                 windows::show_frame(windows::MAIN, false);
