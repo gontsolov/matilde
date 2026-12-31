@@ -1,0 +1,15 @@
+[package]
+name = "paper"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+flate2 = "1"
+glam = "0.30"
+rayon = "1"
+
+[profile.release]
+debug = 1
+
+[workspace]

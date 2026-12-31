@@ -11,11 +11,13 @@ mod checklist;
 mod comments;
 mod comparison;
 mod divider;
+mod door;
 mod editor_rules;
 mod exchange;
 mod feedback;
 mod find;
 mod finished;
+mod first_page;
 mod folders;
 mod gaps;
 mod greeting;
@@ -38,6 +40,7 @@ mod model;
 mod note_links;
 mod outline;
 mod paper_motion;
+mod paper_sheet;
 mod proof;
 mod prefs;
 mod ribbon;
@@ -109,6 +112,10 @@ fn modal_open(s: &State) -> bool {
 }
 
 fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Everything is saved and on its way out.
+    if s.door.is_leaving() {
+        return true;
+    }
     if s.proof.open && proof::handle_key(s, ev, tx) {
         return true;
     }
@@ -259,6 +266,10 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.flush_active();
         return true;
     }
+    if ev.key == Key::Enter && s.screen == Screen::Welcome && !modal_open(s) {
+        s.start_writing(tx);
+        return true;
+    }
     // A menu at the caret goes first; otherwise Escape would leave the page underneath it.
     if ev.key == Key::Escape && s.screen == Screen::Editor && !modal_open(s) && !s.notes.is_empty() {
         let active = s.active;
@@ -328,8 +339,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         return crate::slip::scene_view(s, cx);
     }
     s.paper_motion.look(cx.window_size().1, cx.is_reduced_motion());
+    s.door.look(p.bg);
     let content = match s.screen {
-        Screen::Welcome => welcome::welcome_view(s, p),
+        Screen::Welcome => welcome::welcome_view(s, p, dark),
         Screen::Home => home_view(s, cx, p),
         Screen::Editor if !s.notes.is_empty() => editor_view(s, cx, p),
         Screen::Editor => home_view(s, cx, p),
@@ -339,7 +351,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("root")
         .w_full()
         .h_full()
-        .fill(p.bg)
+        .fill(if s.is_see_through() { Color::TRANSPARENT } else { p.bg })
         .on_key_preview(handle_global_key)
         .on_pointer_move(|s: &mut State, at: PointerPress| {
             versions::pointer_moved(s, at.x, at.y);
@@ -352,6 +364,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.post_change(windows::Change::Preferences(s.prefs.clone()));
         })
         .child(paper_motion::ready())
+        .child(door::stir(s, p.bg))
         .child(content);
 
     // Floating editor chrome: the selection pill and slash menu are overlay layers anchored to
@@ -646,6 +659,7 @@ fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> E
 
     let mut stage = col()
         .key("home-stage")
+        .transition(Transition::none())
         .grow(1.0)
         .min_w(0.0)
         .h_full()
@@ -1524,6 +1538,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     note_links::style(s, &active_note.body.text, &active_note.folder, &mut styled, p);
     note_links::style_query(s, &mut styled, p);
     comments::apply_highlights(&mut styled, s, active_idx, p);
+    first_page::mark(s, active_note, &mut styled, p);
     // A focus session can soften every paragraph but the one being written.
     let keep = (s.session.is_active() && s.prefs.soften_paragraphs)
         .then(|| current_paragraphs(&active_note.body.text, active_note.body.range()));
@@ -1540,6 +1555,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .extend(images::conceal_ranges(s, Pane::Main));
 
     let below = finished::below(s, active_note, p);
+    // The very first page asks its question and keeps everything else out of sight.
+    let first = s.first_page_step(active_note).is_some();
     let body_key = format!("body-{}", active_note.id);
     let body_avail = cx
         .layout(&body_key)
@@ -1554,7 +1571,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     )
         .key(body_key.clone())
         .label("Note body")
-        .placeholder("Start writing…", p.muted.alpha(0.45))
+        .placeholder(if first { first_page::PLACEHOLDER } else { "Start writing…" }, p.muted.alpha(0.45))
         .return_inserts_newline(true)
         .spans(styled.spans)
         .conceal(styled.conceal)
@@ -1573,6 +1590,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .text_highlights(
             comments::passage_highlights(s, active_idx, keep.as_ref(), p)
                 .into_iter()
+                .chain(first_page::highlight(s, active_note, p))
                 .chain(checklist::marker_highlights(&body_key, &styled.checkboxes))
                 .chain(divider::marker_highlights(&body_key, &styled.dividers))
                 .chain(outline::marker_highlights(&body_key, &styled.headings))
@@ -1682,7 +1700,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         writing_column = writing_column.child(banner.instant_changes());
     }
     writing_column = writing_column
-        .child(el().w_full().h(6.0))
+        .child(if first { first_page::question(p) } else { el().w_full().h(6.0) })
         .child(body_input.instant_changes())
         .children(below);
 
@@ -1690,7 +1708,8 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     // Comments step aside for a focus session until one of them is used.
     let margin_aside =
         s.session.is_active() && !s.session.margin_revealed && s.assist.open_margin.is_none();
-    let has_margin = !split && !margin_aside && comments::has_margin_items(s, active_idx);
+    let example = !split && first_page::has_comment(s, active_note);
+    let has_margin = !split && !margin_aside && comments::has_margin_items(s, active_idx) || example;
     let mut page_group = row()
         .key("page-group")
         .w_full()
@@ -1701,7 +1720,9 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .gap(36.0)
         .child(writing_column);
 
-    if has_margin {
+    if example {
+        page_group = page_group.child(first_page::margin(s, cx, active_note, p));
+    } else if has_margin {
         page_group = page_group.child(comments::margin_column(s, cx, active_idx, p));
     }
 
@@ -1745,7 +1766,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
 
     // When collapsed, search and the sidebar toggle float beside the traffic lights so both
     // stay one click away; while open they live in the sidebar's own top bar.
-    let collapsed_controls = if s.sidebar_open {
+    let collapsed_controls = if s.sidebar_open || first {
         row()
     } else {
         row()
@@ -1874,7 +1895,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                 .justify_between()
                 .window_drag()
                 .child(collapsed_controls)
-                .child(top_actions)
+                .children((!first).then_some(top_actions))
                 .absolute(0.0, 0.0),
         )
         .absolute(0.0, 0.0);
@@ -1902,6 +1923,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
         .flatten();
     s.paper_motion.look_at(cx, active_note.id);
     let mut stage = el().key(stage_key)
+        .transition(Transition::none())
         .matched(format!("note-surface-{}", active_note.id))
         .grow(1.0)
         .min_w(0.0)
@@ -1922,6 +1944,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
                     p.preset,
                     false,
                 ))
+                .pb(if first { first_page::FOOT } else { 0.0 })
                 .child(scroll_canvas),
             p,
             ribbon::is_dark(p),
@@ -1949,7 +1972,7 @@ fn paper_stage(s: &State, cx: &Cx<State>, active_idx: usize, active_note: &Note,
     if s.stash.is_open {
         stage = stage.child(stash::stash_panel(s, p));
     }
-    stage
+    stage.children(first_page::guide(s, active_note, p))
 }
 
 /// Paper behind the top bar's title, so the writing dissolves before it reaches the words.
@@ -3394,15 +3417,19 @@ fn is_tooling_run() -> bool {
         .any(|argument| tooling_flag(&argument.to_string_lossy()))
 }
 
+thread_local! {
+    /// The main window's state, made before its window because that may have to be see-through.
+    static LAUNCHED: std::cell::RefCell<Option<State>> = const { std::cell::RefCell::new(None) };
+}
+
 fn init_state() -> State {
     if is_tooling_run() {
-        State::default()
-    } else {
-        updates::init();
-        let mut state = State::launch();
-        state.window = windows::MAIN.into();
-        state
+        return State::default();
     }
+    updates::init();
+    let mut state = LAUNCHED.take().unwrap_or_else(State::launch);
+    state.window = windows::MAIN.into();
+    state
 }
 
 /// Close this window: save it, then let the other windows carry on without it.
@@ -3423,6 +3450,9 @@ fn window_app(key: &str, spec: AppSpec<State>) -> App<State> {
         .titlebar(Titlebar::new(42.0).traffic_lights(16.0, 14.0))
         .on_window(move |native| windows::attach(&created, native))
         .on_window_pointer(assist::pointer_event)
+        .compositor(paper_sheet::Stage::default())
+        .on_close_request(door::close_requested)
+        .on_quit_request_with_reason(door::quit_requested)
         .on_close(window_closed)
         .on_quit(flush_on_exit)
         .add_static_font_with(NEWSREADER_ROMAN, FontFace::new())
@@ -3820,6 +3850,7 @@ fn main() {
         let voice = args.next().unwrap_or_default();
         std::process::exit(i32::from(!voice::self_test(&voice)));
     }
+    paper_sheet::prepare();
     rune::gpu::register_wgsl_compiler();
     let spec = AppSpec::<State> {
         init: init_state,
@@ -3832,6 +3863,10 @@ fn main() {
             ("new-sheet", |s| *s = paper_motion::new_scene(false, false)),
             ("new-sheet-dark", |s| *s = paper_motion::new_scene(true, false)),
             ("new-sheet-home", |s| *s = paper_motion::new_scene(false, true)),
+            ("open", |s| *s = door::scene(false, false)),
+            ("open-dark", |s| *s = door::scene(true, false)),
+            ("quit", |s| *s = door::scene(false, true)),
+            ("quit-dark", |s| *s = door::scene(true, true)),
             ("crumple", |s| *s = paper_motion::crumple_scene(false, false)),
             ("crumple-dark", |s| *s = paper_motion::crumple_scene(true, false)),
             ("sheet-back", |s| *s = paper_motion::crumple_scene(false, true)),
@@ -3875,6 +3910,14 @@ fn main() {
                 s.finished.menu_open = true;
             }),
             ("finished-asking", |s| *s = finished::asking_scene(false)),
+            ("welcome", |s| *s = welcome::scene(false)),
+            ("welcome-dark", |s| *s = welcome::scene(true)),
+            ("first-page", |s| *s = first_page::scene(false, first_page::Step::Writing)),
+            ("first-page-dark", |s| *s = first_page::scene(true, first_page::Step::Writing)),
+            ("first-page-answered", |s| *s = first_page::scene(false, first_page::Step::Answered)),
+            ("first-page-finished", |s| *s = first_page::scene(false, first_page::Step::Finished)),
+            ("welcome-note", |s| *s = first_page::note_scene(false)),
+            ("first-page-answered-dark", |s| *s = first_page::scene(true, first_page::Step::Answered)),
             ("finished-home", |s| *s = finished::home_scene(false)),
             ("finished-home-dark", |s| *s = finished::home_scene(true)),
             ("finished-falling", |s| *s = finished::pressing_scene(false, 0.32)),
@@ -4232,9 +4275,21 @@ fn main() {
         ..AppSpec::new("Matilde (Rune)", (1240.0, 820.0), init_state, view)
     };
 
-    let app = window_app(windows::MAIN, spec);
+    let mut app = window_app(windows::MAIN, spec);
     if !is_tooling_run() {
         slip::install_live();
+        let mut state = State::launch();
+        let unfolds = state.begin_opening();
+        if unfolds || state.screen == Screen::Welcome {
+            app = app.compositor(paper_sheet::Stage::opening());
+        }
+        if state.begin_see_through() || unfolds {
+            app = app.transparent(true).on_window(|native| {
+                windows::attach(windows::MAIN, native);
+                windows::show_frame(windows::MAIN, false);
+            });
+        }
+        LAUNCHED.set(Some(state));
     }
     app.run();
 }
@@ -5249,24 +5304,25 @@ mod surface_tests {
     }
 
     #[test]
-    fn first_launch_shows_a_calm_welcome_and_start_writing_opens_the_welcome_note() {
+    fn first_launch_shows_a_calm_welcome_and_start_writing_opens_the_first_page() {
         let temp = tempfile::tempdir().unwrap();
         let mut state = crate::welcome::welcome_state();
         state.prefs_path = Some(temp.path().join("rune-preferences.json"));
         state.default_root = Some(temp.path().join("Matilde"));
         state.theme_override = Some(false);
         let mut runtime = Runtime::new(state, view, (1240.0, 820.0), Env::new(true, 1.0));
+        runtime.poll = Some(poll_state);
+        runtime.set_system_reduced_motion(true);
         runtime.frame(0.0);
+        settle(&mut runtime);
         assert!(runtime.presented("welcome-stage").is_some());
         runtime
             .find_by_role_in("welcome-body", "button", "Start writing")
             .expect("start writing");
-        runtime
-            .find_by_role_in("welcome-body", "button", "Choose a folder…")
-            .expect("choose a folder");
         click_button(&mut runtime, "welcome-body", "Start writing");
         assert_eq!(runtime.state.screen, Screen::Editor);
-        assert_eq!(runtime.state.notes[0].title.text, crate::workspace::WELCOME_TITLE);
+        assert_eq!(runtime.state.notes[0].title.text, crate::first_page::TITLE);
+        assert_eq!(runtime.state.notes[1].title.text, crate::workspace::WELCOME_TITLE);
         assert!(
             temp.path()
                 .join("Matilde")

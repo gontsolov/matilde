@@ -179,7 +179,7 @@ impl State {
         )
     }
 
-    fn write_seal(&mut self, index: usize, at: Option<f64>) {
+    pub fn write_seal(&mut self, index: usize, at: Option<f64>) {
         let draft = name(&self.notes[index]);
         match at {
             Some(at) => self.finished.sealed.insert(draft.clone(), at),

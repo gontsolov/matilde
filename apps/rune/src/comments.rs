@@ -1379,7 +1379,7 @@ fn card_font() -> rune::TextStyle {
 }
 
 /// The quoted passage, set off by a thin rule in the colour of its highlight.
-fn passage_quote(quote: &str, lines: usize, key: MarginKey, paper: Paper) -> El {
+pub fn passage_quote(quote: &str, lines: usize, key: MarginKey, paper: Paper) -> El {
     let rule = match key {
         MarginKey::Private(_) => paper.yellow_rule,
         MarginKey::Ask(_) => paper.accent.alpha(0.55),
@@ -1401,7 +1401,7 @@ fn passage_quote(quote: &str, lines: usize, key: MarginKey, paper: Paper) -> El 
         )
 }
 
-fn card_copy(copy: &str, paper: Paper) -> El {
+pub fn card_copy(copy: &str, paper: Paper) -> El {
     text(copy.to_string())
         .font(card_font())
         .color(paper.ink)
@@ -1417,6 +1417,36 @@ struct Card {
     inner: El,
 }
 
+/// The paper every card in the margin is made of.
+pub fn card_surface(key: impl Into<String>, width: f32, border: rune::Color, shade: f32, paper: Paper) -> El {
+    col()
+        .key(key.into())
+        .w(width)
+        .padding(CARD_PADDING)
+        .radius(ui::RADIUS_LG)
+        .fill(paper.card)
+        .border(1.0, border)
+        .shadow(1.0, 4.0, paper.shadow.alpha(shade))
+        .instant_entrances()
+        .transition(Transition::opacity())
+        .transition_motion(
+            // Arrives as the page finishes moving aside, not on top of the text.
+            Curve::tween(0.18, Easing::EASE_IN_OUT),
+            Curve::tween(0.07, Easing::EASE_OUT),
+        )
+}
+
+pub fn card_width(cx: &Cx<State>) -> f32 {
+    let wide = cx.layout_with("page-group", |rect| rect[2] >= WIDE_PAGE).unwrap_or(false);
+    if wide { CARD_WIDTH_WIDE } else { CARD_WIDTH }
+}
+
+/// How far down the page a card stands whose passage was drawn under this key.
+pub fn card_top(cx: &Cx<State>, passage: &str, scale: f32) -> Option<f32> {
+    let page = cx.layout_with("page-group", |rect| rect[1])?;
+    Some((cx.layout(passage)?[1] - page - CARD_LIFT * scale).max(CARD_MIN_TOP))
+}
+
 fn card_shell(state: &State, card: Card, top: f32, width: f32, paper: Paper) -> El {
     let Card { key, open, unread, archivable, inner } = card;
     let hovered = state.assist.hovered_margin == Some(key);
@@ -1427,21 +1457,7 @@ fn card_shell(state: &State, card: Card, top: f32, width: f32, paper: Paper) -> 
     } else {
         paper.ink.alpha(0.09)
     };
-    let mut shell = col()
-        .key(card_key(key))
-        .w(width)
-        .padding(CARD_PADDING)
-        .radius(ui::RADIUS_LG)
-        .fill(paper.card)
-        .border(1.0, border)
-        .shadow(1.0, 4.0, paper.shadow.alpha(if open { 0.08 } else { 0.04 }))
-        .instant_entrances()
-        .transition(Transition::opacity())
-        .transition_motion(
-            // Arrives as the page finishes moving aside, not on top of the text.
-            Curve::tween(0.18, Easing::EASE_IN_OUT),
-            Curve::tween(0.07, Easing::EASE_OUT),
-        )
+    let mut shell = card_surface(card_key(key), width, border, if open { 0.08 } else { 0.04 }, paper)
         .on_hover_change(move |s: &mut State, inside, _tx| {
             if inside {
                 s.assist.hovered_margin = Some(key);
@@ -1660,7 +1676,7 @@ fn thread_preview(comment: &ReviewComment) -> Option<&str> {
     messages.last().map(|message| message.text.as_str())
 }
 
-fn matilde_label(paper: Paper) -> El {
+pub fn matilde_label(paper: Paper) -> El {
     text("Matilde").font(ui_font(13.0, 500.0)).color(paper.ink)
 }
 
@@ -1887,10 +1903,7 @@ pub fn margin_column(state: &State, cx: &Cx<State>, note_index: usize, paper: Pa
     let Some(note) = state.notes.get(note_index) else {
         return el();
     };
-    let wide = cx
-        .layout_with("page-group", |rect| rect[2] >= WIDE_PAGE)
-        .unwrap_or(false);
-    let width = if wide { CARD_WIDTH_WIDE } else { CARD_WIDTH };
+    let width = card_width(cx);
     let page_top = cx.layout_with("page-group", |rect| rect[1]).unwrap_or(0.0);
 
     let items = margin_items(note);

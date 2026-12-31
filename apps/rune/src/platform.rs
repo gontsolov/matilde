@@ -143,6 +143,47 @@ pub fn suggested_name(name: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// The window's own frame
+// ---------------------------------------------------------------------------
+
+/// Hide the shadow and the close, minimize and zoom buttons of a window, or bring them back. The
+/// system traces a see-through window's shadow around its first picture and keeps that outline
+/// while the picture changes, so there is no shadow until the window is filled.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn show_window_frame(number: u32, shown: bool) {
+    use rune_objc::runtime::{AnyObject, objc_bool};
+    use rune_objc::{class, msg_send, sel};
+    // SAFETY: called on the main thread with the app running. Every message is a plain AppKit one,
+    // and each object is checked before it is used.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let window: *mut AnyObject = msg_send![app, windowWithWindowNumber: number as isize];
+        if window.is_null() {
+            return;
+        }
+        let _: () = msg_send![window, setHasShadow: objc_bool(shown)];
+        if shown {
+            // Traced again once the filled window has been drawn.
+            let nothing: *mut AnyObject = std::ptr::null_mut();
+            let _: () = msg_send![window, performSelector: sel!(invalidateShadow), withObject: nothing, afterDelay: 0.2f64];
+        }
+        for kind in 0usize..3 {
+            let button: *mut AnyObject = msg_send![window, standardWindowButton: kind];
+            if button.is_null() {
+                continue;
+            }
+            if shown {
+                let soft: *mut AnyObject = msg_send![button, animator];
+                let _: () = msg_send![soft, setAlphaValue: 1.0f64];
+            } else {
+                let _: () = msg_send![button, setAlphaValue: 0.0f64];
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Shortcuts
 // ---------------------------------------------------------------------------
 
@@ -192,7 +233,7 @@ pub fn extra_control(mods: Mods) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// The window's own buttons
+// The window's own frame
 // ---------------------------------------------------------------------------
 
 /// Left padding of a top bar: room for the Mac's traffic lights, which Windows doesn't have.

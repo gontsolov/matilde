@@ -1,18 +1,20 @@
 //! First launch, the calm welcome screen, and choosing a notes folder.
 //!
-//! A fresh machine opens on a quiet welcome card: Start writing creates or reuses
-//! ~/Documents/Matilde and seeds the welcome note once, matching the Mac app's welcome content
-//! and marker (welcomeSeeded / welcomeDraft). People who already have a Matilde workspace skip
+//! A fresh machine opens on a sheet of paper with the name on it: Start writing creates or reuses
+//! ~/Documents/Matilde, seeds the welcome note once with the Mac app's markers (welcomeSeeded /
+//! welcomeDraft) and begins the first page (first_page.rs). People who already have a Matilde workspace skip
 //! the screen entirely. Switching folders flushes first, validates the destination, keeps every
 //! existing file and moves every open window to the new folder.
 
 use std::path::Path;
 
-use rune::{Cursor, El, FileDialogOptions, Tx, col, el, text};
+use rune::{Color, Cursor, El, FileDialogOptions, Tx, col, el, text};
 
 use crate::model::{Screen, State};
 use crate::prefs;
+use crate::ui;
 use crate::theme::{BUTTON_MOTION, Paper, serif, ui_font};
+use crate::first_page;
 use crate::windows;
 use crate::workspace::{self, Workspace};
 
@@ -105,8 +107,7 @@ impl State {
         Ok(())
     }
 
-    /// Start writing on this machine: create or reuse ~/Documents/Matilde (or the folder the
-    /// welcome screen names) and open the welcome note for a brand-new workspace.
+    /// Start writing on this machine: create or reuse ~/Documents/Matilde and begin the first page in a brand-new workspace.
     pub fn start_writing(&mut self, _tx: &mut Tx) {
         let root = self
             .default_root
@@ -118,13 +119,24 @@ impl State {
         };
         let root = root;
         if let Err(error) = self.start_writing_in(&root) {
+            self.first_page.needs_folder = true;
             self.set_error_notice(error);
         }
     }
 
     /// Start writing in an explicit folder (shared with tests that use temp directories).
     pub fn start_writing_in(&mut self, root: &Path) -> Result<(), String> {
-        self.switch_workspace_all(root)
+        self.enter(root)
+    }
+
+    /// Open a folder; from the welcome screen, a new one begins with the first page.
+    fn enter(&mut self, root: &Path) -> Result<(), String> {
+        let arriving = self.screen == Screen::Welcome;
+        self.switch_workspace_all(root)?;
+        if arriving {
+            self.begin_first_page();
+        }
+        Ok(())
     }
 
     /// Show the native folder picker for choosing another notes folder. MATILDE_WORKSPACE
@@ -145,7 +157,7 @@ impl State {
         tx.open_folder(options, |state: &mut State, result, tx| {
             match result {
                 Ok(Some(path)) => {
-                    if let Err(error) = state.switch_workspace_all(&path) {
+                    if let Err(error) = state.enter(&path) {
                         state.set_error_notice(error);
                     }
                 }
@@ -157,25 +169,15 @@ impl State {
             tx.instant();
         });
     }
-
-    /// The folder shown on the welcome screen and in Settings.
-    pub fn welcome_folder_label(&self) -> String {
-        let root = self
-            .default_root
-            .clone()
-            .unwrap_or_else(workspace::default_workspace_root);
-        let shown = prefs::display_path(&root);
-        shown.strip_prefix("~/").unwrap_or(&shown).to_string()
-    }
 }
 
-/// The calm first-launch screen: serif headline, Start writing, a quiet secondary way to choose
-/// another folder, and the folder it will use.
-pub fn welcome_view(s: &State, p: Paper) -> El {
-    let drag_bar = el().key("welcome-drag").w_full().h(42.0).window_drag();
-    let headline = text("Matilde")
-        .font(serif(40.0, 500.0, 50.0))
-        .color(p.ink);
+/// The calm first-launch screen: a sheet of paper with the name written on it and Start
+/// writing. Another folder is offered only when the one in use can't be opened.
+pub fn welcome_view(s: &State, p: Paper, dark: bool) -> El {
+    let drag_bar = el().key("welcome-drag").w_full().h(42.0).window_drag().absolute(0.0, 0.0);
+    let line = text("A quiet place to write.")
+        .font(serif(21.0, 400.0, 29.0).italic())
+        .color(p.muted);
     let start = el()
         .key("welcome-start")
         .h(38.0)
@@ -194,51 +196,37 @@ pub fn welcome_view(s: &State, p: Paper) -> El {
                 .font(ui_font(13.5, 500.0))
                 .color(p.button_ink),
         );
-    let choose = el()
-        .key("welcome-choose")
-        .h(30.0)
-        .px(14.0)
-        .center()
-        .radius(999.0)
-        .hover(p.ink.alpha(0.06))
-        .press_scale(0.97)
-        .motion(BUTTON_MOTION)
-        .cursor(Cursor::Pointer)
-        .label("Choose a folder…")
-        .on_press(|s: &mut State, tx: &mut Tx| s.begin_choose_notes_folder(tx))
-        .child(
-            text("Choose a folder…")
-                .font(ui_font(12.0, 500.0))
-                .color(p.muted),
-        );
-    let folder = text(s.welcome_folder_label())
-        .font(ui_font(11.5, 400.0))
-        .color(p.muted.alpha(0.8));
+    let mut begin = col().center().gap(18.0).pt(40.0).child(start);
+    if s.first_page.needs_folder {
+        begin = begin.child(ui::link_button("Choose a folder…", p, |s: &mut State, tx| s.begin_choose_notes_folder(tx)));
+    }
 
     let body = col()
         .key("welcome-body")
         .w_full()
-        .grow(1.0)
+        .h_full()
         .center()
-        .gap(20.0)
-        .pb(48.0)
-        .child(headline)
-        .child(col().center().gap(8.0).child(start).child(choose))
-        .child(folder);
+        .pb(36.0)
+        .child(first_page::name(s, p))
+        .child(first_page::line_appears(s, line))
+        .child(first_page::start_appears(s, begin));
 
-    col()
+    let desk = if dark { Color::srgb_u8(22, 22, 23) } else { Color::srgb_u8(231, 226, 215) };
+    let surface = crate::shaders::paper_surface("welcome-paper", p.bg, p.preset, false);
+    el()
         .key("welcome-stage")
         .w_full()
         .h_full()
-        .fill(p.bg)
-        .child(crate::shaders::paper_surface(
-            "welcome-paper",
-            p.bg,
-            p.preset,
-            false,
-        ))
+        .fill(if s.is_see_through() { Color::TRANSPARENT } else { desk })
+        .child(first_page::unfold(s, surface, body, p))
         .child(drag_bar)
-        .child(body)
+}
+
+/// First launch for pictures.
+pub fn scene(dark: bool) -> State {
+    let mut state = welcome_state();
+    state.theme_override = Some(dark);
+    state
 }
 
 #[cfg(test)]
@@ -261,19 +249,18 @@ mod tests {
         assert_eq!(state.screen, Screen::Welcome);
         assert!(state.workspace.is_none());
         assert!(state.notes.is_empty());
-        let shown = prefs::display_path(&state.default_root.clone().unwrap());
-        assert_eq!(state.welcome_folder_label(), shown.strip_prefix("~/").unwrap_or(&shown));
     }
 
     #[test]
-    fn start_writing_creates_the_folder_seeds_the_welcome_note_once_and_opens_it() {
+    fn start_writing_creates_the_folder_and_seeds_the_welcome_note_once() {
         let (temp, mut state) = welcome_with_temp_prefs();
         let root = temp.path().join("Matilde");
         state.start_writing_in(&root).unwrap();
         assert_eq!(state.screen, Screen::Editor);
-        assert_eq!(state.notes.len(), 1);
-        assert_eq!(state.notes[0].title.text, workspace::WELCOME_TITLE);
-        assert_eq!(state.notes[0].goal.text, workspace::WELCOME_GOAL);
+        assert_eq!(state.notes.len(), 2);
+        assert_eq!(state.notes[0].title.text, crate::first_page::TITLE);
+        assert_eq!(state.notes[1].title.text, workspace::WELCOME_TITLE);
+        assert_eq!(state.notes[1].goal.text, workspace::WELCOME_GOAL);
         let seeded = root.join(format!("{}.md", workspace::WELCOME_TITLE));
         assert!(seeded.exists());
         let body = fs::read_to_string(&seeded).unwrap();
@@ -287,15 +274,13 @@ mod tests {
         assert!(workspace.state("welcomeDraft").unwrap().is_some());
 
         // Deleting the welcome note and reopening never seeds it again.
-        let draft_id = state.notes[0].draft_id.clone();
-        state.open_note(0);
+        state.trash_note(1);
         state.trash_note(0);
         assert!(state.notes.is_empty());
         state.refresh_library();
         assert!(state.notes.is_empty());
         let reopened = load_workspace(&root, temp.path()).unwrap();
         assert!(reopened.notes.is_empty(), "welcome is seeded once, never again");
-        let _ = draft_id;
     }
 
     #[test]

@@ -289,8 +289,11 @@ pub struct State {
     pub gaps: crate::gaps::GapState,
     pub place: crate::place::Place,
     pub paper_motion: crate::paper_motion::PaperMotion,
+    /// The window opening or crumpling with the app.
+    pub door: crate::door::Door,
     pub ribbons: crate::ribbon::Ribbons,
     pub finished: crate::finished::Finished,
+    pub first_page: crate::first_page::FirstPage,
     pub note_links: crate::note_links::NoteLinks,
     pub pill: crate::assist::PillTiming,
     pub proof: crate::proof::ProofState,
@@ -518,8 +521,10 @@ impl State {
             gaps: Default::default(),
             place: Default::default(),
             paper_motion: Default::default(),
+            door: Default::default(),
             ribbons: Default::default(),
             finished: Default::default(),
+            first_page: Default::default(),
             note_links: Default::default(),
             pill: Default::default(),
             proof: crate::proof::ProofState::default(),
@@ -584,8 +589,10 @@ impl State {
             gaps: Default::default(),
             place: Default::default(),
             paper_motion: Default::default(),
+            door: Default::default(),
             ribbons: Default::default(),
             finished: Default::default(),
+            first_page: Default::default(),
             note_links: Default::default(),
             pill: Default::default(),
             proof: crate::proof::ProofState::default(),
@@ -631,7 +638,7 @@ impl State {
 
     /// Production launch: open the chosen, default or already existing Matilde workspace and
     /// seed its welcome document when empty. A machine with no workspace yet opens on the
-    /// welcome screen instead, and nothing is created until Start writing or Choose a folder.
+    /// welcome screen instead, and nothing is created until Start writing.
     pub fn launch() -> Self {
         let prefs_path = crate::prefs::default_path();
         let prefs = crate::prefs::Preferences::load(&prefs_path);
@@ -664,6 +671,7 @@ impl State {
                     eprintln!("Matilde: could not open the workspace: {error}");
                     let mut state = crate::welcome::welcome_state();
                     state.set_error_notice(format!("Could not open the notes folder: {error}"));
+                    state.first_page.look_for_folder();
                     state
                 }
             },
@@ -672,6 +680,7 @@ impl State {
                 if let Some(path) = missing {
                     let shown = crate::prefs::display_path(std::path::Path::new(&path));
                     state.set_error_notice(format!("Your notes folder {shown} can\u{2019}t be found."));
+                    state.first_page.look_for_folder();
                 }
                 state
             }
@@ -1952,10 +1961,16 @@ pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     crate::place::arrive(state, tx);
     crate::ribbon::arrive(state, tx);
     crate::finished::tick(state, now, tx);
+    if crate::first_page::tick(state, now, tx) {
+        redraw = true;
+    }
     if state.settle_links(false) | crate::note_links::tick(state, now, tx) {
         redraw = true;
     }
     if crate::assist::tick_pill(state, now, tx) {
+        redraw = true;
+    }
+    if crate::door::tick(state, now, tx) {
         redraw = true;
     }
     if crate::paper_motion::tick(state, now, tx) {

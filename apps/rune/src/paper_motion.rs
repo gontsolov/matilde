@@ -1,5 +1,5 @@
 //! Paper that moves the way paper does: a new note is a sheet laid down from the side, a note
-//! moved to Trash is crumpled and tossed, and an empty one is slid away again.
+//! moved to Trash is crumpled into a ball (drawn by paper_sheet) and gone, and an empty one is slid away again.
 //!
 //! Only creating and deleting move paper; switching notes never does. The page you are on is always
 //! the real one and takes typing and clicks at once: what is on its way out is a lifeless copy.
@@ -8,9 +8,10 @@
 use std::cell::Cell;
 use std::sync::LazyLock;
 
-use rune::{Curve, Cx, El, ElementShader, Live, ShaderSpec, ShaderUniforms, TextEdit, Tx, WakeKey, col, el, row, text, text_input};
+use rune::{Curve, Cx, El, ElementShader, Live, ShaderSpec, ShaderUniforms, TextEdit, Transition, Tx, WakeKey, col, el, row, text, text_input};
 
 use crate::markdown::style_markdown_with;
+use crate::paper_sheet;
 use crate::model::{Note, Screen, State};
 use crate::shaders;
 use crate::theme::{Paper, serif};
@@ -18,8 +19,12 @@ use crate::theme::{Paper, serif};
 const WAKE: WakeKey = WakeKey::new(27);
 
 const NEW_SECONDS: f64 = 0.57;
-const CRUMPLE_SECONDS: f64 = 0.68;
 const BACK_SECONDS: f64 = 0.37;
+/// How long a deleted page waits for the graphics card before it simply goes.
+const PATIENCE: f64 = 0.25;
+
+/// The deleted page as it was left, which the crumpled sheet carries.
+pub const PAGE: &str = "paper-page";
 
 /// What lies under a new sheet while it comes in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,16 +43,18 @@ struct Playing {
     kind: Kind,
     /// The page this plays over: the open note, or none on Home. Going elsewhere ends it.
     over: Option<usize>,
+    waiting: Option<f64>,
     started: Option<f64>,
+    /// Its picture is taken, so it can be crumpled.
+    caught: Cell<bool>,
     /// Drawn at its first position, so it can start to move.
     seen: Cell<bool>,
 }
 
 pub struct PaperMotion {
     playing: Option<Playing>,
-    /// How far along the sheet, or the crumple, is.
+    /// How far along the sheet is.
     lay: Live<f32>,
-    crumple: Live<f32>,
     /// What the last drawn frame knew: the window's height, and whether motion is unwanted.
     height: Cell<f32>,
     still: Cell<bool>,
@@ -67,7 +74,6 @@ impl Default for PaperMotion {
         Self {
             playing: None,
             lay: Live::new(0.0),
-            crumple: Live::new(0.0),
             height: Cell::new(820.0),
             still: Cell::new(true),
             column: Cell::new(None),
@@ -81,14 +87,28 @@ impl PaperMotion {
         if self.still.get() {
             return;
         }
-        self.playing = Some(Playing { kind, over, started: None, seen: Cell::new(false) });
+        self.playing = Some(Playing { kind, over, waiting: None, started: None, caught: Cell::new(false), seen: Cell::new(false) });
     }
 
     /// Everything flat and still.
     fn rest(&mut self) {
         self.playing = None;
         self.lay.snap(0.0);
-        self.crumple.snap(0.0);
+    }
+
+    pub fn is_crumpling(&self) -> bool {
+        matches!(self.playing, Some(Playing { kind: Kind::Crumple { .. }, .. }))
+    }
+
+    pub fn page_is_caught(&self) {
+        if let Some(playing) = &self.playing {
+            playing.caught.set(true);
+        }
+    }
+
+    /// Seconds since the deleted page started to crumple.
+    pub fn crumpled_for(&self, now: f64) -> Option<f64> {
+        self.playing.as_ref()?.started.map(|started| now - started)
     }
 
     /// Whether motion is unwanted.
@@ -168,19 +188,22 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return true;
     }
     let Some(started) = playing.started else {
-        if playing.seen.get() {
+        let crumple = matches!(playing.kind, Kind::Crumple { .. });
+        if if crumple { playing.caught.get() } else { playing.seen.get() } {
             playing.started = Some(now);
-            match playing.kind {
-                Kind::Crumple { .. } => motion.crumple.set(1.0),
-                Kind::New { .. } | Kind::Back { .. } => motion.lay.set(1.0),
-            };
+            if !crumple {
+                motion.lay.set(1.0);
+            }
+        } else if crumple && now > *playing.waiting.get_or_insert(now) + PATIENCE {
+            motion.rest();
+            return true;
         }
         tx.wake_at_key(WAKE, now + 0.008);
         return true;
     };
     let length = match playing.kind {
         Kind::New { .. } => NEW_SECONDS,
-        Kind::Crumple { .. } => CRUMPLE_SECONDS,
+        Kind::Crumple { .. } => paper_sheet::TRASH.seconds(paper_sheet::CRUMPLED),
         Kind::Back { .. } => BACK_SECONDS,
     };
     if now >= started + length {
@@ -224,13 +247,13 @@ pub fn under(s: &State, cx: &Cx<State>, home: impl FnOnce(usize) -> El, p: Paper
             still_page(s, cx, note, offset, column, p)
         }
     };
-    Some(el().key("paper-under").w_full().h_full().absolute(0.0, 0.0).inert().instant_entrances().child(page))
+    Some(el().key("paper-under").w_full().h_full().absolute(0.0, 0.0).inert().transition(Transition::none()).instant_entrances().child(page))
 }
 
 /// Over the page: what has just been deleted, on its way out.
 pub fn over(s: &State, cx: &Cx<State>, p: Paper, dark: bool) -> Option<El> {
     let playing = s.paper_motion.playing.as_ref()?;
-    let layer = el().key("paper-over").w_full().h_full().absolute(0.0, 0.0).inert().instant_entrances().clip_y();
+    let layer = el().key("paper-over").w_full().h_full().absolute(0.0, 0.0).inert().transition(Transition::none()).instant_entrances().clip_y();
     Some(match &playing.kind {
         Kind::New { .. } => return None,
         Kind::Back { page, column } => layer.child(
@@ -242,36 +265,27 @@ pub fn over(s: &State, cx: &Cx<State>, p: Paper, dark: bool) -> Option<El> {
                 .shader(laid(&s.paper_motion.lay, dark, true))
                 .child(still_page(s, cx, page, 0.0, *column, p)),
         ),
-        Kind::Crumple { page, offset, column } => layer.child(
-            el().key("paper-crumple")
-                .w_full()
-                .h_full()
-                .absolute(0.0, 0.0)
-                .fill(p.bg)
-                .shader(crumpled(&s.paper_motion.crumple, dark))
-                .child(still_page(s, cx, page, *offset, *column, p)),
-        ),
+        Kind::Crumple { page, offset, column } => {
+            // The page itself, until there is a picture of it to crumple.
+            let whole = playing.started.is_none().then(|| {
+                el().key(PAGE).transition(Transition::none()).w_full().h_full().absolute(0.0, 0.0).child(still_page(s, cx, page, *offset, *column, p))
+            });
+            layer.children(whole).child(
+                rune::effect(paper_sheet::SLOT)
+                    .key("paper-crumple")
+                    .effect_data([p.bg.r, p.bg.g, p.bg.b, 1.0])
+                    .w_full()
+                    .h_full()
+                    .absolute(0.0, 0.0),
+            )
+        }
     })
 }
 
-fn crumpled(progress: &Live<f32>, dark: bool) -> ElementShader {
-    static SPEC: LazyLock<ShaderSpec> = LazyLock::new(|| ShaderSpec::new(CRUMPLE_WGSL));
-    ElementShader::new((*SPEC).clone()).uniforms(
-        ShaderUniforms::new()
-            .live_f32(progress.smooth_with(Curve::linear(CRUMPLE_SECONDS as f32)))
-            .f32(if dark { 1.0 } else { 0.0 }),
-    )
-}
-
-/// Unseen points drawn with both papers, so they are ready before the first note is made or deleted.
+/// An unseen point drawn as a sheet, so it is ready before the first note is made.
 pub fn ready() -> El {
     static GONE: LazyLock<Live<f32>> = LazyLock::new(|| Live::new(1.0));
-    let point = |key: &str, shader| el().key(key.to_string()).size(1.0, 1.0).absolute(0.0, 0.0).inert().shader(shader);
-    el().size(1.0, 1.0)
-        .absolute(0.0, 0.0)
-        .inert()
-        .child(point("paper-ready-crumple", crumpled(&GONE, false)))
-        .child(point("paper-ready-lay", laid(&GONE, false, true)))
+    el().key("paper-ready").size(1.0, 1.0).absolute(0.0, 0.0).inert().shader(laid(&GONE, false, true))
 }
 
 /// As much of a text as a page scrolled to offset can show, and no more.
@@ -461,147 +475,6 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// The page creases into facets, draws together into a ball and drops out of the window. Each
-/// facet shows its own part of the page, so the writing breaks along the folds.
-const CRUMPLE_WGSL: &str = r#"
-const BALL: f32 = 54.0;
-
-fn rnd(p: vec2<f32>) -> vec2<f32> {
-    var q = fract(vec3<f32>(p.x, p.y, p.x) * vec3<f32>(0.1031, 0.1030, 0.0973));
-    q += dot(q, q.yzx + vec3<f32>(33.33));
-    return fract((q.xx + q.yz) * q.zy);
-}
-
-fn spin(p: vec2<f32>, a: f32) -> vec2<f32> {
-    return vec2<f32>(cos(a) * p.x - sin(a) * p.y, sin(a) * p.x + cos(a) * p.y);
-}
-
-fn drift(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(
-        mix(rnd(i).x, rnd(i + vec2<f32>(1.0, 0.0)).x, u.x),
-        mix(rnd(i + vec2<f32>(0.0, 1.0)).x, rnd(i + vec2<f32>(1.0, 1.0)).x, u.x),
-        u.y,
-    ) * 2.0 - 1.0;
-}
-
-// The facet around p: its middle, which way it leans and its neighbour does, and how far p is
-// from the fold between them.
-struct Facet { middle: vec2<f32>, lean: vec2<f32>, next: vec2<f32>, fold: f32 }
-
-fn facet(p: vec2<f32>) -> Facet {
-    let base = floor(p);
-    var near = 9.0;
-    var second = 9.0;
-    var out: Facet;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let cell = base + vec2<f32>(f32(x), f32(y));
-            let r = rnd(cell + vec2<f32>(17.0, 41.0));
-            let middle = cell + r;
-            let d = length(p - middle);
-            if (d < near) {
-                second = near;
-                near = d;
-                out.next = out.lean;
-                out.middle = middle;
-                out.lean = rnd(cell + vec2<f32>(71.0, 3.0)) * 2.0 - 1.0;
-            } else if (d < second) {
-                second = d;
-                out.next = rnd(cell + vec2<f32>(71.0, 3.0)) * 2.0 - 1.0;
-            }
-        }
-    }
-    out.fold = second - near;
-    return out;
-}
-
-fn outline(q: vec2<f32>, half: vec2<f32>, round: f32) -> f32 {
-    let u = q / half;
-    return mix(max(abs(u.x), abs(u.y)), length(u), round);
-}
-
-@fragment
-fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
-    let t = clamp(rune_param(0u), 0.0, 1.0);
-    let dark = rune_param(1u);
-    if (t >= 1.0) { return vec4<f32>(0.0); }
-    if (t <= 0.0) { return rune_sample(in.uv); }
-    let size = u_rune.size;
-    let page = size * 0.5;
-
-    let crease = smoothstep(0.0, 0.26, t);
-    let gather = smoothstep(0.05, 0.62, t);
-    let fall = max(t - 0.56, 0.0) / 0.44;
-    let half = mix(page, vec2<f32>(BALL), gather);
-    let drop = fall * fall * (page.y + BALL + 120.0) - 46.0 * fall;
-    let centre = page + vec2<f32>(34.0 * fall, drop);
-    let turned = 0.16 * gather + 1.1 * fall;
-    let round = smoothstep(0.25, 0.95, gather);
-
-    let at = in.uv * size - centre;
-    let q = spin(at, -turned);
-    let p = q / half;
-
-    // Folds keep their place on the sheet, so they gather with it. They run slantwise, longer
-    // than they are wide.
-    let shape = vec2<f32>(mix(size.x / size.y, 1.0, gather), 1.0);
-    let sp = p * shape * 1.9;
-    let across = vec2<f32>(sp.x * 0.95 + sp.y * 0.42, sp.y * 1.15 - sp.x * 0.30);
-    let big = facet(across + vec2<f32>(5.3, 8.1));
-    let small = facet(spin(across, 0.9) * vec2<f32>(1.9, 2.9) + vec2<f32>(31.0, 12.0));
-
-    // The outline buckles as the sheet folds.
-    let buckle = (0.55 * drift(sp * 1.7 + 3.0) + 0.45 * drift(sp * 4.6 + 9.0)) * crease;
-    let n = outline(q, half, round) * (1.0 + 0.05 * crease + mix(0.035, 0.085, gather) * buckle);
-    let inside = (1.0 - n) * min(half.x, half.y);
-
-    let reach = spin(at - vec2<f32>(0.0, mix(6.0, 14.0, gather)), -turned);
-    let corner = mix(26.0, BALL, round);
-    let gap = abs(reach) - half + vec2<f32>(corner + 8.0);
-    let beyond = length(max(gap, vec2<f32>(0.0))) + min(max(gap.x, gap.y), 0.0) - corner;
-    let shadow = (1.0 - smoothstep(-14.0, 26.0, beyond)) * mix(0.11, 0.35, dark) * crease;
-    if (inside < -1.0) { return vec4<f32>(0.0, 0.0, 0.0, shadow); }
-
-    // Inside a facet the writing keeps nearly its own size instead of shrinking to dust.
-    let slant = big.middle - vec2<f32>(5.3, 8.1);
-    let middle = vec2<f32>(slant.x * 1.15 - slant.y * 0.42, slant.y * 0.95 + slant.x * 0.30) / (1.2185 * shape * 1.9);
-    let zoom = min(vec2<f32>(1.0), 2.4 * half / page);
-    let from_page = middle + (p - middle) * zoom + big.lean * 0.022 * crease;
-    let uv = clamp(0.5 + 0.5 * from_page, vec2<f32>(0.001), vec2<f32>(0.999));
-    let spread = 0.3 * zoom / half * 0.5;
-    var c = rune_sample_srgb(uv + spread * vec2<f32>(1.0, 0.4)).rgb;
-    c += rune_sample_srgb(uv + spread * vec2<f32>(-0.4, 1.0)).rgb;
-    c += rune_sample_srgb(uv + spread * vec2<f32>(-1.0, -0.4)).rgb;
-    c += rune_sample_srgb(uv + spread * vec2<f32>(0.4, -1.0)).rgb;
-    c *= 0.25;
-
-    // Light from the top left.
-    let sun = vec2<f32>(-0.55, -0.83);
-    let slope = spin(big.lean, turned);
-    let ripple = spin(small.lean, turned);
-    let strength = crease * mix(mix(0.07, 0.12, gather), mix(0.04, 0.075, gather), dark);
-    // Each facet bends a little towards its folds, so none of them is flat.
-    let bend = dot(p - middle, sun) * mix(0.9, 0.5, gather);
-    c += vec3<f32>(1.0, 0.98, 0.93) * (dot(slope, sun) + 0.4 * dot(ripple, sun) + bend - 0.42) * strength;
-    // A fold catches light on one side and holds shade on the other, the sharper the bend.
-    let ridge = dot(spin(big.lean - big.next, turned), sun);
-    let crest = dot(spin(small.lean - small.next, turned), sun);
-    let lines = ridge * (1.0 - smoothstep(0.0, 0.05, big.fold)) + 0.45 * crest * (1.0 - smoothstep(0.0, 0.07, small.fold));
-    c += vec3<f32>(1.0, 1.0, 0.95) * lines * crease * mix(0.075, 0.05, dark);
-    // A ball is round.
-    let bulge = dot(at / half, sun) * 0.5 - 0.34 * n * n;
-    c += vec3<f32>(1.0, 0.98, 0.94) * bulge * gather * mix(0.24, 0.12, dark);
-    c += vec3<f32>(0.035) * gather * dark;
-
-    let alpha = clamp(inside + 0.5, 0.0, 1.0);
-    let lit = rune_from_srgb(vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0)).rgb;
-    return vec4<f32>(lit * alpha, alpha + shadow * (1.0 - alpha));
-}
-"#;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -676,7 +549,11 @@ mod tests {
         let (root, store) = folders();
         let mut runtime = opened(root.path(), store.path());
         runtime.update(|s, _tx| assert!(s.trash_active()));
-        frames(&mut runtime, 6);
+        frames(&mut runtime, 2);
+        assert_eq!(runtime.presented(PAGE).unwrap().1, 1.0, "the page stays until it can be crumpled");
+        runtime.state.paper_motion.page_is_caught();
+        frames(&mut runtime, 4);
+        assert!(runtime.presented(PAGE).is_none());
         assert!(runtime.presented("paper-crumple").is_some());
         // The next page is already there to write on.
         let id = runtime.state.notes[0].id;
@@ -693,10 +570,23 @@ mod tests {
         assert!(runtime.presented("paper-crumple").is_none());
         // The last note leaves Home behind it.
         runtime.update(|s, _tx| assert!(s.trash_active()));
-        frames(&mut runtime, 6);
+        frames(&mut runtime, 2);
+        assert_eq!(runtime.presented(PAGE).unwrap().1, 1.0, "the page stays until it can be crumpled");
+        runtime.state.paper_motion.page_is_caught();
+        frames(&mut runtime, 4);
+        assert!(runtime.presented(PAGE).is_none());
         assert_eq!(runtime.state.screen, Screen::Home);
         assert!(runtime.presented("paper-crumple").is_some());
         frames(&mut runtime, 60);
+        assert!(!runtime.state.paper_motion.is_playing());
+    }
+
+    #[test]
+    fn a_deleted_page_does_not_wait_for_a_graphics_card_that_never_comes() {
+        let (root, store) = folders();
+        let mut runtime = opened(root.path(), store.path());
+        runtime.update(|s, _tx| assert!(s.trash_active()));
+        frames(&mut runtime, 24);
         assert!(!runtime.state.paper_motion.is_playing());
     }
 

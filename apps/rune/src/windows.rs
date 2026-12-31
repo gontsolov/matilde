@@ -58,6 +58,23 @@ pub fn attach(key: &str, native: &WindowHandle) {
     });
 }
 
+/// Hide what the system draws around a window, its shadow and buttons, or bring it back.
+pub fn show_frame(key: &str, shown: bool) {
+    #[cfg(target_os = "macos")]
+    if let Some(number) = WINDOWS.with_borrow(|windows| {
+        windows.iter().find(|window| window.key == key)?.native.as_ref()?.window_number()
+    }) {
+        crate::platform::show_window_frame(number, shown);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (key, shown);
+}
+
+/// Whether there is a window to see. A window that was never attached is a test's.
+pub fn is_on_screen(key: &str) -> bool {
+    handle(key).is_none_or(|window| window.is_visible() && window.is_minimized() != Some(true))
+}
+
 pub fn unregister(key: &str) {
     let next = WINDOWS.with_borrow_mut(|windows| {
         windows.retain(|window| window.key != key);
@@ -139,7 +156,7 @@ pub fn other_handles(from: &str) -> Vec<AppHandle<State>> {
     })
 }
 
-fn handle(key: &str) -> Option<AppHandle<State>> {
+pub fn handle(key: &str) -> Option<AppHandle<State>> {
     WINDOWS.with_borrow(|windows| {
         windows.iter().find(|window| window.key == key).and_then(|window| window.handle.clone())
     })
