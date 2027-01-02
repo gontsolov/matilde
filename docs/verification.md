@@ -762,3 +762,6 @@ Rune Beta workflow run 52808910513 (main at 596ff83) passed and replaced the run
 
 ### Matilde Beta 0.1.5 publication — 2026-12-31
 Rune Beta workflow run 52950222271 (main at 986aad8) passed and replaced the rune-beta assets. MatildeBeta.dmg matches SHA256SUMS (1cb9a51d…020389) and the feed reports a signed 0.1.5 with its notes. It includes #81 (Windows groundwork), #84 (selection actions), #85 (first launch, paper on opening, quitting and Trash) and #87 (paper that changes size as it folds, no ghost after opening). Not exercised: updating an installed beta through Check for Updates, and quitting with several windows open.
+
+### Matilde Beta 0.1.6 publication — 2027-01-02
+Rune Beta workflow run 53280090650 (main at 8a8c003) passed and replaced the rune-beta assets. MatildeBeta.dmg matches SHA256SUMS (8f03e1aa…76936c) and the feed, read through matilde.page/beta/appcast.xml, reports a signed 0.1.6 with its notes. It includes #88 (anonymous usage counts for those who say yes). The website, stats page and production sync server were deployed the same day; the live usage endpoint answers and rejects an empty report. Not exercised: updating an installed beta through Check for Updates, and a real usage report from the app to the live server.
