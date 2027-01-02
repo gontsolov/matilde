@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isBot, parseUpdateCheck } from "../worker/events";
-import { APPCAST_URL, DMG_URL, type Env, handle } from "../worker/index";
+import { APPCAST_URL, BETA_APPCAST_URL, BETA_PAGE_URL, DMG_URL, type Env, handle } from "../worker/index";
 
 function fakeEnv() {
   const points: AnalyticsEngineDataPoint[] = [];
@@ -60,6 +60,20 @@ describe("/appcast.xml", () => {
     expect(parseUpdateCheck("Matilde/99999.1.1 macOS/150")).toEqual({ version: "other", os: "unknown" });
     expect(parseUpdateCheck(SAFARI)).toEqual({ version: "other", os: "unknown" });
     expect(parseUpdateCheck(null)).toEqual({ version: "other", os: "unknown" });
+  });
+});
+
+describe("the beta", () => {
+  it("counts its clicks and update checks apart from Matilde's", async () => {
+    const { env, points } = fakeEnv();
+    const page = await handle(new Request("https://matilde.page/beta", { headers: { "User-Agent": SAFARI } }), env);
+    expect([page.status, page.headers.get("Location")]).toEqual([302, BETA_PAGE_URL]);
+    await handle(new Request("https://matilde.page/beta", { headers: { "User-Agent": "Googlebot/2.1" } }), env);
+    for (const name of ["Matilde Beta", "Matilde%20Beta"]) {
+      const feed = await handle(new Request("https://matilde.page/beta/appcast.xml", { headers: { "User-Agent": `${name}/0.1.6 Sparkle/2.9.6 macOS/26` } }), env);
+      expect([feed.status, feed.headers.get("Location")]).toEqual([302, BETA_APPCAST_URL]);
+    }
+    expect(points.map((point) => point.blobs)).toEqual([["beta", "", ""], ["beta-appcast", "0.1.6", "26"], ["beta-appcast", "0.1.6", "26"]]);
   });
 });
 

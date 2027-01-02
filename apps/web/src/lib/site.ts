@@ -6,8 +6,8 @@ export const REPO = "gontsolov/matilde";
  */
 export const DOWNLOAD_URL = "/download";
 export const RELEASES_URL = `https://github.com/${REPO}/releases/latest`;
-/** The Mac beta (apps/rune): one GitHub pre-release that every new beta replaces. */
-export const BETA_URL = `https://github.com/${REPO}/releases/tag/rune-beta`;
+/** The Mac beta (apps/rune). The Worker counts the click and redirects to its page on GitHub. */
+export const BETA_URL = "/beta";
 export const SOURCE_URL = `https://github.com/${REPO}`;
 /** Where people can reach the owner, e.g. to delete a sync account. OWNER: confirm this address receives mail. */
 export const CONTACT_EMAIL = "hello@matilde.page";

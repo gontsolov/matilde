@@ -20,7 +20,7 @@ export interface SyncStats {
   newAccounts: DayValue[];
   /** Feedback submissions per day and kind ("bug", "idea", "other"). */
   feedback: { day: string; kind: string; value: number }[];
-  /** Daily snapshots written by the cron: metric → values per day. */
+  /** Daily snapshots written by the cron, and the sums of the apps' reports ("usage:…"): metric → values per day. */
   daily: Record<string, DayValue[]>;
 }
 

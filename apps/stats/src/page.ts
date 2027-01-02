@@ -1,7 +1,10 @@
-// The dashboard: one server-rendered HTML page, no scripts, no external requests.
+// The dashboard: one server-rendered HTML page. client/charts.ts draws the charts; nothing is
+// requested from another site.
+import type { ChartSpec } from "./chart";
 import type { EventRow, ReleaseDownloads, Result, VisitDay } from "./sources";
 import { lastDays, series, windows } from "./sources";
 import type { SyncStats } from "./types";
+import { type Usage, usage } from "./usage";
 
 export interface PageData {
   nowMs: number;
@@ -17,20 +20,14 @@ export function escapeHtml(value: unknown): string {
 
 const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
 
-/** A small bar chart of daily values, oldest left. */
-export function bars(values: number[], days: string[], label: string): string {
-  const width = 300;
-  const height = 56;
-  const max = Math.max(1, ...values);
-  const step = width / Math.max(1, values.length);
-  const rects = values
-    .map((v, i) => {
-      const h = v === 0 ? 1 : Math.max(2, (v / max) * (height - 4));
-      return `<rect x="${(i * step + 1).toFixed(1)}" y="${(height - h).toFixed(1)}" width="${Math.max(1, step - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="1.5"${v === 0 ? ' class="zero"' : ""}><title>${escapeHtml(days[i])}: ${fmt(v)}</title></rect>`;
-    })
-    .join("");
-  return `<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(label)}, last ${values.length} days">${rects}</svg>`;
+/** A chart with axes and tooltips, oldest left. */
+export function chart(label: string, spec: ChartSpec, tall = false): string {
+  const last = spec.series.map((s) => `${s.name} ${fmt(s.values.at(-1) ?? 0)}`).join(", ");
+  const text = `${label}, last ${spec.days.length} ${spec.weekly ? "weeks" : "days"}. Latest: ${last}.`;
+  return `<div class="chart${tall ? " tall" : ""}"><canvas role="img" aria-label="${escapeHtml(text)}" data-chart="${escapeHtml(JSON.stringify(spec))}"></canvas></div>`;
 }
+
+const daily = (name: string, values: number[], days: string[]) => chart(name, { kind: "bar", days, series: [{ name, values }] });
 
 function figures(values: number[]): string {
   const w = windows(values);
@@ -38,7 +35,52 @@ function figures(values: number[]): string {
 }
 
 function metric(title: string, note: string, values: number[], days: string[]): string {
-  return `<section class="metric"><h3>${escapeHtml(title)}</h3>${figures(values)}${bars(values, days, title)}<p class="note">${note}</p></section>`;
+  return `<section class="metric"><h3>${escapeHtml(title)}</h3>${figures(values)}${daily(title, values, days)}<p class="note">${note}</p></section>`;
+}
+
+/** One app's checks. They come from everyone, also from people who share nothing, but only roughly tell how many. */
+function updateChecks(app: string, checks: EventRow[], days: string[], week: Set<string>, note: string): string {
+  const perDay = series(checks.map((r) => ({ day: r.day, value: r.count })), days);
+  const fullWeek = perDay.slice(-8, -1);
+  const estimate = fullWeek.reduce((a, b) => a + b, 0) / Math.max(1, fullWeek.length);
+  const versions = tally(checks, "version", week).sort((a, b) => versionSort(a[0], b[0]));
+  const systems = tally(checks, "os", week).map(([os, n]): [string, number] => [os === "unknown" ? "unknown" : `macOS ${os}`, n]);
+  return [
+    `<h3>${escapeHtml(app)}</h3><div class="grid">`,
+    metric("Update checks a day", note, perDay, days),
+    `<section class="metric"><h3>Macs a day <span class="estimate">estimate</span></h3><p class="big">≈ ${fmt(estimate)}</p><p class="note">Average checks a day over the last 7 full days. A Mac that stays closed isn't counted; one that checks by hand counts more than once.</p></section>`,
+    `</div><div class="grid"><section><h3>By version, last 7 days</h3>${table(["Version", "Checks"], versions)}</section>`,
+    `<section><h3>By macOS, last 7 days</h3>${table(["System", "Checks"], systems)}</section></div>`,
+  ].join("");
+}
+
+/** People and their notes: what the page is opened for. */
+function usageSection(u: Usage | null, days: string[]): string {
+  if (!u) {
+    return `<h2>People</h2><p class="note">No reports yet. They begin with the first beta that asks, once someone says yes.</p>`;
+  }
+  const w = u.thisWeek;
+  const figure = (name: string, value: string) => `<div><dt>${name}</dt><dd>${value}</dd></div>`;
+  const share = w.people > 0 ? ` <small>${Math.round((w.returning / w.people) * 100)}%</small>` : "";
+  const weekly = chart("People a week", { kind: "bar", days: u.weeks.map((x) => x.start), weekly: true, series: [{ name: "People", values: u.weeks.map((x) => x.people) }] });
+  const people = chart("People a day", { kind: "area", days, series: [{ name: "People", values: u.people }] });
+  const notes = chart("Notes started and finished", { kind: "bar", days, series: [{ name: "Started", values: u.created }, { name: "Finished", values: u.finished }] }, true);
+  return [
+    `<h2>People</h2><dl class="figures wide">`,
+    figure("Today", fmt(u.today)),
+    figure("Yesterday", fmt(u.yesterday)),
+    figure("This week", fmt(w.people)),
+    figure("This month", fmt(u.thisMonth)),
+    figure("Came back this week", fmt(w.returning) + share),
+    `</dl><p class="note">Counted once per device, from Matilde Beta only, and only people who said yes to sharing. Weeks start on Monday. Came back: used it this week and wasn't new this week.</p>`,
+    `<div class="grid"><section class="metric"><h3>People a day</h3>${people}</section>`,
+    `<section class="metric"><h3>People a week</h3>${weekly}</section></div>`,
+    `<h2>Notes</h2><section class="metric"><div class="pair"><div><h3>Started</h3>${figures(u.created)}</div><div><h3>Finished</h3>${figures(u.finished)}</div></div>${notes}`,
+    `<p class="note">Started counts new notes, written in or not. Finished counts notes given their seal for the first time. They arrive the next time that person opens Matilde, so the latest days fill up later.</p></section>`,
+    `<h2>Who is writing</h2><div class="grid">`,
+    `<section><h3>Time with Matilde, last 7 days</h3>${table(["Since", "Reports"], u.ages)}</section>`,
+    `<section><h3>Version and system, last 7 days</h3>${table(["Version", "Reports"], u.versions)}${table(["System", "Reports"], u.systems)}</section></div>`,
+  ].join("");
 }
 
 function unavailable(title: string, result: { ok: false; error: string }, hint = ""): string {
@@ -71,6 +113,13 @@ export function renderPage(data: PageData): string {
   const week = new Set(days.slice(-7));
   const parts: string[] = [];
 
+  // The apps' own reports come through the sync server.
+  parts.push(
+    data.sync.ok
+      ? usageSection(usage(data.sync.value, data.nowMs, days), days)
+      : `<h2>People</h2>${unavailable("Reports", data.sync)}`,
+  );
+
   // Website
   parts.push(`<h2>Website</h2><div class="grid">`);
   if (data.visits === null) {
@@ -86,6 +135,8 @@ export function renderPage(data: PageData): string {
   if (data.events.ok) {
     const downloads = series(data.events.value.filter((r) => r.event === "download").map((r) => ({ day: r.day, value: r.count })), days);
     parts.push(metric("Download clicks", "Clicks on Download (matilde.page/download), bots and link previews left out. A click isn't always a finished download.", downloads, days));
+    const beta = series(data.events.value.filter((r) => r.event === "beta").map((r) => ({ day: r.day, value: r.count })), days);
+    parts.push(metric("Beta clicks", "Clicks on Try the beta (matilde.page/beta), which opens the beta's page on GitHub. Its downloads are in the table below.", beta, days));
   } else {
     parts.push(unavailable("Download clicks", data.events));
   }
@@ -94,35 +145,26 @@ export function renderPage(data: PageData): string {
   // Releases
   parts.push(`<h2>GitHub downloads</h2>`);
   if (data.releases.ok) {
-    const rows = data.releases.value.map((r) => [r.tag, r.publishedAt, r.dmg, r.appcast] as (string | number)[]);
+    const rows = data.releases.value.filter((r) => r.beta === undefined).map((r) => [r.tag, r.publishedAt, r.dmg, r.appcast] as (string | number)[]);
     const totalDmg = data.releases.value.reduce((a, r) => a + r.dmg, 0);
+    const beta = data.releases.value.find((r) => r.beta !== undefined);
     parts.push(
       `<p class="lede">${fmt(totalDmg)} DMG downloads across all releases.</p>`,
+      beta ? `<p class="lede">${fmt(beta.beta!)} downloads of the current beta.</p>` : "",
       table(["Release", "Published", "Matilde.dmg", "appcast.xml"], rows),
       data.releases.warning ? `<p class="note warning">${escapeHtml(data.releases.warning)}.</p>` : "",
-      `<p class="note">All-time counts per release from GitHub, refreshed hourly. Matilde.dmg counts new downloads and in-app updates alike (both fetch the DMG). appcast.xml counts update checks that went straight to GitHub, from installs still on the old feed address.</p>`,
+      `<p class="note">All-time counts per release from GitHub, refreshed hourly. Matilde.dmg counts new downloads and in-app updates alike (both fetch the DMG). appcast.xml counts update checks that went straight to GitHub, from installs still on the old feed address. The beta's count starts again with every beta, because each one replaces the file.</p>`,
     );
   } else {
     parts.push(unavailable("Releases", data.releases));
   }
 
   // Update checks
-  parts.push(`<h2>Macs</h2>`);
+  parts.push(`<h2>Update checks</h2>`);
   if (data.events.ok) {
-    const checks = data.events.value.filter((r) => r.event === "appcast");
-    const perDay = series(checks.map((r) => ({ day: r.day, value: r.count })), days);
-    const fullWeek = perDay.slice(-8, -1);
-    const estimate = fullWeek.reduce((a, b) => a + b, 0) / Math.max(1, fullWeek.length);
-    const versions = tally(checks, "version", week).sort((a, b) => versionSort(a[0], b[0]));
-    const systems = tally(checks, "os", week).map(([os, n]) => [os === "unknown" ? "unknown (0.3.2 and older)" : `macOS ${os}`, n] as [string, number]);
     parts.push(
-      `<div class="grid">`,
-      metric("Update checks per day", "Requests for matilde.page/appcast.xml. Matilde looks for updates about once a day while it runs, and again when someone chooses Check for Updates.", perDay, days),
-      `<section class="metric"><h3>Macs a day <span class="estimate">estimate</span></h3><p class="big">≈ ${fmt(estimate)}</p><p class="note">Average update checks per day over the last 7 full days. Since each Mac checks about once a day, this roughly matches the Macs that opened Matilde. Installs from before the feed moved aren't included (see appcast.xml above).</p></section>`,
-      `</div><div class="grid">`,
-      `<section><h3>By version, last 7 days</h3>${table(["Version", "Checks"], versions)}</section>`,
-      `<section><h3>By macOS, last 7 days</h3>${table(["System", "Checks"], systems)}</section>`,
-      `</div>`,
+      updateChecks("Matilde", data.events.value.filter((r) => r.event === "appcast"), days, week, "Requests for matilde.page/appcast.xml. Matilde asks about once a day while it runs, and again when someone chooses Check for Updates. Installs of 0.3.2 and older ask GitHub instead."),
+      updateChecks("Matilde Beta", data.events.value.filter((r) => r.event === "beta-appcast"), days, week, "Requests for matilde.page/beta/appcast.xml. Betas up to 0.1.5 ask GitHub instead and aren't counted."),
     );
   } else {
     parts.push(unavailable("Update checks", data.events));
@@ -152,7 +194,7 @@ export function renderPage(data: PageData): string {
       `<p class="note">Devices: ${devices.length ? devices.map(([p, n]) => `${escapeHtml(label(p))} ${fmt(n)}`).join(", ") : "none"}. Active means a signed-in device of the account checked in that day. Notes and drafts counts every synced draft, alternates included; records counts everything stored (drafts, bodies, comments, assets, …). Only counts: what's in them stays encrypted.</p>`,
       `<div class="grid">`,
       metric("New accounts", "Accounts created per day. Deleted accounts drop out.", newAccounts, days),
-      `<section class="metric"><h3>Active accounts, 7 days</h3>${bars(snapshot("active_7d"), days, "Active accounts")}<p class="note">Daily snapshot from the server's cron, since stats began.</p></section>`,
+      `<section class="metric"><h3>Active accounts, 7 days</h3>${daily("Active accounts", snapshot("active_7d"), days)}<p class="note">Daily snapshot from the server's cron, since stats began.</p></section>`,
       `</div>`,
       `<h2>Feedback</h2><div class="grid">`,
       metric("Feedback sent", `From the apps. Last 7 days: ${[...kinds.entries()].map(([k, n]) => `${escapeHtml(k)} ${fmt(n)}`).join(", ") || "none"}.`, feedback, days),
@@ -171,6 +213,7 @@ export function renderPage(data: PageData): string {
 <meta name="robots" content="noindex, nofollow">
 <title>Matilde · Stats</title>
 <style>${STYLE}</style>
+<script src="/charts.js" defer></script>
 </head>
 <body>
 <main>
@@ -182,8 +225,8 @@ ${parts.join("\n")}
 }
 
 const STYLE = `
-:root{--paper:#f9f6ef;--card:#fffdf8;--ink:#3d4038;--muted:#7a7a6e;--accent:#7a523b;--rule:rgb(61 64 56/.09);color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--paper:#212222;--card:#262727;--ink:#dedddb;--muted:#9e9fa1;--accent:#b0a699;--rule:rgb(222 221 219/.1)}}
+:root{--paper:#f9f6ef;--card:#fffdf8;--ink:#3d4038;--muted:#7a7a6e;--accent:#7a523b;--second:#c9b39f;--rule:rgb(61 64 56/.09);color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--paper:#212222;--card:#262727;--ink:#dedddb;--muted:#9e9fa1;--accent:#c9a68c;--second:#6b6259;--rule:rgb(222 221 219/.1)}}
 *{box-sizing:border-box}
 html{background:var(--paper);color:var(--ink);-webkit-font-smoothing:antialiased}
 body{margin:0;font:15px/1.5 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
@@ -194,6 +237,8 @@ h2{font-size:25px;margin:44px 0 14px;padding-top:20px;border-top:1px solid var(-
 h3{font-size:19px;margin:0 0 8px}
 a{color:var(--accent)}
 code{font-size:13px}
+.note+.grid{margin-top:16px}
+table+table{margin-top:18px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-bottom:16px}
 section{background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:18px 20px}
 .missing{opacity:.8}
@@ -202,11 +247,13 @@ section{background:var(--card);border:1px solid var(--rule);border-radius:14px;p
 .figures div{min-width:0}
 dt{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 dd{margin:0;font-family:"Newsreader","Iowan Old Style",Georgia,serif;font-size:28px;font-variant-numeric:tabular-nums}
+dd small{font-size:16px;color:var(--muted)}
 .big{font-family:"Newsreader","Iowan Old Style",Georgia,serif;font-size:40px;margin:0}
 .lede{font-size:17px;margin:0 0 10px}
 .estimate{font:500 11px/1 ui-sans-serif,-apple-system,system-ui,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);border:1px solid currentColor;border-radius:999px;padding:3px 7px;vertical-align:middle}
-.chart{display:block;width:100%;height:56px;fill:var(--accent)}
-.chart .zero{fill:var(--rule)}
+.chart{position:relative;height:180px;margin-top:14px}
+.chart.tall{height:260px}
+.pair{display:flex;flex-wrap:wrap;gap:16px 72px}
 .note{color:var(--muted);font-size:13px;margin:10px 0 0}
 .warning{color:var(--accent)}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}

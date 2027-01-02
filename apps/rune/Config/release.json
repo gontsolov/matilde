@@ -5,7 +5,7 @@
   "executable": "Matilde Beta",
   "repository": "gontsolov/matilde",
   "releaseTag": "rune-beta",
-  "feedURL": "https://github.com/gontsolov/matilde/releases/download/rune-beta/appcast.xml",
+  "feedURL": "https://matilde.page/beta/appcast.xml",
   "sparklePublicKey": "WWMmX7HNyCTGfT0qAVf2bhJkJLf/Yj1JsDgCRdj2jXw=",
   "sparkleVersion": "2.9.6",
   "sparkleSHA256": "52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192"

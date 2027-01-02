@@ -18,5 +18,6 @@ export interface SyncStats {
   };
   newAccounts: DayValue[];
   feedback: { day: string; kind: string; value: number }[];
+  /** Cron snapshots, and the sums of the apps' reports ("usage:…", see usage.ts). */
   daily: Record<string, DayValue[]>;
 }

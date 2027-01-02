@@ -21,6 +21,18 @@ export async function countDaily(db: D1Database, metric: string, nowMs = Date.no
     .run();
 }
 
+/** Adds to several per-day counters at once. */
+export async function addDaily(db: D1Database, counts: { day: string; metric: string; value: number }[]): Promise<void> {
+  if (!counts.length) return;
+  await db.batch(
+    counts.map(({ day, metric, value }) =>
+      db
+        .prepare("INSERT INTO stats_daily (day, metric, value) VALUES (?, ?, ?) ON CONFLICT(day, metric) DO UPDATE SET value = value + excluded.value")
+        .bind(day, metric, value),
+    ),
+  );
+}
+
 export const DAY_MS = 24 * 3600 * 1000;
 
 /** Accounts with a device seen on or after the day `days - 1` days ago (so 7 = today and the 6 days before). */

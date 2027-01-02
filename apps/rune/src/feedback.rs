@@ -165,7 +165,7 @@ fn hardware_model() -> Option<String> {
 pub fn current_diagnostics() -> FeedbackDiagnostics {
     FeedbackDiagnostics {
         app: "macos".to_string(),
-        app_version: clean_version(env!("CARGO_PKG_VERSION")).unwrap_or_else(|| "0".to_string()),
+        app_version: clean_version(crate::usage::app_version()).unwrap_or_else(|| "0".to_string()),
         build: clean_build(BUILD_NUMBER).unwrap_or_else(|| "0".to_string()),
         os_version: mac_os_version(),
         device_model: hardware_model(),
@@ -804,7 +804,7 @@ mod tests {
 
         let current = current_diagnostics();
         assert_eq!(current.app, "macos");
-        assert_eq!(current.app_version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(current.app_version, crate::usage::app_version());
         assert_eq!(current.build, BUILD_NUMBER);
         assert!(current.os_version.starts_with(if cfg!(windows) { "Windows" } else { "macOS" }));
         assert!(current.locale.is_none());

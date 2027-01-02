@@ -3,6 +3,8 @@ import type { SyncStats } from "./types";
 export interface Env {
   /** Service binding to the production sync server's StatsApi entrypoint. */
   SYNC?: { stats(): Promise<SyncStats> };
+  /** dist/, with the charts' script. Served only after the Access check. */
+  ASSETS?: Fetcher;
   GITHUB_REPO: string;
   EVENTS_DATASET: string;
 

@@ -172,14 +172,18 @@ describe("page", () => {
       releases: { ok: true, value: [{ tag: "v0.3.1<b>", publishedAt: "2026-11-21", dmg: 40, appcast: 300 }] },
       sync: { ok: true, value: sync },
     });
-    for (const text of ["Visits", "Download clicks", "Update checks per day", "Macs a day", "estimate", "macOS 15", "0.4.0", "Accounts", "Notes and drafts", "1,234", "iPhone 4", "Feedback sent", "bug 1"]) {
+    for (const text of ["Visits", "Download clicks", "Update checks a day", "Macs a day", "estimate", "macOS 15", "0.4.0", "Accounts", "Notes and drafts", "1,234", "iPhone 4", "Feedback sent", "bug 1"]) {
       expect(html).toContain(text);
     }
     expect(html).toContain("v0.3.1&lt;b&gt;");
     expect(html).not.toContain("<b>");
     // ≈ 14 checks over the last 7 full days → 2 a day.
     expect(html).toContain("≈ 2");
-    expect(html).not.toMatch(/<script/i);
+    // Only the charts' own script, and data that can't break out of its attribute.
+    expect(html.match(/<script[^>]*>/gi)).toEqual(['<script src="/charts.js" defer>']);
+    const specs = [...html.matchAll(/data-chart="([^"]*)"/g)].map((m) => JSON.parse(m[1]!.replaceAll("&quot;", '"')));
+    expect(specs.length).toBeGreaterThan(4);
+    for (const spec of specs) for (const s of spec.series) expect(s.values).toHaveLength(spec.days.length);
   });
 
   it("shows a stale-copy warning and a rate-limit hint for releases", () => {

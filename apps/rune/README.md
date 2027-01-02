@@ -41,9 +41,13 @@ Packaging the DMG locally (no notarization):
 bash scripts/package-release.sh      # build/releases/<version>/MatildeBeta.dmg and SHA256SUMS
 ```
 
+## Anonymous usage
+
+`src/usage.rs`: Home asks once; nothing is counted or sent before a yes, and Settings → General has the switch. On the first use of each UTC day one small report goes to the sync server's `/v1/usage` (fields in `server/PROTOCOL.md`), with the notes started and finished on the last day Matilde was used before. Reports wait up to 13 days for a connection. Only the packaged app sends, never `cargo run`, tests or pictures. `rune-usage.json` beside the preferences holds what this needs. See [docs/stats.md](../../docs/stats.md).
+
 ## Updates
 
-`src/updates.rs` loads `Contents/Frameworks/Sparkle.framework` through the Objective-C runtime (`rune-objc`) only when the executable runs from the `@@.app` bundle, then creates `SPUStandardUpdaterController` the same way as the Mac app's `AppUpdater`: manual checks offered, automatic checks on, automatic installation and profile submission off, and the macOS major version appended to Sparkle's user agent. The feed URL and EdDSA public key live in `Info.plist` (`SUFeedURL`, `SUPublicEDKey`): the feed is `https://github.com/gontsolov/matilde/releases/download/rune-beta/appcast.xml` with the same public key as Matilde.
+`src/updates.rs` loads `Contents/Frameworks/Sparkle.framework` through the Objective-C runtime (`rune-objc`) only when the executable runs from the `@@.app` bundle, then creates `SPUStandardUpdaterController` the same way as the Mac app's `AppUpdater`: manual checks offered, automatic checks on, automatic installation and profile submission off, and the macOS major version appended to Sparkle's user agent. The feed URL and EdDSA public key live in `Info.plist` (`SUFeedURL`, `SUPublicEDKey`): the feed is `https://matilde.page/beta/appcast.xml` with the same public key as Matilde. That address counts the check and redirects to the signed feed on the rune-beta release; betas up to 0.1.5 ask GitHub directly.
 
 - `updates::available()` returns true only in the bundled app once Sparkle is running.
 - `updates::check_now()` starts a user-initiated check; the command palette's **Check for Updates…** action only appears when the updater is available.

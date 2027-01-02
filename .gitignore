@@ -13,3 +13,4 @@ __pycache__/
 *.p8
 node_modules/
 apps/rune/target/
+apps/stats/dist/

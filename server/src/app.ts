@@ -6,6 +6,7 @@ import { feedbackRoutes } from "./feedback/routes";
 import { connectionRoutes } from "./mcp/routes";
 import { publicShareRoutes, shareRoutes } from "./shares/routes";
 import { blobRoutes, syncRoutes } from "./sync/routes";
+import { usageRoutes } from "./usage/routes";
 import { HttpError } from "./util";
 
 export type AppEnv = { Bindings: Env; Variables: { auth: AccessClaims } };
@@ -55,6 +56,7 @@ export function createApp(): Hono<AppEnv> {
   app.route("/v1/sync", syncRoutes);
   app.route("/v1/blobs", blobRoutes);
   app.route("/v1/feedback", feedbackRoutes);
+  app.route("/v1/usage", usageRoutes);
   app.route("/v1/connections", connectionRoutes);
   app.route("/v1/shares", shareRoutes);
   app.route("/v1/public/shares", publicShareRoutes);
