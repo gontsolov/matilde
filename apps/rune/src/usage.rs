@@ -17,7 +17,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, NaiveDate, Utc};
-use rune::{Align, El, col, row, text};
+use rune::{El, el, row, text};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Screen, State};
@@ -36,9 +36,9 @@ const NOTES_DAYS: i64 = 60;
 const MOST_NOTES: u32 = 200;
 const RETRY: Duration = Duration::from_secs(60 * 60);
 
-const ASK: &str = "Share anonymous usage once a day? That Matilde was opened, how many notes you started and finished, and basics like its version. Never your writing or who you are.";
+const ASK: &str = "Share anonymous usage? Never your writing.";
 pub const SETTING: &str = "Anonymous usage";
-pub const SETTING_BODY: &str = "At most once a day: that Matilde was used, how many notes you started and finished, roughly how long you\u{2019}ve had it, its version and your system.";
+pub const SETTING_BODY: &str = "A daily count of use and notes, with app and system version. Never your writing.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notes {
@@ -78,7 +78,6 @@ struct Book {
     /// Counted on that day so far.
     notes: Option<Notes>,
     waiting: VecDeque<Report>,
-    sent: Option<Report>,
 }
 
 /// What a window remembers, so a key press costs nothing.
@@ -87,8 +86,6 @@ pub struct Usage {
     launched: bool,
     seen: Option<NaiveDate>,
     next_try: Option<Instant>,
-    /// The last report that went out, for Settings.
-    sent: Option<Report>,
 }
 
 fn day(value: &str) -> Option<NaiveDate> {
@@ -267,13 +264,8 @@ fn send_waiting(path: &Path, server: &str) {
         if answer == Answer::Later {
             return;
         }
-        with_book(path, |book| {
-            // Switched off meanwhile, it is already gone.
-            book.waiting.retain(|waiting| *waiting != report);
-            if answer == Answer::Counted {
-                book.sent = Some(report);
-            }
-        });
+        // Switched off meanwhile, it is already gone.
+        with_book(path, |book| book.waiting.retain(|waiting| *waiting != report));
     }
 }
 
@@ -351,10 +343,6 @@ impl State {
         }
     }
 
-    pub fn load_sent_usage(&mut self) {
-        self.usage.sent = self.usage_path().and_then(|path| with_book(&path, |book| book.sent.clone()));
-    }
-
     fn asks_about_usage(&self) -> bool {
         self.prefs.share_usage.is_none()
             && self.prefs_path.is_some()
@@ -368,63 +356,29 @@ pub fn ask(s: &State, p: Paper) -> Option<El> {
         return None;
     }
     Some(
-        col()
-            .key("usage-ask")
-            .max_w(430.0)
-            .center()
-            .gap(10.0)
-            .pt(10.0)
-            .child(
-                text(ASK)
-                    .font(ui_font(12.5, 400.0))
-                    .color(p.muted)
-                    .max_w(430.0)
-                    .wrap()
-                    .align(Align::Center),
-            )
-            .child(
-                row()
-                    .gap(ui::SPACE_SM)
-                    .child(ui::row_button("Share", p, |s, _tx| s.share_usage(true)).key("usage-yes"))
-                    .child(ui::row_button("No thanks", p, |s, _tx| s.share_usage(false)).key("usage-no")),
-            ),
+        el().pt(14.0).max_w(460.0).child(
+            row()
+                .key("usage-ask")
+                .center_y()
+                .gap(ui::SPACE_XS)
+                .pl(16.0)
+                .pr(8.0)
+                .py(8.0)
+                .radius(ui::RADIUS_XL)
+                .fill(p.card)
+                .border(1.0, p.hairline)
+                .child(
+                    text(ASK)
+                        .font(ui_font(12.5, 400.0))
+                        .color(p.muted)
+                        .min_w(0.0)
+                        .wrap(),
+                )
+                .child(el().w(ui::SPACE_SM))
+                .child(ui::ghost_button("No thanks", p, |s, _tx| s.share_usage(false)).h(28.0).key("usage-no"))
+                .child(ui::row_button("Share", p, |s, _tx| s.share_usage(true)).key("usage-yes")),
+        ),
     )
-}
-
-fn notes_in_words(count: u32) -> String {
-    if count == 1 { "1 note".into() } else { format!("{count} notes") }
-}
-
-/// The last report, all of it, as a sentence.
-fn in_words(report: &Report) -> String {
-    let date = |value: &str| day(value).map(|day| day.format("%B %-d").to_string()).unwrap_or_default();
-    let first = match (report.first_of_week, report.first_of_month) {
-        (true, true) => ", for the first time this week and month",
-        (true, false) => ", for the first time this week",
-        (false, true) => ", for the first time this month",
-        (false, false) => "",
-    };
-    let age = match report.age.as_str() {
-        "new" => "new here",
-        "days" => "here for days",
-        "weeks" => "here for weeks",
-        "months" => "here for months",
-        _ => "here since before counting began",
-    };
-    let system = report.system.replace("macos", "macOS").replace("windows", "Windows");
-    let notes = report.notes.as_ref().map_or(String::new(), |notes| {
-        format!(" On {}: {} started, {} finished.", date(&notes.day), notes_in_words(notes.created), notes.finished)
-    });
-    format!(
-        "Last report: used on {}{first}; {age}; Matilde Beta {} on {system}.{notes}",
-        date(&report.day),
-        report.version,
-    )
-}
-
-/// The last report word for word, while sharing is on.
-pub fn last_report(s: &State) -> Option<String> {
-    s.usage.sent.as_ref().filter(|_| s.prefs.share_usage == Some(true)).map(in_words)
 }
 
 /// For pictures: Home asking, or Settings after a yes.
@@ -436,16 +390,6 @@ pub fn scene(dark: bool, settings: bool) -> State {
     if settings {
         s.prefs.share_usage = Some(true);
         s.open_settings();
-        s.usage.sent = Some(Report {
-            app: "beta".into(),
-            day: "2027-01-02".into(),
-            first_of_week: false,
-            first_of_month: true,
-            age: "weeks".into(),
-            version: version().into(),
-            system: "macos 15".into(),
-            notes: Some(Notes { day: "2026-12-31".into(), created: 3, finished: 1 }),
-        });
     }
     s
 }
@@ -628,17 +572,8 @@ mod tests {
         send_waiting(&path, &address);
         assert_eq!(handle.join().unwrap().len(), 3);
         let kept = read(&path);
-        assert_eq!(kept.sent.as_ref().unwrap().day, "2027-01-01");
         assert_eq!(kept.waiting.iter().map(|report| report.day.as_str()).collect::<Vec<_>>(), ["2027-01-03"]);
         send_waiting(&path, "http://127.0.0.1:1");
         assert_eq!(read(&path).waiting.len(), 1);
-    }
-
-    #[test]
-    fn the_last_report_reads_as_a_sentence() {
-        let s = scene(false, true);
-        let words = last_report(&s).unwrap();
-        assert!(words.contains("used on January 2, for the first time this month; here for weeks"), "{words}");
-        assert!(words.contains("on macOS 15. On December 31: 3 notes started, 1 finished."), "{words}");
     }
 }

@@ -83,6 +83,8 @@ agents, no content. Every number is a sum.
 
 - `apps/rune/src/usage.rs` (Matilde Beta): asks once on Home, counts, and sends at most one report per
   UTC day; off in Settings → General. Nothing is counted before a yes.
+- `apps/stats`: the page is rendered by the Worker; `client/charts.ts` draws the charts with Chart.js. It is
+  bundled into `dist/` on every deploy and served by the Worker itself, after the same sign-in check.
 - `server/src/usage/`: checks a report strictly and adds it to that day's sums in `stats_daily`. The
   report itself isn't stored. Shape in `server/PROTOCOL.md`.
 - `apps/web/worker/index.ts` (matilde.page): `/download`, `/appcast.xml`, `/beta` and `/beta/appcast.xml` add one Analytics Engine data

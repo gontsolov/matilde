@@ -10,7 +10,7 @@ const SECURITY_HEADERS = {
   "X-Robots-Tag": "noindex, nofollow",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
 };
 
 export interface Deps {
@@ -28,6 +28,14 @@ export async function handle(request: Request, env: Env, deps: Deps = {}): Promi
   }
   const url = new URL(request.url);
   if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405, headers: SECURITY_HEADERS });
+  if (url.pathname === "/charts.js" && env.ASSETS) {
+    const asset = await env.ASSETS.fetch(request);
+    const headers = new Headers(asset.headers);
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
+    // Kept by the browser, and checked again on every visit.
+    headers.set("Cache-Control", "private, no-cache");
+    return new Response(asset.body, { status: asset.status, headers });
+  }
   if (url.pathname !== "/") return new Response("Not found\n", { status: 404, headers: { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" } });
 
   const nowMs = deps.nowMs ?? Date.now();

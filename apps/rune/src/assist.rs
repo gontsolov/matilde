@@ -2962,7 +2962,6 @@ impl State {
 
     pub fn open_settings(&mut self) {
         self.settings = crate::settings::SettingsDraft::from_prefs(&self.prefs);
-        self.load_sent_usage();
         self.assist.settings.api_key = TextEdit::new("");
         self.assist.settings.model = TextEdit::new(self.assist.config.model.clone());
         self.assist.settings.guidance = TextEdit::new(resolved_guidance(Some(&self.assist.config.guidance)))

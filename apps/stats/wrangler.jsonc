@@ -5,6 +5,10 @@
   // also verifies the Access JWT itself, so it stays closed if Access is ever misconfigured.
   "name": "matilde-stats",
   "main": "src/index.ts",
+  // client/charts.ts with Chart.js, bundled before every dev run and deploy. The Worker runs first,
+  // so the script needs the same sign-in as the page.
+  "build": { "command": "pnpm run build", "watch_dir": "client" },
+  "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": true },
   "compatibility_date": "2026-11-01",
   "routes": [{ "pattern": "stats.matilde.page", "custom_domain": true }],
   // Only the Access-protected custom domain: no workers.dev URL and no preview URLs, which

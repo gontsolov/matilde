@@ -357,7 +357,6 @@ fn general_section(s: &State, p: Paper) -> El {
     section
         .child(setting_row(usage::SETTING, shared, p))
         .child(ui::caption(usage::SETTING_BODY, p))
-        .children(usage::last_report(s).map(|report| ui::caption(&report, p)))
 }
 
 fn ask_matilde_section(s: &State, p: Paper) -> El {

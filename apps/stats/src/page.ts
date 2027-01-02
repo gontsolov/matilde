@@ -1,4 +1,6 @@
-// The dashboard: one server-rendered HTML page, no scripts, no external requests.
+// The dashboard: one server-rendered HTML page. client/charts.ts draws the charts; nothing is
+// requested from another site.
+import type { ChartSpec } from "./chart";
 import type { EventRow, ReleaseDownloads, Result, VisitDay } from "./sources";
 import { lastDays, series, windows } from "./sources";
 import type { SyncStats } from "./types";
@@ -18,20 +20,14 @@ export function escapeHtml(value: unknown): string {
 
 const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
 
-/** A small bar chart of daily values, oldest left. */
-export function bars(values: number[], days: string[], label: string, unit = "days"): string {
-  const width = 300;
-  const height = 56;
-  const max = Math.max(1, ...values);
-  const step = width / Math.max(1, values.length);
-  const rects = values
-    .map((v, i) => {
-      const h = v === 0 ? 1 : Math.max(2, (v / max) * (height - 4));
-      return `<rect x="${(i * step + 1).toFixed(1)}" y="${(height - h).toFixed(1)}" width="${Math.max(1, step - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="1.5"${v === 0 ? ' class="zero"' : ""}><title>${escapeHtml(days[i])}: ${fmt(v)}</title></rect>`;
-    })
-    .join("");
-  return `<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(label)}, last ${values.length} ${unit}">${rects}</svg>`;
+/** A chart with axes and tooltips, oldest left. */
+export function chart(label: string, spec: ChartSpec, tall = false): string {
+  const last = spec.series.map((s) => `${s.name} ${fmt(s.values.at(-1) ?? 0)}`).join(", ");
+  const text = `${label}, last ${spec.days.length} ${spec.weekly ? "weeks" : "days"}. Latest: ${last}.`;
+  return `<div class="chart${tall ? " tall" : ""}"><canvas role="img" aria-label="${escapeHtml(text)}" data-chart="${escapeHtml(JSON.stringify(spec))}"></canvas></div>`;
 }
+
+const daily = (name: string, values: number[], days: string[]) => chart(name, { kind: "bar", days, series: [{ name, values }] });
 
 function figures(values: number[]): string {
   const w = windows(values);
@@ -39,7 +35,7 @@ function figures(values: number[]): string {
 }
 
 function metric(title: string, note: string, values: number[], days: string[]): string {
-  return `<section class="metric"><h3>${escapeHtml(title)}</h3>${figures(values)}${bars(values, days, title)}<p class="note">${note}</p></section>`;
+  return `<section class="metric"><h3>${escapeHtml(title)}</h3>${figures(values)}${daily(title, values, days)}<p class="note">${note}</p></section>`;
 }
 
 /** One app's checks. They come from everyone, also from people who share nothing, but only roughly tell how many. */
@@ -66,7 +62,9 @@ function usageSection(u: Usage | null, days: string[]): string {
   const w = u.thisWeek;
   const figure = (name: string, value: string) => `<div><dt>${name}</dt><dd>${value}</dd></div>`;
   const share = w.people > 0 ? ` <small>${Math.round((w.returning / w.people) * 100)}%</small>` : "";
-  const weekly = bars(u.weeks.map((x) => x.people), u.weeks.map((x) => `Week of ${x.start}`), "People a week", "weeks");
+  const weekly = chart("People a week", { kind: "bar", days: u.weeks.map((x) => x.start), weekly: true, series: [{ name: "People", values: u.weeks.map((x) => x.people) }] });
+  const people = chart("People a day", { kind: "area", days, series: [{ name: "People", values: u.people }] });
+  const notes = chart("Notes started and finished", { kind: "bar", days, series: [{ name: "Started", values: u.created }, { name: "Finished", values: u.finished }] }, true);
   return [
     `<h2>People</h2><dl class="figures wide">`,
     figure("Today", fmt(u.today)),
@@ -75,12 +73,11 @@ function usageSection(u: Usage | null, days: string[]): string {
     figure("This month", fmt(u.thisMonth)),
     figure("Came back this week", fmt(w.returning) + share),
     `</dl><p class="note">Counted once per device, from Matilde Beta only, and only people who said yes to sharing. Weeks start on Monday. Came back: used it this week and wasn't new this week.</p>`,
-    `<div class="grid"><section class="metric"><h3>People a day</h3>${bars(u.people, days, "People a day")}</section>`,
+    `<div class="grid"><section class="metric"><h3>People a day</h3>${people}</section>`,
     `<section class="metric"><h3>People a week</h3>${weekly}</section></div>`,
-    `<h2>Notes</h2><div class="grid">`,
-    metric("Notes started", "New notes, written in or not. Each day's count arrives the next time that person opens Matilde, so the latest days fill up later.", u.created, days),
-    metric("Notes finished", "Notes given their seal for the first time. Reopening one and finishing it again doesn't count twice.", u.finished, days),
-    `</div><h2>Who is writing</h2><div class="grid">`,
+    `<h2>Notes</h2><section class="metric"><div class="pair"><div><h3>Started</h3>${figures(u.created)}</div><div><h3>Finished</h3>${figures(u.finished)}</div></div>${notes}`,
+    `<p class="note">Started counts new notes, written in or not. Finished counts notes given their seal for the first time. They arrive the next time that person opens Matilde, so the latest days fill up later.</p></section>`,
+    `<h2>Who is writing</h2><div class="grid">`,
     `<section><h3>Time with Matilde, last 7 days</h3>${table(["Since", "Reports"], u.ages)}</section>`,
     `<section><h3>Version and system, last 7 days</h3>${table(["Version", "Reports"], u.versions)}${table(["System", "Reports"], u.systems)}</section></div>`,
   ].join("");
@@ -197,7 +194,7 @@ export function renderPage(data: PageData): string {
       `<p class="note">Devices: ${devices.length ? devices.map(([p, n]) => `${escapeHtml(label(p))} ${fmt(n)}`).join(", ") : "none"}. Active means a signed-in device of the account checked in that day. Notes and drafts counts every synced draft, alternates included; records counts everything stored (drafts, bodies, comments, assets, …). Only counts: what's in them stays encrypted.</p>`,
       `<div class="grid">`,
       metric("New accounts", "Accounts created per day. Deleted accounts drop out.", newAccounts, days),
-      `<section class="metric"><h3>Active accounts, 7 days</h3>${bars(snapshot("active_7d"), days, "Active accounts")}<p class="note">Daily snapshot from the server's cron, since stats began.</p></section>`,
+      `<section class="metric"><h3>Active accounts, 7 days</h3>${daily("Active accounts", snapshot("active_7d"), days)}<p class="note">Daily snapshot from the server's cron, since stats began.</p></section>`,
       `</div>`,
       `<h2>Feedback</h2><div class="grid">`,
       metric("Feedback sent", `From the apps. Last 7 days: ${[...kinds.entries()].map(([k, n]) => `${escapeHtml(k)} ${fmt(n)}`).join(", ") || "none"}.`, feedback, days),
@@ -216,6 +213,7 @@ export function renderPage(data: PageData): string {
 <meta name="robots" content="noindex, nofollow">
 <title>Matilde · Stats</title>
 <style>${STYLE}</style>
+<script src="/charts.js" defer></script>
 </head>
 <body>
 <main>
@@ -227,8 +225,8 @@ ${parts.join("\n")}
 }
 
 const STYLE = `
-:root{--paper:#f9f6ef;--card:#fffdf8;--ink:#3d4038;--muted:#7a7a6e;--accent:#7a523b;--rule:rgb(61 64 56/.09);color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--paper:#212222;--card:#262727;--ink:#dedddb;--muted:#9e9fa1;--accent:#b0a699;--rule:rgb(222 221 219/.1)}}
+:root{--paper:#f9f6ef;--card:#fffdf8;--ink:#3d4038;--muted:#7a7a6e;--accent:#7a523b;--second:#c9b39f;--rule:rgb(61 64 56/.09);color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--paper:#212222;--card:#262727;--ink:#dedddb;--muted:#9e9fa1;--accent:#c9a68c;--second:#6b6259;--rule:rgb(222 221 219/.1)}}
 *{box-sizing:border-box}
 html{background:var(--paper);color:var(--ink);-webkit-font-smoothing:antialiased}
 body{margin:0;font:15px/1.5 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
@@ -253,8 +251,9 @@ dd small{font-size:16px;color:var(--muted)}
 .big{font-family:"Newsreader","Iowan Old Style",Georgia,serif;font-size:40px;margin:0}
 .lede{font-size:17px;margin:0 0 10px}
 .estimate{font:500 11px/1 ui-sans-serif,-apple-system,system-ui,sans-serif;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);border:1px solid currentColor;border-radius:999px;padding:3px 7px;vertical-align:middle}
-.chart{display:block;width:100%;height:56px;fill:var(--accent)}
-.chart .zero{fill:var(--rule)}
+.chart{position:relative;height:180px;margin-top:14px}
+.chart.tall{height:260px}
+.pair{display:flex;flex-wrap:wrap;gap:16px 72px}
 .note{color:var(--muted);font-size:13px;margin:10px 0 0}
 .warning{color:var(--accent)}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}

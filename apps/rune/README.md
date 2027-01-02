@@ -43,7 +43,7 @@ bash scripts/package-release.sh      # build/releases/<version>/MatildeBeta.dmg 
 
 ## Anonymous usage
 
-`src/usage.rs`: Home asks once; nothing is counted or sent before a yes, and Settings → General has the switch and the last report. On the first use of each UTC day one small report goes to the sync server's `/v1/usage` (fields in `server/PROTOCOL.md`), with the notes started and finished on the last day Matilde was used before. Reports wait up to 13 days for a connection. Only the packaged app sends, never `cargo run`, tests or pictures. `rune-usage.json` beside the preferences holds what this needs. See [docs/stats.md](../../docs/stats.md).
+`src/usage.rs`: Home asks once; nothing is counted or sent before a yes, and Settings → General has the switch. On the first use of each UTC day one small report goes to the sync server's `/v1/usage` (fields in `server/PROTOCOL.md`), with the notes started and finished on the last day Matilde was used before. Reports wait up to 13 days for a connection. Only the packaged app sends, never `cargo run`, tests or pictures. `rune-usage.json` beside the preferences holds what this needs. See [docs/stats.md](../../docs/stats.md).
 
 ## Updates
 

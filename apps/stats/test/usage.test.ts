@@ -46,7 +46,7 @@ describe("people and notes", () => {
     const page = (sync: SyncStats) =>
       renderPage({ nowMs: NOW, events: { ok: true, value: [{ day: "2027-02-03", event: "beta", version: "", os: "", count: 2 }] }, visits: null, releases: { ok: true, value: [{ tag: "rune-beta", publishedAt: "2027-01-01", dmg: 0, appcast: 5, beta: 17 }] }, sync: { ok: true, value: sync } });
     const html = page(reports);
-    for (const text of ["Came back this week", "6 <small>75%</small>", "Notes started", "Notes finished", "Beta clicks", "17 downloads of the current beta"]) expect(html).toContain(text);
+    for (const text of ["Came back this week", "6 <small>75%</small>", "<h3>Started", "<h3>Finished", "Notes started and finished", "Beta clicks", "17 downloads of the current beta"]) expect(html).toContain(text);
     expect(html.indexOf("<h2>People")).toBeLessThan(html.indexOf("<h2>Website"));
     expect(html).not.toContain("<td>rune-beta");
     expect(page(stats({}))).toContain("No reports yet");

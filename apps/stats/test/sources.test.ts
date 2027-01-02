@@ -179,7 +179,11 @@ describe("page", () => {
     expect(html).not.toContain("<b>");
     // ≈ 14 checks over the last 7 full days → 2 a day.
     expect(html).toContain("≈ 2");
-    expect(html).not.toMatch(/<script/i);
+    // Only the charts' own script, and data that can't break out of its attribute.
+    expect(html.match(/<script[^>]*>/gi)).toEqual(['<script src="/charts.js" defer>']);
+    const specs = [...html.matchAll(/data-chart="([^"]*)"/g)].map((m) => JSON.parse(m[1]!.replaceAll("&quot;", '"')));
+    expect(specs.length).toBeGreaterThan(4);
+    for (const spec of specs) for (const s of spec.series) expect(s.values).toHaveLength(spec.days.length);
   });
 
   it("shows a stale-copy warning and a rate-limit hint for releases", () => {

@@ -98,6 +98,19 @@ describe("the Worker", () => {
     expect(res.status).toBe(403);
   });
 
+  it("serves the charts' script only after sign-in", async () => {
+    let asked = 0;
+    const ASSETS = { fetch: async () => (asked++, new Response("draw()", { headers: { "Content-Type": "text/javascript" } })) } as unknown as Fetcher;
+    const verify = (req: Request, cfg: AccessConfig | null) => verifyAccess(req, cfg, keys);
+    const script = (jwt?: string) => new Request("https://stats.matilde.page/charts.js", { headers: jwt ? { "Cf-Access-Jwt-Assertion": jwt } : {} });
+    expect((await handle(script(), { ...env, ASSETS }, { verify })).status).toBe(403);
+    expect(asked).toBe(0);
+    const res = await handle(script(await token()), { ...env, ASSETS }, { verify });
+    expect(await res.text()).toBe("draw()");
+    expect(res.headers.get("Content-Type")).toBe("text/javascript");
+    expect(res.headers.get("Cache-Control")).toBe("private, no-cache");
+  });
+
   it("renders the page for the owner even when every source is down", async () => {
     const verify = (req: Request, cfg: AccessConfig | null) => verifyAccess(req, cfg, keys);
     const res = await handle(request(await token()), env, { verify, fetcher: failingFetch });
