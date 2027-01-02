@@ -6,7 +6,7 @@ The contract between the Matilde apps (Swift client, SYNC-07) and the sync serve
 
 - **Base URL:** `https://sync.matilde.page/v1` (staging: `https://sync-staging.matilde.page/v1`).
 - **Transport:** HTTPS with JSON bodies (`Content-Type: application/json`), except blob bodies (raw bytes) and the WebSocket.
-- **Auth:** `Authorization: Bearer <accessToken>` on everything except `/v1/health`, `/v1/auth/email/*`, `/v1/auth/refresh`, `/v1/feedback` (optional there) and the public margin-link reader endpoints `/v1/public/shares/*`.
+- **Auth:** `Authorization: Bearer <accessToken>` on everything except `/v1/health`, `/v1/auth/email/*`, `/v1/auth/refresh`, `/v1/feedback` (optional there), `/v1/usage` (never looked at there) and the public margin-link reader endpoints `/v1/public/shares/*`.
 - **App build:** send `X-Matilde-Build: <integer build number>` on every request. If the server's minimum build is higher, every `/v1` request returns `426 upgrade_required`; the app should ask the user to update and stop syncing.
 - **Ids:** all ids (record, blob, device, session, slot) are UUIDs in **lowercase** canonical form. Uppercase is rejected (`400`), because ids are part of the encryption's associated data and must be byte-identical everywhere. Swift: `uuid.uuidString.lowercased()`.
 - **Binary values** in JSON (`ct`, `wrappedKey`, `keyCheck`, `deviceNameCt`) are standard base64 **with** padding.
@@ -239,7 +239,7 @@ The server stores wrapped copies of the account key; it can't unwrap them.
 
 ## Feedback
 
-In-app feedback ("Send Feedback…") that the server files as an issue in the owner's Linear workspace. It is the only request the apps make that isn't sync, and it carries **only** what the user typed, an optional reply email, and basic diagnostics (since 0.3.2 the apps always send `includeDiagnostics: true` with app, version, build, system version and device model; no toggle, no locale). Never note content, never the account email.
+In-app feedback ("Send Feedback…") that the server files as an issue in the owner's Linear workspace. It carries **only** what the user typed, an optional reply email, and basic diagnostics (since 0.3.2 the apps always send `includeDiagnostics: true` with app, version, build, system version and device model; no toggle, no locale). Never note content, never the account email.
 
 - `POST /v1/feedback`, auth optional. With a valid access token the issue says "Signed in: yes"; the server never looks up who. A missing, expired or invalid token counts as signed out, never as an error.
   ```json
@@ -255,6 +255,27 @@ In-app feedback ("Send Feedback…") that the server files as an issue in the ow
 - If Linear can't be reached or the key is missing, the feedback is stored and retried by the server's cron (every 15 minutes, starting 5 minutes after submission, up to 10 attempts): `502 feedback_delivery_failed` or `503 feedback_not_configured`, with `"queued": true` and the `id` next to `error`. The apps treat both as "saved, will reach Filip shortly", not as a failure.
 - Rate limits: 5 per hour per network (IPv4 /24, hashed), and a global daily cap (`429 rate_limited` with `Retry-After`).
 - Stored payloads are deleted once the issue exists; the bookkeeping row goes after 30 days.
+
+## Usage
+
+An anonymous report about one day, sent once a day and only by people who said yes ([docs/stats.md](../docs/stats.md)). No account, no id of any kind: the app works out itself whether this is its first report of the week or month, so people can be counted without being recognised.
+
+- `POST /v1/usage` → `204`
+
+```json
+{
+  "app": "beta",              // beta | mac | ios
+  "day": "2027-01-02",        // the UTC day Matilde was used; up to 14 days late
+  "firstOfWeek": true,        // the device's first report of that Monday-to-Sunday week
+  "firstOfMonth": false,      // and of that calendar month
+  "age": "days",              // new | days (under 7) | weeks (under 30) | months | before (older than the counts)
+  "version": "0.1.6",
+  "system": "macos 15",       // macos | ios | windows, with the major version when known
+  "notes": { "day": "2027-01-01", "created": 3, "finished": 1 } // optional: the last day before this one
+}
+```
+
+Any other field or value is refused with `400 invalid_request`. A report is added to the daily totals in `stats_daily` and then forgotten: it is never stored or logged as a whole. At most 100 a day per network and 20,000 a day overall (`429 rate_limited`).
 
 ## Margin links
 

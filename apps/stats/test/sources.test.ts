@@ -172,7 +172,7 @@ describe("page", () => {
       releases: { ok: true, value: [{ tag: "v0.3.1<b>", publishedAt: "2026-11-21", dmg: 40, appcast: 300 }] },
       sync: { ok: true, value: sync },
     });
-    for (const text of ["Visits", "Download clicks", "Update checks per day", "Macs a day", "estimate", "macOS 15", "0.4.0", "Accounts", "Notes and drafts", "1,234", "iPhone 4", "Feedback sent", "bug 1"]) {
+    for (const text of ["Visits", "Download clicks", "Update checks a day", "Macs a day", "estimate", "macOS 15", "0.4.0", "Accounts", "Notes and drafts", "1,234", "iPhone 4", "Feedback sent", "bug 1"]) {
       expect(html).toContain(text);
     }
     expect(html).toContain("v0.3.1&lt;b&gt;");

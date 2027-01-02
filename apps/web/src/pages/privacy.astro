@@ -6,7 +6,8 @@ import { CONTACT_EMAIL, FEEDBACK_EMAIL, SOURCE_URL } from "../lib/site";
 // WritingReview.swift, write-info.py, Feedback.swift) and server/ (PROTOCOL.md, migrations, wrangler.jsonc, src/feedback).
 // "AI tools you connect" checked on 2026-11-22 against server/src/mcp and docs/mcp.md.
 // Update this page whenever sync, sign-in or Ask Matilde changes what leaves the Mac.
-const updated = "29 December 2026";
+// "Anonymous counts" and "This website" checked on 2027-01-02 against apps/rune/src/usage.rs, server/src/usage and worker/.
+const updated = "2 January 2027";
 
 const canSee = [
   "Your email address, so you can sign in and get sign-in codes.",
@@ -47,7 +48,7 @@ const cantSee = [
     <p class="mt-3 text-[17.5px]">
       Your writing is ordinary Markdown files in a folder you choose on your Mac. Goals, comments, draft history and
       your conversations with Matilde are kept in a small database on your Mac too. Nothing leaves your Mac unless
-      you turn on sync, use Ask Matilde or send feedback.
+      you turn on sync, use Ask Matilde, send feedback, share a note or share <a class="text-accent underline underline-offset-4" href="#counts">anonymous counts</a>.
     </p>
     <p class="mt-3 text-[17.5px]">
       To look for updates, Matilde downloads a small file through matilde.page from GitHub, where the app is
@@ -190,10 +191,28 @@ const cantSee = [
       You can also write to <a class="text-accent underline underline-offset-4" href={`mailto:${FEEDBACK_EMAIL}`}>{FEEDBACK_EMAIL}</a>.
     </p>
 
+    <h2 id="counts" class="mt-12 text-[24px] font-semibold">Anonymous counts</h2>
+    <p class="mt-3 text-[17.5px]">
+      Matilde Beta asks once whether it may share a few numbers. Nothing is sent unless you say yes, and you can change
+      your mind in Settings, where you also see the last report.
+    </p>
+    <p class="mt-3 text-[17.5px]">
+      A report goes out at most once for each day you use Matilde. It says that Matilde was used that day, whether it
+      was the first time that week and that month, roughly how long you've had it (new, days, weeks or months), how many
+      notes you started and finished on the last day you used it before, the version of Matilde, and whether you're on a Mac or
+      on Windows, with the main version number of the system.
+    </p>
+    <p class="mt-3 text-[17.5px]">
+      It never holds your writing, a title, a file name, your email address, the time of day, or an ID that could tie
+      two reports together. The sync server adds each report to that day's totals and doesn't keep the report itself. To
+      stop made-up numbers, it counts reports per network for a day, using a scrambled form of the network address.
+    </p>
+
     <h2 class="mt-12 text-[24px] font-semibold">This website</h2>
     <p class="mt-3 text-[17.5px]">
-      No cookies, no analytics and no tracking. The fonts are served from this site. It's hosted on Cloudflare, which
-      handles the requests.
+      No cookies, and nothing that follows you around. Cloudflare, which hosts this site, counts visits without cookies
+      (Cloudflare Web Analytics). Clicks on the download links and the apps' checks for updates are counted too, the
+      latter with the version of Matilde and macOS. The fonts are served from this site.
     </p>
 
     <p class="mt-12 font-sans text-[13px] text-muted">Last updated {updated}.</p>

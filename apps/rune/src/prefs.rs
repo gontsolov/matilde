@@ -84,6 +84,8 @@ pub struct Preferences {
     pub slip_shortcut: bool,
     /// Who reads a note back: a natural voice, used once it is downloaded, or the Mac's own.
     pub reading_voice: String,
+    /// Whether anonymous counts may be sent. None until the question on Home is answered.
+    pub share_usage: Option<bool>,
     /// The chosen notes folder, resolved when it was picked or first opened.
     pub workspace: Option<String>,
 }
@@ -98,6 +100,7 @@ impl Default for Preferences {
             soften_paragraphs: false,
             slip_shortcut: true,
             reading_voice: crate::voice::DEFAULT_VOICE.to_string(),
+            share_usage: None,
             workspace: None,
         }
     }
@@ -156,6 +159,7 @@ impl Preferences {
         if let Some(voice) = object.get("readingVoice").and_then(|value| value.as_str()) {
             prefs.reading_voice = crate::voice::sanitized(voice);
         }
+        prefs.share_usage = object.get("shareUsage").and_then(|value| value.as_bool());
         if let Some(workspace) = object.get("workspace").and_then(|value| value.as_str()) {
             if !workspace.trim().is_empty() {
                 prefs.workspace = Some(workspace.to_string());
@@ -434,6 +438,7 @@ mod tests {
             soften_paragraphs: true,
             slip_shortcut: false,
             reading_voice: "george".into(),
+            share_usage: Some(false),
             workspace: Some("/tmp/notes".into()),
         }
         .sanitized();

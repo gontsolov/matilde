@@ -17,7 +17,7 @@ async function attempt<T>(work: () => Promise<T>): Promise<Result<T>> {
   }
 }
 
-// MARK: Analytics Engine (matilde-web's /download and /appcast.xml counts)
+// MARK: Analytics Engine (matilde-web's counted redirects)
 
 export interface EventRow {
   day: string;
@@ -120,6 +120,8 @@ export interface ReleaseDownloads {
   dmg: number;
   /** appcast.xml fetches straight from GitHub: update checks from installs on the old feed URL. */
   appcast: number;
+  /** MatildeBeta.dmg downloads since the newest beta replaced it; only on the beta's own release. */
+  beta?: number;
 }
 
 const GITHUB_CACHE_SECONDS = 3600;
@@ -132,6 +134,7 @@ function releaseDownloads(releases: Release[]): ReleaseDownloads[] {
   return releases
     .filter((r) => !r.draft)
     .map((r) => ({
+      ...(r.assets.some((a) => a.name === "MatildeBeta.dmg") && { beta: r.assets.find((a) => a.name === "MatildeBeta.dmg")!.download_count }),
       tag: r.tag_name,
       publishedAt: (r.published_at ?? "").slice(0, 10),
       dmg: r.assets.find((a) => a.name === "Matilde.dmg")?.download_count ?? 0,

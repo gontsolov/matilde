@@ -1210,6 +1210,7 @@ impl State {
     pub fn slip_open_as_note_now(&mut self, index: usize) -> Option<usize> {
         let slip = self.slips.items.get(index)?.clone();
         let id = self.create_note_now()?;
+        self.count_usage(crate::usage::Counted::Created);
         self.notes[0].body = crate::model::body_edit(slip.text.trim());
         self.observe_edits_at(now_seconds());
         self.flush_active();

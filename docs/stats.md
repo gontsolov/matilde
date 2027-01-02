@@ -1,7 +1,8 @@
 # Usage stats (stats.matilde.page)
 
-A private dashboard of anonymous counts for the owner: website visits, downloads, update checks
-(roughly, Macs in use), sync accounts and devices, stored notes and feedback. Counts only. There is
+A private dashboard of anonymous counts for the owner: people who use Matilde, notes started and
+finished, website visits, downloads, update checks, sync accounts and devices, stored notes and
+feedback. Counts only. There is
 no weekly email; the page is the only place they show up. Roadmap: DIST-09.
 
 ## What is kept, and where
@@ -11,10 +12,16 @@ agents, no content. Every number is a sum.
 
 | Number | Source | What one count is |
 | --- | --- | --- |
+| People a day, week, month | Matilde Beta's reports to `POST /v1/usage` on the sync server, added up in `stats_daily` (`usage:*`) | One device that was used in that time and whose owner said yes. The app itself says whether a report is its first of the week (Monday, UTC) or month, so nobody needs an ID |
+| Came back this week | Same reports | This week's people minus those in their first week of use who reported for the first time |
+| Notes started, notes finished | Same reports | A new note made by hand (not branches, imports or the first page); a note given its seal for the first time |
+| Time with Matilde, version, system | Same reports | One report, over the last 7 days |
+| Beta clicks | `matilde.page/beta`, dataset `matilde_web_events` | One GET that isn't an obvious bot; then a 302 to the beta's page on GitHub |
 | Visits | Cloudflare Web Analytics for matilde.page (cookieless beacon), read via the GraphQL Analytics API | A visit as Cloudflare defines it: a page view that came from another site or was typed in |
 | Download clicks | `matilde.page/download` in the `matilde-web` Worker (`apps/web/worker`), stored in Workers Analytics Engine dataset `matilde_web_events` | One GET of /download that isn't an obvious bot, link preview or script; then a 302 to the latest `Matilde.dmg` |
 | GitHub downloads | GitHub's per-asset `download_count`, releases API (optionally with `GITHUB_TOKEN`), cached for an hour; the last good answer is kept for 30 days as a fallback | All-time downloads of `Matilde.dmg` and `appcast.xml` per release |
 | Update checks per day | `matilde.page/appcast.xml` in `matilde-web`, same dataset | One GET of the feed, with only the Matilde version and macOS major version (from the user agent); then a 302 to the release's signed `appcast.xml` |
+| Beta update checks per day | `matilde.page/beta/appcast.xml`, same dataset | As above, for Matilde Beta |
 | Macs a day (estimate) | Derived on the page | The average update checks per day over the last 7 full days |
 | Accounts, new accounts per day | Sync server D1 (`accounts.created_at`) | One account |
 | Active 7 / 30 days | Sync server D1 (`sessions.last_seen_day`, day resolution) | An account with a signed-in device that refreshed its session in the window |
@@ -24,6 +31,17 @@ agents, no content. Every number is a sum.
 
 ### Limits worth knowing
 
+- **People are only those who said yes**, in Matilde Beta. Read them for trends and ratios, not as a
+  total; update checks cover everyone, but only roughly. Someone with two devices counts twice.
+- **Notes arrive late.** A report goes out on the first use of a day and carries the notes of the
+  last day before it, so recent days fill up over the next days. The last day of someone who never
+  comes back is lost, and so are counts more than 60 days old. A note that stays empty counts as started.
+- **Reports can be lost or doubled, rarely.** Offline devices keep up to 13 days. An answer that gets
+  lost on the way back makes the app send that day again.
+- **Made-up reports** are limited, not impossible: unknown fields and values are refused, and there is
+  a limit per network (100 a day) and overall (20,000 a day).
+- **Betas up to 0.1.5** send no reports and check GitHub for updates, so they aren't counted. GitHub's
+  count for the beta starts again with every beta.
 - **Download clicks aren't downloads.** A click can be abandoned, and someone may click twice. Direct
   links to GitHub (the README, the releases page) bypass /download; GitHub's numbers cover those.
 - **GitHub counts can lag when GitHub refuses.** On a refusal (rate limit, expired token, outage)
@@ -63,7 +81,11 @@ agents, no content. Every number is a sum.
 
 ## How it's put together
 
-- `apps/web/worker/index.ts` (matilde.page): `/download` and `/appcast.xml` add one Analytics Engine data
+- `apps/rune/src/usage.rs` (Matilde Beta): asks once on Home, counts, and sends at most one report per
+  UTC day; off in Settings → General. Nothing is counted before a yes.
+- `server/src/usage/`: checks a report strictly and adds it to that day's sums in `stats_daily`. The
+  report itself isn't stored. Shape in `server/PROTOCOL.md`.
+- `apps/web/worker/index.ts` (matilde.page): `/download`, `/appcast.xml`, `/beta` and `/beta/appcast.xml` add one Analytics Engine data
   point each (`blobs: [event, version, os]`) and redirect with `Cache-Control: no-store`. HEAD requests
   aren't counted. The Download buttons on the site link to `/download`.
 - The Mac app's feed is `https://matilde.page/appcast.xml` (`apps/macos/Config/release.json`, from the

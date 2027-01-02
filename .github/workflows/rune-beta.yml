@@ -59,7 +59,7 @@ jobs:
           test "$(lipo -archs "$APP/Contents/MacOS/Matilde Beta")" = arm64
           plutil -lint "$APP/Contents/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")" = app.matilde.beta
-          test "$(/usr/libexec/PlistBuddy -c 'Print SUFeedURL' "$APP/Contents/Info.plist")" = "https://github.com/gontsolov/matilde/releases/download/rune-beta/appcast.xml"
+          test "$(/usr/libexec/PlistBuddy -c 'Print SUFeedURL' "$APP/Contents/Info.plist")" = "https://matilde.page/beta/appcast.xml"
           MATILDE_UPDATE_SELFTEST=1 "$APP/Contents/MacOS/Matilde Beta" | tee "$RUNNER_TEMP/updates-selftest.txt"
           grep -q "started=true" "$RUNNER_TEMP/updates-selftest.txt"
           bash -n scripts/*.sh

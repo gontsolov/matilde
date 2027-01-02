@@ -124,3 +124,5 @@ jobs:
           echo "https://matilde.page/download -> $dl"; [[ "$dl" == "302 https://github.com/gontsolov/matilde/releases/latest/download/Matilde.dmg" ]]
           feed=$(curl -sI -o /dev/null -w '%{http_code} %{redirect_url}' https://matilde.page/appcast.xml)
           echo "https://matilde.page/appcast.xml -> $feed"; [[ "$feed" == "302 https://github.com/gontsolov/matilde/releases/latest/download/appcast.xml" ]]
+          beta=$(curl -sI -o /dev/null -w '%{http_code} %{redirect_url}' https://matilde.page/beta/appcast.xml)
+          echo "https://matilde.page/beta/appcast.xml -> $beta"; [[ "$beta" == "302 https://github.com/gontsolov/matilde/releases/download/rune-beta/appcast.xml" ]]

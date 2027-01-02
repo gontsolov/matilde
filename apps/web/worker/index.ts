@@ -1,7 +1,8 @@
-// Serves the static site from ./dist, sends www.matilde.page to the apex domain, and answers two
-// counted redirects: /download (the latest DMG) and /appcast.xml (Sparkle's update feed). Each of
+// Serves the static site from ./dist, sends www.matilde.page to the apex domain, and answers the
+// counted redirects: /download (the latest DMG), /appcast.xml (Sparkle's update feed), and the beta's
+// own pair, /beta (its page on GitHub) and /beta/appcast.xml. Each of
 // those adds one anonymous data point (worker/events.ts); nothing else about the request is kept.
-import { isBot, parseUpdateCheck, record } from "./events";
+import { isBot, parseUpdateCheck, record, type WebEvent } from "./events";
 
 export interface Env {
   ASSETS: Fetcher;
@@ -15,6 +16,19 @@ export const DMG_URL = `https://github.com/${REPO}/releases/latest/download/Mati
 /** The signed Sparkle feed of the newest release. Signatures are inside the file, so a redirect is safe. */
 export const APPCAST_URL = `https://github.com/${REPO}/releases/latest/download/appcast.xml`;
 
+/** The beta's page on GitHub: what it is, how to open it, and its DMG. Every beta replaces the one before. */
+export const BETA_PAGE_URL = `https://github.com/${REPO}/releases/tag/rune-beta`;
+export const BETA_APPCAST_URL = `https://github.com/${REPO}/releases/download/rune-beta/appcast.xml`;
+
+const DOWNLOADS: Record<string, { event: WebEvent; to: string }> = {
+  "/download": { event: "download", to: DMG_URL },
+  "/beta": { event: "beta", to: BETA_PAGE_URL },
+};
+const FEEDS: Record<string, { event: WebEvent; to: string }> = {
+  "/appcast.xml": { event: "appcast", to: APPCAST_URL },
+  "/beta/appcast.xml": { event: "beta-appcast", to: BETA_APPCAST_URL },
+};
+
 function redirect(location: string): Response {
   // No caching: every click and every update check reaches the Worker and is counted once.
   return new Response(null, { status: 302, headers: { Location: location, "Cache-Control": "no-store" } });
@@ -27,13 +41,15 @@ export async function handle(request: Request, env: Env): Promise<Response> {
     return Response.redirect(url.toString(), 301);
   }
   const counted = request.method === "GET";
-  if (url.pathname === "/download") {
-    if (counted && !isBot(request.headers.get("User-Agent"))) record(env.EVENTS, { event: "download", version: "", os: "" });
-    return redirect(DMG_URL);
+  const download = DOWNLOADS[url.pathname];
+  if (download) {
+    if (counted && !isBot(request.headers.get("User-Agent"))) record(env.EVENTS, { event: download.event, version: "", os: "" });
+    return redirect(download.to);
   }
-  if (url.pathname === "/appcast.xml") {
-    if (counted) record(env.EVENTS, { event: "appcast", ...parseUpdateCheck(request.headers.get("User-Agent")) });
-    return redirect(APPCAST_URL);
+  const feed = FEEDS[url.pathname];
+  if (feed) {
+    if (counted) record(env.EVENTS, { event: feed.event, ...parseUpdateCheck(request.headers.get("User-Agent")) });
+    return redirect(feed.to);
   }
   // Shared notes: /r/<shareId> all serve the static reader page (dist/r.html). The share id and
   // key stay in the URL and are read in the browser; nothing here sees them.

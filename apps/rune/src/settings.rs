@@ -14,6 +14,7 @@ use crate::prefs::{
 };
 use crate::theme::{BUTTON_MOTION, Paper, serif, ui_font};
 use crate::ui;
+use crate::usage;
 use crate::windows::Change;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub struct SettingsDraft {
     pub line_spacing: f32,
     pub spellcheck: bool,
     pub slip_shortcut: bool,
+    pub share_usage: bool,
 }
 
 impl Default for SettingsDraft {
@@ -61,6 +63,7 @@ impl SettingsDraft {
             line_spacing: prefs.line_spacing,
             spellcheck: prefs.spellcheck,
             slip_shortcut: prefs.slip_shortcut,
+            share_usage: prefs.share_usage == Some(true),
         }
     }
 
@@ -97,6 +100,10 @@ impl State {
 
     /// Keep the dialog's writing and appearance changes, write them and tell the other windows.
     pub fn apply_settings_draft(&mut self) {
+        // Left alone, the question on Home stays unanswered.
+        if self.settings.share_usage != (self.prefs.share_usage == Some(true)) {
+            self.share_usage(self.settings.share_usage);
+        }
         let mut prefs = self.prefs.clone();
         prefs.appearance = self.settings.appearance;
         prefs.text_size = self.settings.text_size;
@@ -344,7 +351,13 @@ fn general_section(s: &State, p: Paper) -> El {
     if let Some(message) = crate::slip::shortcut_error() {
         section = section.child(ui::caption(&message, p));
     }
+    let shared = switch(s.settings.share_usage, usage::SETTING, p, |s, _tx| {
+        s.settings.share_usage = !s.settings.share_usage;
+    });
     section
+        .child(setting_row(usage::SETTING, shared, p))
+        .child(ui::caption(usage::SETTING_BODY, p))
+        .children(usage::last_report(s).map(|report| ui::caption(&report, p)))
 }
 
 fn ask_matilde_section(s: &State, p: Paper) -> El {

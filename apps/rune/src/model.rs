@@ -324,6 +324,8 @@ pub struct State {
     pub prefs_path: Option<std::path::PathBuf>,
     /// Pending writing and appearance edits inside the Settings dialog.
     pub settings: SettingsDraft,
+    /// Anonymous counts, for those who said yes.
+    pub usage: crate::usage::Usage,
     /// Library dialogs, the folder context menu and sidebar drag/drop state.
     pub library: LibraryState,
     /// The folder Start writing opens (~/Documents/Matilde or MATILDE_WORKSPACE); production
@@ -546,6 +548,7 @@ impl State {
             spellcheck: true,
             prefs_path: None,
             settings: SettingsDraft::default(),
+            usage: crate::usage::Usage::default(),
             library: LibraryState::default(),
             default_root: None,
             autosave_due: None,
@@ -614,6 +617,7 @@ impl State {
             spellcheck: true,
             prefs_path: None,
             settings: SettingsDraft::default(),
+            usage: crate::usage::Usage::default(),
             library: LibraryState::default(),
             default_root: None,
             autosave_due: None,
@@ -643,6 +647,7 @@ impl State {
         let prefs_path = crate::prefs::default_path();
         let prefs = crate::prefs::Preferences::load(&prefs_path);
         let store_base = crate::workspace::default_store_base();
+        crate::usage::note_first_launch(&store_base, prefs_path.exists());
         let home = crate::platform::home_dir();
         let env_workspace = std::env::var_os("MATILDE_WORKSPACE");
         let root = crate::prefs::startup_workspace(
@@ -760,6 +765,7 @@ impl State {
             let Some(index) = self.index_of(id) else { return };
             self.active = index;
             self.screen = Screen::Editor;
+            self.used();
             self.palette_open = false;
             self.switcher_open = false;
             self.assist_menu_open = false;
@@ -820,6 +826,7 @@ impl State {
     pub fn create_note(&mut self, tx: &mut Tx) {
         let under = self.paper_under();
         if let Some(id) = self.create_note_now() {
+            self.count_usage(crate::usage::Counted::Created);
             self.play_new_sheet(id, under);
             // The page or Home it covers lies beneath at once, instead of leaving on top of it.
             tx.instant();
@@ -832,6 +839,7 @@ impl State {
     pub fn create_note_in_folder(&mut self, folder: &str, tx: &mut Tx) {
         let under = self.paper_under();
         if let Some(id) = self.create_note_in(folder) {
+            self.count_usage(crate::usage::Counted::Created);
             self.play_new_sheet(id, under);
             // The page or Home it covers lies beneath at once, instead of leaving on top of it.
             tx.instant();
@@ -1766,6 +1774,7 @@ impl State {
         self.notes.push(note);
         self.resort_notes();
         self.post_change(Change::Note(draft_id));
+        self.count_usage(crate::usage::Counted::Created);
         Some(path)
     }
 
@@ -1952,6 +1961,7 @@ fn newest_first(left: &Note, right: &Note) -> std::cmp::Ordering {
 pub fn poll_state(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut redraw = state.apply_window_changes(now);
     state.publish_window();
+    state.used_at_launch();
     let title = state.window_title_label();
     if title != state.window_title {
         tx.set_title(title.clone());

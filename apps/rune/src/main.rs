@@ -55,6 +55,7 @@ mod theme;
 mod trash;
 mod ui;
 mod updates;
+mod usage;
 mod versions;
 mod voice;
 mod welcome;
@@ -116,6 +117,7 @@ fn handle_global_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.door.is_leaving() {
         return true;
     }
+    s.used();
     if s.proof.open && proof::handle_key(s, ev, tx) {
         return true;
     }
@@ -573,7 +575,8 @@ fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> E
         .pb(20.0)
         .child(col().center().gap(14.0).child(date).child(greeting))
         .child(new_btn)
-        .children(finished::this_year(s, p));
+        .children(finished::this_year(s, p))
+        .children(usage::ask(s, p));
 
     // Three fanned cards rising up from the bottom edge
     let angles: [f32; 3] = [-0.055, 0.0, 0.055];
@@ -671,13 +674,11 @@ fn home_stage(s: &State, unborn: Option<usize>, over: Option<El>, p: Paper) -> E
         ))
         .child(drag_bar)
         .child(hero)
-        .child(fan_wrap)
-        .children(over)
-        .child(top_controls);
+        .child(fan_wrap);
     if let Some(slips) = crate::slip::home_slips(s, p) {
         stage = stage.child(slips);
     }
-    stage
+    stage.children(over).child(top_controls)
 }
 
 /// Leave images out and keep only the words of links: `[words](address)` becomes `words`.
@@ -3918,6 +3919,9 @@ fn main() {
             ("first-page-finished", |s| *s = first_page::scene(false, first_page::Step::Finished)),
             ("welcome-note", |s| *s = first_page::note_scene(false)),
             ("first-page-answered-dark", |s| *s = first_page::scene(true, first_page::Step::Answered)),
+            ("usage-ask", |s| *s = usage::scene(false, false)),
+            ("usage-ask-dark", |s| *s = usage::scene(true, false)),
+            ("usage-settings", |s| *s = usage::scene(false, true)),
             ("finished-home", |s| *s = finished::home_scene(false)),
             ("finished-home-dark", |s| *s = finished::home_scene(true)),
             ("finished-falling", |s| *s = finished::pressing_scene(false, 0.32)),

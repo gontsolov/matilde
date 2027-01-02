@@ -255,10 +255,19 @@ fn seal(s: &mut State, index: usize, open: bool, tx: &mut Tx) {
             s.write_seal(other, None);
         }
     }
+    // Reopening keeps an empty entry, so finishing a writing again doesn't count twice.
+    let first = s.workspace.as_ref().is_some_and(|workspace| {
+        s.family_indices(&family)
+            .into_iter()
+            .all(|other| matches!(workspace.state(&format!("{STORED}{}", name(&s.notes[other]))), Ok(None)))
+    });
     s.finished.asking = None;
     s.finished.keep = Some(family);
     s.finished.rest();
     s.write_seal(index, Some(now_seconds()));
+    if first {
+        s.count_usage(crate::usage::Counted::Finished);
+    }
     if !open {
         return;
     }
@@ -749,6 +758,23 @@ mod tests {
         assert_eq!(menu_title(&runtime.state), FINISH);
         let again = opened(root.path(), store.path());
         assert!(!again.finished.is_sealed(&again.notes[again.active]));
+    }
+
+    #[test]
+    fn a_writing_counts_as_finished_once() {
+        let (root, store) = folder();
+        let mut state = opened(root.path(), store.path());
+        state.prefs_path = Some(store.path().join(crate::prefs::PREFERENCES_FILE));
+        state.share_usage(true);
+        let mut runtime = Runtime::new(state, crate::view, (1240.0, 820.0), Env::new(true, 1.0));
+        for _ in 0..3 {
+            runtime.update(toggle);
+        }
+        assert_eq!(menu_title(&runtime.state), REOPEN);
+        let kept = std::fs::read(store.path().join(crate::usage::USAGE_FILE)).unwrap();
+        let kept: serde_json::Value = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(kept["notes"]["finished"], 1);
+        assert_eq!(kept["notes"]["created"], 0);
     }
 
     #[test]

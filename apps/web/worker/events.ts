@@ -5,7 +5,7 @@
 /** The Analytics Engine dataset (wrangler.jsonc). The stats page queries it by this name. */
 export const EVENTS_DATASET = "matilde_web_events";
 
-export type WebEvent = "download" | "appcast";
+export type WebEvent = "download" | "appcast" | "beta" | "beta-appcast";
 
 export interface EventPoint {
   event: WebEvent;
@@ -15,12 +15,14 @@ export interface EventPoint {
   os: string;
 }
 
-const VERSION_RE = /^Matilde\/((?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3}))(?:\s|$)/;
+/** The beta's name has a space, which may arrive encoded. */
+const VERSION_RE = /^Matilde(?:(?: |%20)Beta)?\/((?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3}))(?:\s|$)/;
 const OS_RE = /\bmacOS\/([1-9]\d?)(?:\s|$)/;
 const BOT_RE = /bot|crawl|spider|slurp|preview|facebookexternalhit|curl|wget|python|go-http|headless/i;
 
 /**
- * The coarse facts of an update check. Sparkle sends "Matilde/<version> Sparkle/<version>";
+ * The coarse facts of an update check. Sparkle sends "Matilde/<version> Sparkle/<version>"
+ * (or "Matilde Beta/<version> …");
  * the app (from the release after 0.3.2) appends "macOS/<major>". Anything else is "other".
  */
 export function parseUpdateCheck(userAgent: string | null): { version: string; os: string } {
